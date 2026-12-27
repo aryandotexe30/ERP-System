@@ -1,11 +1,15 @@
 import { badge, button, html, openForm, qty, table } from "./kit.js";
 import { GATES, SEVERITIES, fact, gateName, itemCell, itemOptions, limits, stores, when } from "./shared.js";
 import { ncrScreen } from "./ncrs.js";
+import { certificateScreen } from "./certificates.js";
 
 export async function inspectionsTab(view) {
   const [{ inspections }, summary, { templates }] = await Promise.all([view.get("/inspections"), view.get("/summary"), view.get("/templates")]);
   const waiting = inspections.filter((i) => i.status === "pending");
   const done = inspections.filter((i) => i.status !== "pending");
+  const a = summary.attention;
+  const attention = [[a.complaints_overdue, "complaints past their answer date"], [a.capas_overdue, "corrective actions overdue"], [a.equipment_unusable, "instruments not fit for use"], [a.equipment_due_soon, "instruments due for calibration within 30 days"]]
+    .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
   const columns = (last) => [
     ["Inspection", (i) => button(i.insp_no, "view", { id: i.id })],
     ["Gate", (i) => gateName(i.gate)],
@@ -21,6 +25,7 @@ export async function inspectionsTab(view) {
         ["Passed first time", summary.first_pass_pct === null ? "–" : `${summary.first_pass_pct}%`]]
         .map(([label, value]) => html`<div class="kpi-card"><div class="kpi-label">${label}</div><div class="kpi-value">${value}</div></div>`)}
     </div>
+    ${attention.length > 0 && html`<div class="card"><h3>Needs attention</h3><p class="small">${attention.join(" · ")}</p></div>`}
     <div class="card"><div class="row between mb-12"><h3>Waiting for inspection</h3>${button("New inspection", "create", {}, "primary")}</div>
       ${table(columns([["On hold", (i) => (i.held_qty ? qty(i.held_qty) : "no"), "num"]]), waiting, "Nothing is waiting. Inspections open by themselves when goods arrive, production finishes or an order is confirmed for an item with a template.")}</div>
     <div class="card"><h3>Decided</h3>
@@ -66,6 +71,8 @@ const shown = (check) => (check.result ? badge(check.result === "pass" ? "passed
 
 export async function inspectionScreen(view, id) {
   const i = await view.get(`/inspections/${id}`);
+  const usable = i.status === "pending" && i.checks.some((c) => c.kind === "numeric")
+    ? (await view.get("/equipment")).equipment.filter((e) => ["ok", "due_soon"].includes(e.state) || i.checks.some((c) => c.equipment_id === e.id)) : [];
   const open = i.status === "pending";
   view.show(html`
     <div class="card">
@@ -80,17 +87,19 @@ export async function inspectionScreen(view, id) {
         ${open && i.checks.length > 0 && button("Save readings", "save")}
         ${open && button("Decide", "decide", {}, "primary")}
         ${open && i.ref_type !== "qms_ncr" && button("Skip inspection", "waive")}
+        ${["passed", "partial"].includes(i.status) && i.checks.length > 0 && i.checks.every((c) => c.result === "pass") && button("Issue certificate", "certify", {}, "primary")}
         ${i.ncrs.map((n) => button(`Open ${n.ncr_no}`, "ncr", { id: n.id }))}</div>
     </div>
     <div class="card"><h3>Checks</h3>
       ${i.checks.length ? html`<div class="table-wrap"><table class="qms-readings">
-        <thead><tr><th>Check</th><th>Allowed</th><th>${open ? "Readings, comma-separated" : "Readings"}</th><th>Result</th><th>Remark</th></tr></thead>
+        <thead><tr><th>Check</th><th>Allowed</th><th>${open ? "Readings, comma-separated" : "Readings"}</th><th>Result</th>${(usable.length > 0 || i.checks.some((c) => c.equipment)) && html`<th>Measured with</th>`}<th>Remark</th></tr></thead>
         <tbody>${i.checks.map((c, n) => html`<tr data-check="${n}">
           <td>${c.name} ${c.is_critical ? badge("critical") : ""}${c.method && html`<div class="muted small">${c.method}</div>`}</td>
           <td class="qms-limits">${limits(c)}${c.target !== null && html`<div class="muted small">target ${qty(c.target)}</div>`}</td>
           <td>${!open ? c.readings.join(", ") : c.kind === "numeric" ? html`<input data-readings aria-label="Readings for ${c.name}" value="${c.readings.join(", ")}">`
             : html`<select data-result aria-label="Result for ${c.name}">${[["", "Not checked"], ["pass", "Pass"], ["fail", "Fail"]].map(([v, label]) => html`<option value="${v}">${label}</option>`)}</select>`}</td>
           <td data-verdict>${shown(c)}</td>
+          ${(usable.length > 0 || i.checks.some((x) => x.equipment)) && html`<td>${open && c.kind === "numeric" ? html`<select data-equipment aria-label="Equipment for ${c.name}"><option value="">Not recorded</option>${usable.map((e) => html`<option value="${e.id}">${e.code} · ${e.name}</option>`)}</select>` : c.equipment}</td>`}
           <td>${open ? html`<input data-remark aria-label="Remark for ${c.name}" value="${c.remark}">` : c.remark}</td></tr>`)}</tbody></table></div>`
         : html`<p class="muted small">No template matched, so there is no checklist. Decide on the quantity directly.</p>`}</div>`);
 
@@ -99,6 +108,8 @@ export async function inspectionScreen(view, id) {
     const check = i.checks[row.dataset.check];
     const select = row.querySelector("[data-result]");
     if (select) select.value = check.result;
+    const tool = row.querySelector("[data-equipment]");
+    if (tool) tool.value = check.equipment_id || "";
     row.oninput = (e) => {
       const cell = row.querySelector("[data-verdict]");
       if (e.target.matches("[data-readings]")) cell.innerHTML = verdict(check, e.target.value);
@@ -107,11 +118,16 @@ export async function inspectionScreen(view, id) {
   }
   const readings = () => rows.map((row) => ({
     id: i.checks[row.dataset.check].id, readings: row.querySelector("[data-readings]")?.value, result: row.querySelector("[data-result]")?.value,
-    remark: row.querySelector("[data-remark]").value,
+    remark: row.querySelector("[data-remark]").value, equipment_id: row.querySelector("[data-equipment]")?.value,
   }));
   view.actions = {
     back: () => view.go(inspectionsTab),
     ncr: ({ id: ncr }) => view.jump("ncrs", ncrScreen, ncr),
+    certify: () => openForm({
+      title: "Issue a certificate of analysis", submit: "Issue", note: `Certifies ${qty(i.qty_accepted)} ${i.uom} with the results recorded here.`,
+      fields: [{ name: "customer_name", label: "Customer", value: i.party_type === "customer" ? i.party_name : "" }, { name: "reference", label: "Order or invoice number", value: i.party_type === "customer" ? i.ref_no : "" }, { name: "notes", label: "Notes on the certificate", type: "textarea" }],
+      onSubmit: async (d) => view.jump("certificates", certificateScreen, (await view.post(`/inspections/${id}/certificate`, d)).id),
+    }),
     save: async () => {
       await view.post(`/inspections/${id}/results`, { checks: readings() });
       view.toast("Readings saved");

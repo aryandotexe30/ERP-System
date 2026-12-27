@@ -145,6 +145,8 @@ class InspectionsMixin(PlansMixin):
         checks = [present(c) for c in self._rows("qms_inspection_checks", tid, "seq", inspection_id=inspection_id)]
         for check in checks:
             check["readings"] = json.loads(check["readings"])
+            tool = self.db.fetchone("SELECT code FROM qms_equipment WHERE tenant_id = ? AND id = ?", (tid, check["equipment_id"] or ""))
+            check["equipment"] = tool["code"] if tool else ""
         template = self.db.fetchone("SELECT code, name FROM qms_templates WHERE tenant_id = ? AND id = ?", (tid, row["template_id"] or ""))
         return {
             **row, "checks": checks, "template_name": template["name"] if template else "",
@@ -313,6 +315,8 @@ class InspectionsMixin(PlansMixin):
             if not check:
                 raise KeyError(f"Check not found: {entry.get('id')}")
             values: Dict[str, Any] = {"remark": text(entry.get("remark"))}
+            if "equipment_id" in entry and (entry["equipment_id"] or None) != check["equipment_id"]:
+                values["equipment_id"] = self._usable_equipment(tid, cid, entry["equipment_id"]) if entry["equipment_id"] else None
             if check["kind"] == "numeric":
                 readings = [number(r, check["name"], None) for r in text_list(entry.get("readings"))]
                 low, high = check["min_value"], check["max_value"]

@@ -57,3 +57,34 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/ncrs", INSPECT, lambda t, c, i, d, a: svc.create_ncr(t, c, d, a))
     get("/ncrs/{id}", lambda t, c, r: svc.get_ncr(t, c, r.path_params["id"]))
     post("/ncrs/{id}/decide", APPROVE, svc.decide_ncr)
+
+    # Corrective and preventive action
+    get("/capas", lambda t, c, r: {"capas": svc.list_capas(t, c)})
+    post("/capas", INSPECT, lambda t, c, i, d, a: svc.create_capa(t, c, d, a))
+    get("/capas/{id}", lambda t, c, r: svc.get_capa(t, c, r.path_params["id"]))
+    post("/capas/{id}/root-cause", WRITE, svc.set_root_cause)
+    post("/capas/{id}/actions", WRITE, svc.add_capa_action)
+    post("/capa-actions/{id}/done", INSPECT, svc.finish_capa_action)
+    post("/capas/{id}/verify", APPROVE, svc.verify_capa)
+
+    # Complaints
+    get("/complaints", lambda t, c, r: {"complaints": svc.list_complaints(t, c)})
+    post("/complaints", INSPECT, lambda t, c, i, d, a: svc.create_complaint(t, c, d, a))
+    get("/complaints/{id}", lambda t, c, r: svc.get_complaint(t, c, r.path_params["id"]))
+    post("/complaints/{id}/ncr", INSPECT, svc.complaint_to_ncr)
+    post("/complaints/{id}/resolve", WRITE, svc.resolve_complaint)
+
+    # Measuring equipment
+    get("/equipment", lambda t, c, r: {"equipment": svc.list_equipment(t, c)})
+    post("/equipment", WRITE, lambda t, c, i, d, a: svc.create_equipment(t, c, d, a))
+    get("/equipment/{id}", lambda t, c, r: svc.get_equipment(t, c, r.path_params["id"]))
+    post("/equipment/{id}/calibrations", WRITE, svc.record_calibration)
+    post("/equipment/{id}/retire", WRITE, svc.retire_equipment)
+
+    # Certificates and batches
+    get("/certificates", lambda t, c, r: {"certificates": svc.list_certificates(t, c)})
+    get("/certificates/{id}", lambda t, c, r: svc.get_certificate(t, c, r.path_params["id"]))
+    post("/inspections/{id}/certificate", APPROVE, svc.issue_certificate)
+    post("/certificates/{id}/revoke", APPROVE, svc.revoke_certificate)
+    get("/batches", lambda t, c, r: {"batches": svc.list_batches(t, c)})
+    get("/batch-history", lambda t, c, r: svc.batch_history(t, c, r.query.get("item_id", ""), r.query.get("batch_no", "")))

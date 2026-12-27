@@ -22,9 +22,9 @@ export const qty = (v) => Number(v || 0).toLocaleString("en-IN", { maximumFracti
 export const words = (v) => String(v || "").replace(/_/g, " ");
 
 const TONES = {
-  active: "ok", closed: "ok", passed: "ok",
-  pending: "warn", partial: "warn", rework: "warn", major: "warn", waived: "warn",
-  open: "danger", failed: "danger", missed: "danger", critical: "danger", overdue: "danger",
+  active: "ok", closed: "ok", passed: "ok", ok: "ok", issued: "ok", resolved: "ok", done: "ok",
+  pending: "warn", partial: "warn", rework: "warn", major: "warn", waived: "warn", in_progress: "warn", verification: "warn", due_soon: "warn", adjusted: "warn",
+  open: "danger", failed: "danger", missed: "danger", critical: "danger", overdue: "danger", revoked: "danger", out_of_service: "danger", not_calibrated: "danger",
 };
 export const badge = (status) => html`<span class="badge badge-${TONES[status] || "info"}">${words(status)}</span>`;
 

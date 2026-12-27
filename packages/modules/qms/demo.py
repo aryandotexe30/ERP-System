@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Dict
 
 
 def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]:
-    """Templates, a supplier delivery and a sales order, so the screens have something to show. Uses its own QC- items."""
+    """Templates, gauges, supplier deliveries, a sales order and a complaint, so the screens have something to show. Uses its own QC- items."""
     inventory, services = svc.inventory, svc.services
     if inventory.get_item(tid, "QC-SHAFT"):
         raise ValueError("The sample data is already loaded")
@@ -35,6 +36,12 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
         ):
             svc.create_template(tid, cid, body, actor)
 
+        today = dt.date.today()
+        gauge = {}
+        for code, name, reach, ago in (("MIC-01", "Outside Micrometer", "0 to 25 mm", 120), ("BHN-01", "Brinell Hardness Tester", "100 to 450 HB", 345), ("PG-03", "Pressure Gauge", "0 to 16 bar", 400)):
+            gauge[code] = svc.create_equipment(tid, cid, {"code": code, "name": name, "measuring_range": reach, "location": "QC room", "interval_days": 365}, actor)["id"]
+            svc.record_calibration(tid, cid, gauge[code], {"calibrated_on": (today - dt.timedelta(days=ago)).isoformat(), "result": "passed", "agency": "Outside laboratory"}, actor)
+
         main = svc._warehouse(tid, cid, None)
         procurement = services.get("procurement")
         if procurement:
@@ -54,12 +61,22 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
             svc.decide_inspection(tid, cid, first[shaft]["id"], {
                 "checks": results(first[shaft], "20.00, 20.01, 19.99, 20.05", "0.01, 0.02", "pass"), "qty_accepted": 112, "defect": "Diameter oversize",
                 "remarks": "Whole lot sorted with a go/no-go gauge. 8 shafts oversize."}, actor)
-            svc.decide_inspection(tid, cid, first[casting]["id"], {
-                "checks": results(first[casting], "165, 171, 168, 174, 170", "pass", "fail"), "defect": "Hardness below specification"}, actor)
-            receive((shaft, 80, None), (casting, 20, "HT-4502"), (resin, 60, "ER-0912"))
+            readings = results(first[casting], "165, 171, 168, 174, 170", "pass", "fail")
+            readings[0]["equipment_id"] = gauge["BHN-01"]
+            failed = svc.decide_inspection(tid, cid, first[casting]["id"], {"checks": readings, "defect": "Hardness below specification"}, actor)
+            capa = svc.create_capa(tid, cid, {"source_type": "ncr", "source_id": failed["ncrs"][0]["id"], "owner_name": "Purchase head"}, actor)["id"]
+            svc.set_root_cause(tid, cid, capa, {"cause_area": "material", "root_cause": "The order does not state a hardness range",
+                                                "whys": ["Castings were too soft", "The foundry skipped heat treatment", "The order did not ask for it"]}, actor)
+            svc.add_capa_action(tid, cid, capa, {"description": "Add hardness and heat treatment to the purchase specification"}, actor)
+            receive((shaft, 80, None), (casting, 20, "HT-4502"), (resin, 40, "ER-0912"))
+            passed = receive((resin, 20, "ER-0913"))[resin]
+            svc.decide_inspection(tid, cid, passed["id"], {"checks": results(passed, "pass", "pass")}, actor)
+            svc.issue_certificate(tid, cid, passed["id"], {}, actor)
 
         sales = services.get("sales")
         if procurement and sales:
             customer = sales.create_customer(tid, cid, "QC-CUST", "Konkan Pumps Pvt Ltd")["id"]
             sales.create_sales_order(tid, cid, customer, [{"item_id": shaft, "description": "Ground Shaft 20mm", "qty": 50, "unit_price": 545}], warehouse_id=main, actor_id=actor)
+            svc.create_complaint(tid, cid, {"customer_id": customer, "subject": "Shafts arrived with rust spots", "item_id": shaft, "qty": 6, "severity": "major",
+                                            "received_on": (today - dt.timedelta(days=9)).isoformat(), "description": "Six shafts from the last lot have surface rust."}, actor)
     return {"status": "loaded"}

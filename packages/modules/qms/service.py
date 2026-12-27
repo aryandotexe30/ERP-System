@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from packages.modules.qms.certificates import CertificatesMixin
 from packages.modules.qms.common import QMS_ROLES
-from packages.modules.qms.nonconformance import NonConformanceMixin
 
 
-class QualityService(NonConformanceMixin):
+class QualityService(CertificatesMixin):
     """Quality Management (QMS)."""
 
     def setup(self, tid: str, cid: str) -> Dict[str, Any]:
@@ -26,4 +26,17 @@ class QualityService(NonConformanceMixin):
             "warehouses": pick(self.inventory.list_warehouses(tid, cid), "code", "name", "warehouse_type"),
             "vendors": pick(self._parties(tid, cid, "vendor"), "name"),
             "customers": pick(self._parties(tid, cid, "customer"), "name"),
+        }
+
+    def summary(self, tid: str, cid: str, date_from: Optional[str] = None) -> Dict[str, Any]:
+        complaints = self.list_complaints(tid, cid)
+        return {
+            **super().summary(tid, cid, date_from),
+            "open_complaints": sum(1 for c in complaints if c["status"] == "open"),
+            "attention": {
+                "complaints_overdue": sum(1 for c in complaints if c["overdue"]),
+                "capas_overdue": sum(1 for c in self.list_capas(tid, cid) if c["overdue"]),
+                "equipment_unusable": sum(1 for e in self.list_equipment(tid, cid) if e["state"] in ("overdue", "not_calibrated", "out_of_service")),
+                "equipment_due_soon": sum(1 for e in self.list_equipment(tid, cid) if e["state"] == "due_soon"),
+            },
         }
