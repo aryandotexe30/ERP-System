@@ -123,7 +123,7 @@ class ContractsMixin(AssetsMixin):
                 clash = next((others[x["contract_id"]] for x in self._rows("cmms_contract_assets", tid, asset_id=link["asset_id"]) if x["contract_id"] in others), None)
                 if clash:
                     unit = self._get("cmms_assets", tid, link["asset_id"], "Equipment")
-                    raise ValueError(f"{unit['asset_no']} is already covered by {clash['contract_no']} until {clash['end_on']}")
+                    raise ValueError(f"{unit['asset_no']} is already covered by {clash['contract_no']} until {worktime.spoken(clash['end_on'])}")
             dates = []
             while not dates or dates[-1] <= c["end_on"]:
                 dates.append(worktime.add_months(c["start_on"], len(dates) * c["bill_months"]))

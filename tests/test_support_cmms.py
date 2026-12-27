@@ -10,6 +10,7 @@ from apps.api.app import ERPApplication
 from packages.contracts import events_schema
 from packages.core.config import AppConfig
 from packages.modules.support_cmms import worktime
+from packages.modules.support_cmms.demo import load_sample_data
 
 PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 MONDAY = "2026-12-28T04:30:00+00:00"  # 10:00 in India
@@ -368,7 +369,7 @@ class TestJobs(SupportCase):
         self.assertEqual(self.inv.get_stock_balance(*self.ctx, self.seal, self.main)["on_hand"], 48)
         with self.assertRaisesRegex(ValueError, "Only 2"):
             self.svc.return_part(*self.ctx, job["parts"][0]["id"], {"qty": 3}, self.admin)
-        with self.assertRaisesRegex(ValueError, "Insufficient"):
+        with self.assertRaisesRegex(ValueError, "Only 48"):
             self.svc.issue_part(*self.ctx, job["id"], {"item_id": self.seal, "qty": 500}, self.admin)
         with self.assertRaisesRegex(ValueError, "Return the spare parts"):
             self.svc.cancel_job(*self.ctx, job["id"], {"reason": "x"}, self.admin)
@@ -488,6 +489,31 @@ class TestAccess(SupportCase):
         for path in ("tickets", "assets", "contracts", "plans", "jobs", "intake", "policies", "articles", "warranty-terms"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(self.admin, "POST", f"/{path}", {})[0], 400)
+
+
+class TestSampleData(SupportCase):
+    def test_a_year_of_service_that_ends_today(self):
+        load_sample_data(self.svc, *self.ctx, self.admin)
+        today = self.svc.summary(*self.ctx)
+        self.assertEqual([len(today[k]) for k in ("stopped", "late_tickets", "to_close", "renewals", "bills_due")], [1] * 5)
+        jobs = self.svc.list_jobs(*self.ctx, "all")
+        self.assertIn("predictive", {j["kind"] for j in jobs})
+        for j in jobs:
+            self.assertLessEqual(j["created_at"], j["completed_at"] or self.svc.now())
+            self.assertGreaterEqual(j["downtime_minutes"], 0)
+        accounts = self.fin.trial_balance(*self.ctx)["accounts"]
+        self.assertAlmostEqual(sum(a["debit"] - a["credit"] for a in accounts), 0, 2)
+        with self.assertRaisesRegex(ValueError, "already loaded"):
+            load_sample_data(self.svc, *self.ctx, self.admin)
+
+    def test_it_loads_on_every_day_of_the_week(self):
+        for n in range(1, 7):
+            with self.subTest(days_later=n):
+                self.tearDown()
+                self.setUp()
+                self.later(days=n)
+                load_sample_data(self.svc, *self.ctx, self.admin)
+                self.assertEqual(len(self.svc.summary(*self.ctx)["stopped"]), 1)
 
 
 if __name__ == "__main__":

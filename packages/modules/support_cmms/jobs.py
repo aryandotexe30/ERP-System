@@ -127,12 +127,12 @@ class JobsMixin(ContractsMixin):
         })
         if data.get("is_stopped") and asset:
             self._stop_asset(tid, cid, job_id, asset, title, moment(data["down_from"], "Stopped since") if text(data.get("down_from")) else self.now(), actor)
-        if text(data.get("assigned_to")) or text(data.get("scheduled_on")):
-            self._assign(tid, cid, self._get("cmms_jobs", tid, job_id, "Job"), data, actor)
         if ticket:
             self._ticket_event(tid, ticket["id"], actor, f"{number_} opened: {title}")
             if ticket["status"] in ("open", "waiting", "resolved"):
                 self._set_ticket_status(tid, cid, ticket["id"], "in_progress")
+        if text(data.get("assigned_to")) or text(data.get("scheduled_on")):
+            self._assign(tid, cid, self._get("cmms_jobs", tid, job_id, "Job"), data, actor)
         self._log(tid, actor, "job_opened", "cmms_job", job_id, {"job_no": number_, "kind": kind, "title": title})
         return job_id
 
@@ -187,7 +187,7 @@ class JobsMixin(ContractsMixin):
         name = self._user_name(tid, person)
         self._log(tid, actor, "job_planned", "cmms_job", job["id"], {"assigned_to": name, "scheduled_on": day})
         if job["ticket_id"] and person:
-            self._ticket_event(tid, job["ticket_id"], actor, f"{job['job_no']} given to {name}{f' for {day}' if day else ''}")
+            self._ticket_event(tid, job["ticket_id"], actor, f"{job['job_no']} given to {name}{f' for {worktime.spoken(day)}' if day else ''}")
 
     def cancel_job(self, tid: str, cid: str, job_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         required(data, reason="Reason")

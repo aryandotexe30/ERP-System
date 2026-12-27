@@ -25,6 +25,12 @@ def stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
+def spoken(date: str) -> str:
+    """28 Dec 2026"""
+    day = dt.date.fromisoformat(date)
+    return f"{day.day} {day:%b %Y}"
+
+
 def add_months(date: str, months: int) -> str:
     """The same day some months later, or that month's last day when it is shorter."""
     start = dt.date.fromisoformat(date)
