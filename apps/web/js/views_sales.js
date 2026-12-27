@@ -1,6 +1,6 @@
 import { can, state } from "./api.js";
 import { GSTIN, STATES, stateName, whatsApp } from "./india.js";
-import { fillPrice, inUse, itemLines, lineTotals, nextCode, stockByStore, storeField, toLines } from "./order_lines.js";
+import { belowCost, inUse, itemLines, lineTotals, nextCode, priceList, sellingPrices, stockByStore, storeField, toLines } from "./order_lines.js";
 import { badge, button, card, changed, date, facts, figures, html, icon, money, notesLink, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
 
 const write = () => can("sales.write");
@@ -38,15 +38,16 @@ const totalNote = (d) => { const t = lineTotals(d.lines, "unit_price"); return h
 
 async function orderForm(view, customers) {
   const [items, { warehouses }] = [await itemsForSale(view, customers), await view.api("/api/v1/inventory/warehouses")];
+  const prices = await priceList(view);
   const stock = await stockByStore(view, warehouses);
   openForm({
     title: "New sales order", submit: "Confirm order",
     fields: [customerField(customers), storeField(warehouses, "warehouse_id", "Deliver from"),
       itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }],
-    onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
+    onChange: sellingPrices(items, customers, prices),
     live: (d) => {
       const short = d.reserve_stock ? d.lines.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
-      return html`${totalNote(d)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free there. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
+      return html`${totalNote(d)}${belowCost(d.lines, items)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free there. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
     },
     onSubmit: async (d) => {
       const order = await view.post("/sales/orders", { ...d, lines: toLines(d.lines, items, "unit_price") });
@@ -85,11 +86,12 @@ async function quotesTab(view) {
 async function quoteForm(view) {
   const { customers } = await view.get("/sales/customers");
   const items = await itemsForSale(view, customers);
+  const prices = await priceList(view);
   openForm({
     title: "New quote", submit: "Save quote", note: "You can print it, save it as a PDF or send it on WhatsApp next.",
     fields: [customerField(customers), { name: "valid_until", label: "Valid until", type: "date", value: inDays(15) }, { name: "discount_pct", label: "Discount %", type: "number", value: 0, help: "15% or more needs approval" }, itemLines(items, "unit_price", "Price ₹ each")],
-    onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
-    live: (d) => { const cut = 1 - Number(d.discount_pct || 0) / 100; const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total * cut)}</b> <span class="muted">with GST</span>`; },
+    onChange: sellingPrices(items, customers, prices),
+    live: (d) => { const cut = 1 - Number(d.discount_pct || 0) / 100; const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total * cut)}</b> <span class="muted">with GST</span>${belowCost(d.lines, items, cut)}`; },
     onSubmit: async (d) => {
       if (Number(d.discount_pct || 0) >= 100) throw new Error("The discount must be below 100%.");
       const quote = await view.post("/sales/quotations", { ...d, lines: toLines(d.lines, items, "unit_price") });

@@ -262,4 +262,12 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_sales_order_lines_order_id ON sales_order_lines (tenant_id, order_id);
         """,
     ),
+    (
+        "sales_103_counter_tills",
+        """
+        ALTER TABLE sales_pos_shifts ADD COLUMN paid_out TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE sales_pos_shifts ADD COLUMN note TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_sales_pos_orders_shift ON sales_pos_orders (tenant_id, shift_id);
+        """,
+    ),
 ]

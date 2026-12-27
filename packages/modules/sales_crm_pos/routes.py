@@ -56,6 +56,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def update_opportunity(req: Request) -> Any:
         return svc.update_opportunity(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
 
+    @router.get("/api/v1/sales/prices", permission="sales.read", tags=["Sales"])
+    def list_prices(req: Request) -> Any:
+        return {"prices": svc.list_prices(req.tenant_id, _cid(req))}
+
     # Quotations & Sales Orders
     @router.get("/api/v1/sales/quotations", permission="sales.read", tags=["Sales"])
     def list_quotes(req: Request) -> Any:
@@ -132,7 +136,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     @router.post("/api/v1/pos/shifts/{shift_id}/close", permission="sales.write", tags=["POS"])
     def close_shift(req: Request) -> Any:
         d = req.json_dict()
-        return svc.close_pos_shift(req.tenant_id, req.path_params["shift_id"], float(d["counted_cash"]))
+        return svc.close_pos_shift(req.tenant_id, req.path_params["shift_id"], float(d["counted_cash"]), float(d.get("paid_out") or 0), d.get("note", ""))
+
+    @router.get("/api/v1/pos/shifts", permission="sales.read", tags=["POS"])
+    def list_shifts(req: Request) -> Any:
+        return {"shifts": svc.list_pos_shifts(req.tenant_id, _cid(req))}
 
     @router.post("/api/v1/pos/sync-batch", permission="sales.write", tags=["POS"])
     def sync_batch(req: Request) -> Any:
