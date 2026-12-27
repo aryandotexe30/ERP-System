@@ -5,6 +5,9 @@ import { GST_RATES, whatsApp } from "./india.js";
 
 const MODES = [["bank_transfer", "Bank transfer"], ["upi", "UPI"], ["cash", "Cash"], ["cheque", "Cheque"], ["card", "Card"]];
 const write = () => can("finance.write");
+/** The Books module adds TDS, bank matching and the reports. */
+const hasBooks = () => (state.bootstrap?.nav_items || []).some((n) => n.id === "books");
+const BOOKS = "/api/v1/books";
 /** Credit notes, and debit notes to suppliers, lower what is due. */
 export const isCredit = (x) => x.invoice_type === "credit_note" || x.bill_type === "debit_note";
 const isDue = (x) => x.balance_due > 0 && !isCredit(x) && !["paid", "cancelled", "draft"].includes(x.status);
@@ -20,7 +23,10 @@ export function remindLink(inv, customer, company) {
     : `Hello from ${company.name}. Your invoice ${inv.invoice_no} is ready. ${rupees(inv.balance_due)} is due by ${date(inv.due_date)}. Thank you for your business.`);
 }
 
-function paymentForm(view, { title, balance, fixed, submit }) {
+async function paymentForm(view, { title, balance, fixed, submit }) {
+  const received = fixed.direction === "inbound";
+  const banks = hasBooks() ? (await view.api(`${BOOKS}/banks`).catch(() => ({ accounts: [] }))).accounts : [];
+  const total = (d) => Number(d.amount || 0) + Number(d.tds || 0);
   openForm({
     title, submit, note: `${money(balance)} is still due.`,
     fields: [
@@ -28,12 +34,14 @@ function paymentForm(view, { title, balance, fixed, submit }) {
       { name: "payment_mode", label: "How", type: "select", required: true, value: "bank_transfer", options: MODES },
       { name: "payment_date", label: "Date", type: "date", required: true, value: today() },
       { name: "reference", label: "Reference", placeholder: "UTR or cheque number" },
-    ],
-    live: (d) => { const left = balance - Number(d.amount || 0); return left > 0.004 ? html`<span class="muted">Leaves ${money(left)} due</span>` : left < -0.004 ? html`<span class="late">${money(-left)} too much</span>` : html`<span class="muted">Settles it in full</span>`; },
+      banks.length > 1 && { name: "account_code", label: received ? "Into" : "From", type: "select", blank: "Main account", options: [["1000", "Cash"], ...banks.map((b) => [b.code, b.name])] },
+      received && hasBooks() && { name: "tds", label: "TDS they kept back ₹", type: "number", help: "Lower the amount above by the same" },
+    ].filter(Boolean),
+    live: (d) => { const left = balance - total(d); return left > 0.004 ? html`<span class="muted">Leaves ${money(left)} due</span>` : left < -0.004 ? html`<span class="late">${money(-left)} too much</span>` : html`<span class="muted">Settles it in full</span>`; },
     onSubmit: async (d) => {
-      if (!(Number(d.amount) > 0)) throw new Error("Enter an amount above zero.");
-      if (Number(d.amount) > balance + 0.004) throw new Error(`Only ${money(balance)} is due. Enter that or less.`);
-      await view.api("/api/v1/finance/payments", { method: "POST", body: JSON.stringify({ ...fixed, ...d }) });
+      if (!(total(d) > 0)) throw new Error("Enter an amount above zero.");
+      if (total(d) > balance + 0.004) throw new Error(`Only ${money(balance)} is due. Enter that or less.`);
+      await view.api(Number(d.tds) > 0 ? `${BOOKS}/receipts` : "/api/v1/finance/payments", { method: "POST", body: JSON.stringify({ ...fixed, ...d }) });
       view.toast("Payment recorded");
       view.reload();
     },
@@ -98,14 +106,33 @@ async function billEntryForm(view) {
   const [{ vendors }, { accounts }] = await Promise.all([view.api("/api/v1/procurement/vendors"), view.get("/accounts")]);
   if (!vendors.length) throw new Error("Add a supplier in Purchases first.");
   const costs = accounts.filter((a) => a.account_type === "expense");
+  const kinds = hasBooks() ? (await view.api(`${BOOKS}/tds/rates`)).rates : [];
+  const names = [...new Map(kinds.map((r) => [r.kind, r.name]))];
+  let why = "";
+  let asked = "";
+  /** Fill in the TDS rate the limits ask for. The user can change it. */
+  const suggest = async (form) => {
+    const value = (name) => form.querySelector(`[name="${name}"]`)?.value || "";
+    const amount = [...form.querySelectorAll('[data-group="lines"] .line')].reduce((s, l) => s + Number(l.querySelector('[name="qty"]').value || 0) * Number(l.querySelector('[name="unit_cost"]').value || 0), 0);
+    const ask = new URLSearchParams({ vendor_id: value("vendor_id"), kind: value("tds_kind"), amount: amount.toFixed(2), on: value("bill_date") }).toString();
+    if (ask === asked) return;
+    asked = ask;
+    const ready = value("vendor_id") && value("tds_kind") && value("bill_date") && amount > 0;
+    const got = ready ? await view.api(`${BOOKS}/tds/suggest?${ask}`).catch(() => null) : null;
+    if (ask !== asked) return; // something else was typed while we waited
+    why = got?.why || "";
+    form.querySelector('[name="tds_rate"]').value = got?.rate || 0;
+    form.dispatchEvent(new Event("input"));
+  };
   openForm({
     title: "Bill for an expense", submit: "Save bill", note: "For rent, electricity, transport and services. For goods, enter the bill from the goods receipt in Purchases.",
-    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0 },
-      freeLines("unit_cost", [{ name: "account_code", label: "Kind of cost", type: "select", required: true, options: costs.map((a) => [a.code, a.name]) }])],
-    live: (d) => html`<b>${money(lineTotals(d.lines, "unit_cost").total)}</b> <span class="muted">with GST, before TDS</span>`,
+    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, names.length > 0 && { name: "tds_kind", label: "TDS for", type: "select", blank: "No TDS", options: names }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0, help: names.length > 0 && "Filled in from the limits. You can change it" },
+      freeLines("unit_cost", [{ name: "account_code", label: "Kind of cost", type: "select", required: true, options: costs.map((a) => [a.code, a.name]) }])].filter(Boolean),
+    onChange: (name, scope) => name !== "tds_rate" && suggest(scope.closest("form")),
+    live: (d) => html`<b>${money(lineTotals(d.lines, "unit_cost").total)}</b> <span class="muted">with GST, before TDS${d.tds_kind && why && `. ${why}`}</span>`,
     onSubmit: async (d) => {
       checkLines(d.lines, "unit_cost");
-      const bill = await view.post("/ap/bills", { ...d, vendor_name: vendors.find((v) => v.id === d.vendor_id).name });
+      const bill = await view.api(hasBooks() ? `${BOOKS}/bills` : "/api/v1/finance/ap/bills", { method: "POST", body: JSON.stringify({ ...d, vendor_name: vendors.find((v) => v.id === d.vendor_id).name }) });
       view.toast(`${bill.bill_no} saved`);
       view.reload();
     },
@@ -171,7 +198,7 @@ async function paymentsTab(view) {
   const against = (p) => invoices.find((i) => i.id === p.invoice_id) || bills.find((b) => b.id === p.bill_id) || {};
   view.show(card("Payments", table([
     ["Payment", (p) => printLink("receipt", p.id, p.payment_no, "")], ["Date", (p) => date(p.payment_date)], ["Party", (p) => against(p).customer_name || against(p).vendor_name || words(p.party_type)],
-    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${MODES.find(([m]) => m === p.payment_mode)?.[1] || sentence(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
+    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${MODES.find(([m]) => m === p.payment_mode)?.[1] || (p.payment_mode === "tds" ? "TDS kept back" : "") || sentence(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
     ["Received", (p) => p.direction === "inbound" && money(p.amount), "num"], ["Paid out", (p) => p.direction === "outbound" && money(p.amount), "num"],
   ], payments, { search: "Find a payment", export: "Payments", empty: "No payments recorded yet." }), { note: "The latest 100. Click a number to print the receipt" }));
 }

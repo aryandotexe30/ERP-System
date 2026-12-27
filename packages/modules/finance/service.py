@@ -768,6 +768,15 @@ class FinanceService(FinanceContract):
         self.events.publish(events_schema.FINANCE_PAYMENT_RECORDED, pay, tenant_id=tenant_id)
         return pay
 
+    def money_account(self, tenant_id: str, company_id: str, mode: str, chosen: Optional[str] = None) -> str:
+        """The cash or bank account a payment goes through. Cash goes to cash in hand, everything else to the main bank account, unless one is chosen."""
+        if not chosen:
+            return "1000" if mode == "cash" else "1010"
+        banks = self.db.fetchall("SELECT gl_account_code FROM fin_bank_accounts WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))
+        if chosen not in {"1000", "1010", *(b["gl_account_code"] for b in banks)}:
+            raise ValueError("Choose a cash or bank account")
+        return str(chosen)
+
     def use_credit(self, tenant_id: str, company_id: str, note_id: str, target_id: str, amount: Optional[float] = None, actor_id: str = "system") -> Dict[str, Any]:
         """Set a credit note against an invoice of the same customer, or a debit note against a bill of the same supplier.
 

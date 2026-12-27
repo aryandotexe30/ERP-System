@@ -213,7 +213,8 @@ class ReportsService:
         adds = "outbound" if side == "customer" else "inbound"  # money going the other way, such as a refund
         for p in self.db.fetchall("SELECT * FROM fin_payments WHERE tenant_id = ? AND company_id = ? AND status = 'cleared' AND party_type = '" + side + "'" + only("party_id"), key):
             sign = 1 if p["direction"] == adds else -1
-            what = f"{'Received' if p['direction'] == 'inbound' else 'Paid'} by {p['payment_mode'].replace('_', ' ')}" + (f", {p['reference']}" if p["reference"] else "")
+            way = "TDS kept back" if p["payment_mode"] == "tds" else f"{'Received' if p['direction'] == 'inbound' else 'Paid'} by {p['payment_mode'].replace('_', ' ')}"
+            what = way + (f", {p['reference']}" if p["reference"] else "")
             out.append((p["payment_date"], 1, p["created_at"], {"party_id": p["party_id"], "id": p["id"], "doc": "receipt", "no": p["payment_no"], "what": what, "amount": sign * to_decimal(p["amount"])}))
         out.sort(key=lambda e: e[:3])
         return [{"date": e[0], **e[3]} for e in out]

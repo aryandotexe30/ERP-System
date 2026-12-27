@@ -24,6 +24,7 @@ ITEMS = (
     ("SV-BELT", "Drive Belt B-52", "Spares", 310, 620, 20, 0),
     ("SV-OIL", "Compressor Oil 5 Litre", "Spares", 1450, 2300, 12, 0),
 )
+HSN = {"SV-PUMP5": "8413", "SV-RO500": "8421", "SV-COMP10": "8414", "SV-SEAL": "8484", "SV-BEARING": "8482", "SV-FILTER": "8421", "SV-BELT": "4010", "SV-OIL": "2710"}
 CUSTOMERS = (
     # The phone numbers start with 5, so they can never reach a real mobile.
     ("SV-HOTEL", "Sahyadri Hotels Pvt Ltd", "27", "5550100101"),
@@ -125,7 +126,7 @@ def _stock(story: _Story) -> None:
     svc, tid, cid = story.svc, story.tid, story.cid
     main, opening = svc._store_of(tid, cid, "")["id"], to_decimal(0)
     for sku, name, category, cost, price, stock, months in ITEMS:
-        item = svc.inventory.create_item(tid, cid, sku, name, category=category, uom="PCS", standard_cost=cost, selling_price=price)
+        item = svc.inventory.create_item(tid, cid, sku, name, category=category, uom="PCS", standard_cost=cost, selling_price=price, hsn_sac=HSN[sku])
         story.items[sku] = item["id"]
         entry = svc.inventory.record_stock_movement(tid, cid, item["id"], main, stock, unit_cost=cost, movement_type="opening", ref_type="cmms_sample_data", ref_id="opening", actor_id=story.actor)
         opening += to_decimal(entry["total_value"])

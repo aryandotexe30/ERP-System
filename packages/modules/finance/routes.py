@@ -106,6 +106,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             invoice_id=d.get("invoice_id"), bill_id=d.get("bill_id"),
             payment_mode=d.get("payment_mode", "bank_transfer"),
             payment_date=d.get("payment_date"), reference=d.get("reference", ""),
+            bank_account_code=svc.money_account(req.tenant_id, _cid(req), d.get("payment_mode", ""), d.get("account_code")),
             actor_id=user["id"],
         )
 
