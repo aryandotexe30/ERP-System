@@ -106,7 +106,7 @@ class InspectionsMixin(PlansMixin):
                     })
 
     def on_dispatched(self, envelope: Dict[str, Any]) -> None:
-        """Sales does not ask for clearance yet, so an uninspected dispatch is reported after the fact."""
+        """Sales asks for clearance before it ships. This reports a dispatch that got past it anyway."""
         tid, delivery = envelope["tenant_id"], envelope["payload"]["delivery"]
         with self.db.transaction(tid):
             for row in self._blocking(tid, delivery["order_id"]):
@@ -119,18 +119,17 @@ class InspectionsMixin(PlansMixin):
                 }, "system")
 
     def dispatch_clearance(self, tid: str, cid: str, order_id: str) -> Dict[str, Any]:
-        """Whether a sales order may ship. For Sales to call before it issues stock."""
+        """Whether a sales order may ship. Sales calls this before it issues stock."""
         blocking = [r for r in self._blocking(tid, order_id) if r["company_id"] == cid]
         return {"cleared": not blocking, "waiting_for": [{"insp_no": r["insp_no"], "item_id": r["item_id"], "status": r["status"]} for r in blocking]}
 
     def _blocking(self, tid: str, order_id: str) -> List[Dict[str, Any]]:
-        """Inspections of an order that are undecided, or were rejected and not settled since."""
-        out = []
-        for row in self._rows("qms_inspections", tid, "created_at", ref_type="sales_order", ref_id=order_id):
-            if row["status"] == "pending":
-                out.append(row)
-            elif row["status"] in ("failed", "partial") and any(n["status"] != "closed" for n in self._rows("qms_ncrs", tid, inspection_id=row["id"], source="inspection")):
-                out.append(row)
+        """Inspections of an order that are undecided, or whose rejected units are not settled, however often re-inspected."""
+        order = {"ref_type": "sales_order", "ref_id": order_id}
+        out = self._rows("qms_inspections", tid, "created_at", status="pending", **order)
+        for ncr in self._rows("qms_ncrs", tid, "created_at", source="inspection", **order):
+            if ncr["status"] != "closed":
+                out.append(self._get("qms_inspections", tid, ncr["inspection_id"], "Inspection"))
         return out
 
     # ── Reading ────────────────────────────────────────────────────────────

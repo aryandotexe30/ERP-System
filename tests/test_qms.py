@@ -152,12 +152,6 @@ class TestIncoming(QualityCase):
         self.assertEqual(status("B1"), "active")
         ncr = self.decide(self.receive(self.lot, batch="B2"), "12", "pass")["ncrs"][0]
         self.assertEqual((status("B2"), ncr["batch_blocked"]), ("quarantined", 1))
-        if not hasattr(self.inv, "release_batch"):
-            for action in ("use_as_is", "rework"):
-                with self.assertRaisesRegex(ValueError, "cannot unblock"):
-                    self.settle(ncr["id"], action)
-        self.inv.release_batch = lambda t, c, item, batch, reason, actor: self.app.db.execute(
-            "UPDATE inv_batches SET status = 'active' WHERE item_id = ? AND batch_no = ?", (item, batch))
         self.settle(ncr["id"], "use_as_is")
         self.assertEqual((status("B2"), self.stock(self.main, self.lot)), ("active", 160))
         self.assert_books_match()
@@ -269,12 +263,40 @@ class TestProductionAndDispatch(QualityCase):
         self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)
         self.assertEqual(self.svc.summary(*self.ctx)["missed_dispatches"], 0)
 
-    def test_shipping_without_inspection_is_reported(self) -> None:
+    def test_sales_cannot_ship_until_the_order_is_cleared(self) -> None:
         so, insp = self.order()
-        self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)
+        ship = lambda: self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)  # noqa: E731
+        with self.assertRaisesRegex(ValueError, "Quality clearance"):
+            ship()
+        self.assertEqual(self.stock(self.main), 100)
+        ncr = self.decide(insp, "12", "pass")["ncrs"][0]
+        again = self.svc.get_inspection(*self.ctx, self.settle(ncr["id"], "rework")["reinspections"][0]["id"])
+        with self.assertRaisesRegex(ValueError, "Quality clearance"):
+            ship()
+        second = self.decide(again, "12", "pass")["ncrs"][0]  # fails a second time
+        with self.assertRaisesRegex(ValueError, "Quality clearance"):
+            ship()
+        self.settle(second["id"], "use_as_is")
+        ship()
+        self.assertEqual(self.stock(self.main), 90)
+
+    def test_a_dispatch_that_got_past_the_block_is_reported(self) -> None:
+        so, insp = self.order()
+        self.app.events.publish(events_schema.SALES_DELIVERY_DISPATCHED, {"delivery": {"order_id": so["id"], "challan_no": "DC-1"}}, tenant_id=self.tid)
         self.assertEqual(self.svc.get_inspection(*self.ctx, insp["id"])["status"], "missed")
         ncr = self.svc.list_ncrs(*self.ctx)[0]
         self.assertEqual((ncr["source"], ncr["severity"], ncr["party_name"]), ("dispatch", "critical", "Customer One"))
+
+    def test_reworked_batch_is_unblocked_when_it_passes(self) -> None:
+        self.template()
+        ncr = self.decide(self.receive(self.lot, batch="B1"), "12", "pass")["ncrs"][0]
+        sell = lambda: self.inv.record_stock_movement(*self.ctx, self.lot, self.main, -5, movement_type="sale", batch_no="B1")  # noqa: E731
+        with self.assertRaises(ValueError):
+            sell()
+        again = self.svc.get_inspection(*self.ctx, self.settle(ncr["id"], "rework")["reinspections"][0]["id"])
+        self.decide(again, "10", "pass")
+        sell()
+        self.assertEqual(self.stock(self.main, self.lot), 95)
 
 
 class TestImprovement(QualityCase):
