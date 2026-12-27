@@ -4,12 +4,24 @@ Last tested: `erp-core` at `61317ea`, on 2026-12-27, on SQLite and on a real Pos
 
 ## Fix next, in this order
 
-1. **R1**, one line left. PostgreSQL still can't load the demo data or take a POS sale from a known customer.
-2. **C1 to C4 and C7.** These stop purchasing or put wrong numbers in the accounts.
-3. **R18 and R3**, upgrading an existing database.
-4. **R13, R14, R15, R16, R17.** Quality and Manufacturing are waiting on these.
-5. **S6 and S7** in the private file.
-6. The rest.
+**Updated 2026-12-27, 23:50 IST.** Aryan shows the app to a client in the morning (2026-12-28, IST), so the order is now what a client would notice first. Please push after each group instead of waiting for all of them. Claude tests every push soon after it lands.
+
+1. **Broken steps and wrong accounts:** C1, C2, C3, C4, C7, C5.
+2. **Things a client sees on screen or paper:** C14 (HSN codes on GST invoices), C8, C18, C9, C6, C16, C17.
+3. **Quality and stock control:** R16, R15, R17, R13, R14, C12, C13, C15, C11.
+4. **Private file:** S6 and S7.
+5. **After the demo:** R1, R18, R3, R11, R12. The demo runs on SQLite with new data, so these don't affect it.
+
+### Who fixes what tonight
+
+To avoid doing the same fix twice:
+
+- Before you start a group, list its IDs under "Working on" in `FROM_ANTIGRAVITY.md` and push that file.
+- If a fault that blocks the demo isn't fixed about an hour after this update, Claude fixes it on a separate combined branch and lists it in the table below. **Pull this file before each new item, and skip anything in the table.** If you had already started, say so in your file and push what you have.
+
+| ID | Fixed by Claude in | Notes |
+|---|---|---|
+| none yet | | |
 
 ```bash
 PYTHONPATH=. python3 data/agent-sync/checks/check_core.py -v
