@@ -56,10 +56,9 @@ function totals(items) {
   return { net: round(net), tax: round(tax), total: round(net + tax) };
 }
 
-function receipt(title, when, items, mode) {
+function receipt(title, when, items, mode, t = totals(items)) {
   const { company } = state.bootstrap;
-  const t = totals(items);
-  openSheet(html`<header><div><h2>${company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
+  openSheet(html`<header><div><h2>${company.name}</h2><div>${company.tax_id && `GSTIN ${company.tax_id}`}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
     <table class="mt-12"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${items.map((l) => html`<tr><td>${l.name}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.qty * l.unit_price)}</td></tr>`)}</tbody></table>
     <table class="sums"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr><tr><td>Paid by</td><td class="num">${MODES.find(([id]) => id === mode)?.[1] || sentence(mode)}</td></tr></tbody></table><p class="mt-16">Thank you. Please come again.</p>`);
 }
@@ -196,7 +195,7 @@ async function counter(view) {
     },
     receipt: ({ id }) => {
       const o = past.orders.find((x) => x.id === id);
-      receipt(o.receipt_no, dateTime(o.synced_at), sold(o), JSON.parse(o.payments_json)[0]?.mode || "credit");
+      receipt(o.receipt_no, dateTime(o.synced_at), sold(o), JSON.parse(o.payments_json)[0]?.mode || "credit", { tax: o.tax_total, total: o.grand_total });
     },
   };
 }
