@@ -220,9 +220,12 @@ class ProductionMixin(ManufacturingBase):
                 self._update("mfg_wo_materials", tid, mat["id"], {"reservation_id": None})
 
     def issue_materials(self, tid: str, cid: str, wo_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
-        """Issue the given lines, or everything still outstanding on manually issued lines."""
+        """Issue the given lines, or everything still outstanding on manually issued lines.
+
+        A completed order still accepts issues until it is closed, so a forgotten one can be put right.
+        """
         with self.db.transaction(tid):
-            wo = self._wo(tid, cid, wo_id, *OPEN_STATUSES)
+            wo = self._wo(tid, cid, wo_id, *OPEN_STATUSES, "completed")
             lines = data.get("lines")
             if not lines:
                 lines = [
@@ -274,7 +277,7 @@ class ProductionMixin(ManufacturingBase):
                            batch_no=batch_no, serial_nos=serial_nos)
         self._book_material(tid, cid, wo, mat, item, qty, value, kind, batch_no, actor)
         left = to_decimal(mat["qty_required"]) - to_decimal(mat["qty_issued"]) - qty
-        self._reserve(tid, cid, wo, mat["id"], item["id"], max(left, ZERO), actor)
+        self._reserve(tid, cid, wo, mat["id"], item["id"], ZERO if wo["status"] == "completed" else max(left, ZERO), actor)
         self._mark_started(tid, wo)
 
     def _book_material(self, tid: str, cid: str, wo: Dict[str, Any], mat: Dict[str, Any], item: Dict[str, Any], qty: Decimal,
@@ -300,6 +303,7 @@ class ProductionMixin(ManufacturingBase):
         """Receive good units at standard cost, with their co-products, by-products and backflushed materials.
 
         Rejects are booked on job cards; an order without operations takes them here as qty_rejected.
+        Refuses if hand-issued materials for these units were never issued, unless allow_unissued is set.
         """
         with self.db.transaction(tid):
             wo = self._wo(tid, cid, wo_id, *OPEN_STATUSES)
@@ -321,6 +325,8 @@ class ProductionMixin(ManufacturingBase):
 
             if rejected:
                 self._reject(tid, wo_id, None, rejected, data.get("reject_reason"), actor)
+            if not data.get("allow_unissued"):
+                self._assert_issued(tid, cid, wo, (total_good + total_rejected) / planned)
             self._backflush(tid, cid, wo, (total_good + total_rejected) / planned, actor)
             batch = data.get("batch_no") or wo["batch_no"]
             if good > 0:
@@ -369,6 +375,17 @@ class ProductionMixin(ManufacturingBase):
             "value_received": to_decimal(fresh["value_received"]) + value, "wip_value": to_decimal(fresh["wip_value"]) - value,
         })
         self._stock_txn(tid, wo["id"], line_id, item["id"], kind, qty, value, warehouse_id, batch, journal, actor)
+
+    def _assert_issued(self, tid: str, cid: str, wo: Dict[str, Any], progress: Decimal) -> None:
+        """Units made without their materials would leave WIP negative and stock overstated."""
+        missing = []
+        for mat in self._rows("mfg_wo_materials", tid, wo_id=wo["id"], issue_method="manual"):
+            gap = round_qty(to_decimal(mat["qty_required"]) * progress) - to_decimal(mat["qty_issued"])
+            if gap > 0:
+                item = self._item(tid, cid, mat["item_id"])
+                missing.append(f"{gap.normalize():f} {item['uom']} of {item['sku']}")
+        if missing:
+            raise ValueError(f"Not issued yet for these units: {', '.join(missing)}. Issue it first, or choose to receive without it")
 
     def _backflush(self, tid: str, cid: str, wo: Dict[str, Any], progress: Decimal, actor: str) -> None:
         for mat in self._rows("mfg_wo_materials", tid, wo_id=wo["id"], issue_method="backflush"):

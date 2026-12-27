@@ -202,6 +202,25 @@ class TestProduction(ManufacturingCase):
         self.assertEqual(self.inv.get_stock_balance(*self.ctx, self.raw, self.main)["available"], 1000.0)
         self.assert_books_match()
 
+    def test_receiving_without_issued_materials_needs_an_override(self) -> None:
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 2}])
+        wo = self.order(self.fg, 10)
+        args, mat = (*self.ctx, wo["id"]), wo["materials"][0]["id"]
+        self.svc.issue_materials(*args, {"lines": [{"material_id": mat, "qty": 8}]}, self.maker)
+        self.svc.receive_production(*args, {"qty_good": 4}, self.maker)
+        with self.assertRaisesRegex(ValueError, "12 PCS of RAW"):
+            self.svc.receive_production(*args, {"qty_good": 6}, self.maker)
+        done = self.svc.receive_production(*args, {"qty_good": 6, "allow_unissued": True}, self.maker)
+        self.assertEqual((done["status"], done["wip_value"]), ("completed", -120.0))
+        # The forgotten issue can still be booked before closing, and leaves nothing reserved
+        self.svc.issue_materials(*args, {"lines": [{"material_id": mat, "qty": 5}]}, self.maker)
+        self.assertEqual(self.inv.get_stock_balance(*self.ctx, self.raw, self.main)["reserved"], 0.0)
+        fixed = self.svc.issue_materials(*args, {}, self.maker)
+        self.assertEqual((fixed["status"], fixed["wip_value"]), ("completed", 0.0))
+        self.svc.close_work_order(*args, self.maker)
+        self.assertEqual(self.gl("5200"), 0.0)
+        self.assert_books_match()
+
     def test_failed_receipt_leaves_nothing_behind(self) -> None:
         self.bom(self.fg, [{"item_id": self.raw, "qty": 1, "issue_method": "backflush"}, {"item_id": self.screw, "qty": 200, "issue_method": "backflush"}])
         wo = self.svc.create_work_order(*self.ctx, {"item_id": self.fg, "qty": 10}, self.maker)
