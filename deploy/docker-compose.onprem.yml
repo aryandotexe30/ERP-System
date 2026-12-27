@@ -1,0 +1,18 @@
+version: "3.9"
+services:
+  erp-onprem:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      DEPLOYMENT_MODE: onprem
+      DB_BACKEND: sqlite
+      DB_PATH: /data/erp.db
+      STORAGE_BACKEND: local
+      STORAGE_DIR: /data/storage
+      AI_PROVIDER: local
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, Optional
+
+from apps.control_plane.service import ControlPlaneService
+from packages.core.audit import AuditService
+from packages.core.auth import AuthService
+from packages.core.config import AppConfig
+from packages.core.core_migrations import CORE_MIGRATIONS
+from packages.core.custom_fields import CustomFieldService
+from packages.core.db.base import DatabaseAdapter
+from packages.core.db.migrations import MigrationRunner
+from packages.core.db.postgres_adapter import PostgresAdapter
+from packages.core.db.sqlite_adapter import SQLiteAdapter
+from packages.core.events import EventBus
+from packages.core.http_router import HTTPError, Request, Router
+from packages.core.licensing import LicenseService
+from packages.core.module_registry import ModuleRegistry
+from packages.core.queue import InProcessJobQueue, PersistentJobQueue
+from packages.core.storage import LocalStorageAdapter, S3StorageAdapter
+from packages.core.tenancy import TenancyService
+from packages.core.workflow import ApprovalService
+
+
+class ERPApplication:
+    """Unified Modular Monolith booting Core + Auto-Discovered Modules + Control Plane."""
+
+    def __init__(self, config: Optional[AppConfig] = None) -> None:
+        self.config = config or AppConfig.from_env()
+        self.db: DatabaseAdapter = self._build_db()
+        self.storage = self._build_storage()
+        self.queue = PersistentJobQueue(self.db) if self.config.queue_backend == "persistent" else InProcessJobQueue()
+        self.events = EventBus()
+        self.migrator = MigrationRunner(self.db)
+        self.migrator.run("core", CORE_MIGRATIONS)
+
+        self.tenancy = TenancyService(self.db, self.config, self.events)
+        self.audit = AuditService(self.db)
+        self.auth = AuthService(self.db, self.config, self.events)
+        self.approvals = ApprovalService(self.db, self.events, self.audit)
+        self.licensing = LicenseService(self.db, self.config)
+        self.custom_fields = CustomFieldService(self.db)
+        self.control_plane = ControlPlaneService(self.db, self.config, self.tenancy, self.licensing, self.storage)
+
+        self.router = Router()
+        self.services: Dict[str, Any] = {
+            "config": self.config,
+            "db": self.db,
+            "storage": self.storage,
+            "queue": self.queue,
+            "events": self.events,
+            "tenancy": self.tenancy,
+            "audit": self.audit,
+            "auth": self.auth,
+            "approvals": self.approvals,
+            "licensing": self.licensing,
+            "custom_fields": self.custom_fields,
+            "control_plane": self.control_plane,
+        }
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        self.repo_root = repo_root
+        self.web_dir = os.path.join(repo_root, "apps", "web")
+        self.registry = ModuleRegistry(os.path.join(repo_root, "packages", "modules"))
+        self.registry.discover()
+        self.registry.boot(self.migrator, self.router, self.services)
+        self._register_core_routes()
+
+    def _build_db(self) -> DatabaseAdapter:
+        if self.config.db_backend == "postgres":
+            return PostgresAdapter(self.config.database_url)
+        return SQLiteAdapter(self.config.db_path)
+
+    def _build_storage(self) -> Any:
+        if self.config.storage_backend == "s3":
+            return S3StorageAdapter(self.config.s3_bucket, self.config.s3_region)
+        return LocalStorageAdapter(self.config.storage_dir)
+
+    def _register_core_routes(self) -> None:
+        r = self.router
+
+        @r.get("/api/v1/health", require_auth=False, tags=["System"])
+        def health(req: Request) -> Any:
+            return self.control_plane.diagnostics()
+
+        @r.get("/api/v1/openapi.json", require_auth=False, tags=["System"])
+        def openapi(req: Request) -> Any:
+            return self.router.openapi_spec()
+
+        @r.post("/api/v1/auth/login", require_auth=False, tags=["Auth"])
+        def login(req: Request) -> Any:
+            d = req.json_dict()
+            tid = self.tenancy.resolve_tenant_id(header_tenant=d.get("tenant_id") or req.headers.get("x-tenant-id"))
+            try:
+                res = self.auth.authenticate(tid, d["email"], d["password"], d.get("totp_code"))
+            except PermissionError as exc:
+                raise HTTPError(401, str(exc))
+            if not res:
+                raise HTTPError(401, "Invalid credentials")
+            return res
+
+        @r.get("/api/v1/core/bootstrap", tags=["Core"])
+        def bootstrap(req: Request) -> Any:
+            user = req.require_user()
+            tenant = self.tenancy.get_tenant(req.tenant_id) or self.tenancy.ensure_default_tenant()
+            company = self.tenancy.ensure_default_company(req.tenant_id)
+            mods = self.registry.metadata_list()
+            nav = []
+            for m in mods:
+                if not self.licensing.is_module_enabled(req.tenant_id, m["id"], tenant.get("enabled_modules")):
+                    continue
+                for item in m["nav_items"]:
+                    if self.auth.has_permission(req.tenant_id, user["id"], item["permission"]):
+                        nav.append({**item, "module_id": m["id"], "frontend_script": m["frontend_script"]})
+            nav.sort(key=lambda x: x.get("order", 50))
+            return {
+                "deployment_mode": self.config.deployment_mode,
+                "db_backend": self.db.backend_name,
+                "storage_backend": self.config.storage_backend,
+                "user": user,
+                "tenant": tenant,
+                "company": company,
+                "license": self.licensing.status_summary(req.tenant_id),
+                "modules": mods,
+                "nav_items": nav,
+            }
+
+        @r.get("/api/v1/core/users", permission="core.read", tags=["Core"])
+        def list_users(req: Request) -> Any:
+            return {"users": self.auth.list_users(req.tenant_id)}
+
+        @r.post("/api/v1/core/users", permission="core.write", tags=["Core"])
+        def create_user(req: Request) -> Any:
+            d = req.json_dict()
+            return self.auth.create_user(req.tenant_id, d["email"], d["full_name"], d["password"], d.get("roles", ["Viewer"]), d.get("branch_id"), d.get("department", "General"))
+
+        @r.get("/api/v1/core/roles", permission="core.read", tags=["Core"])
+        def list_roles(req: Request) -> Any:
+            return {"roles": self.auth.list_roles(req.tenant_id)}
+
+        @r.get("/api/v1/core/companies", permission="core.read", tags=["Core"])
+        def list_companies(req: Request) -> Any:
+            return {"companies": self.tenancy.list_companies(req.tenant_id)}
+
+        @r.get("/api/v1/core/audit-logs", permission="audit.read", tags=["Audit"])
+        def audit_logs(req: Request) -> Any:
+            return {
+                "integrity": self.audit.verify_chain(req.tenant_id),
+                "logs": self.audit.list_logs(req.tenant_id, req.query.get("entity_type"), req.query.get("entity_id")),
+            }
+
+        @r.get("/api/v1/core/approvals/pending", permission="approvals.read", tags=["Approvals"])
+        def pending_approvals(req: Request) -> Any:
+            return {"requests": self.approvals.list_pending(req.tenant_id)}
+
+        @r.post("/api/v1/core/approvals/{request_id}/decide", permission="approvals.write", tags=["Approvals"])
+        def decide_approval(req: Request) -> Any:
+            d = req.json_dict()
+            user = req.require_user()
+            try:
+                return self.approvals.decide(req.tenant_id, req.path_params["request_id"], user["id"], d["decision"], d.get("comment", ""))
+            except PermissionError as exc:
+                raise HTTPError(403, str(exc))
+
+        @r.get("/api/v1/core/custom-fields", permission="core.read", tags=["Core"])
+        def list_cf(req: Request) -> Any:
+            return {"fields": self.custom_fields.list_fields(req.tenant_id, req.query.get("entity_type"))}
+
+        @r.post("/api/v1/core/custom-fields", permission="core.write", tags=["Core"])
+        def add_cf(req: Request) -> Any:
+            d = req.json_dict()
+            return self.custom_fields.define_field(req.tenant_id, d["entity_type"], d["field_key"], d["label"], d.get("field_type", "text"), d.get("options"), bool(d.get("required", False)))
+
+        # Control Plane Routes
+        @r.get("/api/v1/control-plane/status", permission="core.read", tags=["Control Plane"])
+        def cp_status(req: Request) -> Any:
+            return {
+                "diagnostics": self.control_plane.diagnostics(),
+                "metering": self.control_plane.usage_metering(req.tenant_id),
+                "license": self.licensing.status_summary(req.tenant_id),
+                "tenants": self.tenancy.list_tenants() if self.config.is_saas else [self.tenancy.ensure_default_tenant()],
+            }
+
+        @r.post("/api/v1/control-plane/tenants", permission="*", tags=["Control Plane"])
+        def cp_create_tenant(req: Request) -> Any:
+            d = req.json_dict()
+            return self.control_plane.provision_saas_tenant(d["slug"], d["name"], d.get("plan", "growth"), d.get("enabled_modules"), int(d.get("max_users", 50)))
+
+        @r.post("/api/v1/control-plane/license/issue", permission="*", tags=["Control Plane"])
+        def cp_issue_license(req: Request) -> Any:
+            d = req.json_dict()
+            return self.licensing.issue_license(
+                d.get("tenant_id", req.tenant_id), d.get("enabled_modules", ["*"]),
+                int(d.get("max_users", 50)), int(d.get("max_companies", 5)),
+                int(d.get("days_valid", 365)), d.get("deployment_mode", self.config.deployment_mode),
+                d.get("customer_name", "MSME Customer"),
+            )
+
+        @r.post("/api/v1/control-plane/license/verify", require_auth=False, tags=["Control Plane"])
+        def cp_verify_license(req: Request) -> Any:
+            d = req.json_dict()
+            return self.licensing.verify_license(d.get("token", ""))
+
+        @r.post("/api/v1/control-plane/backup", permission="*", tags=["Control Plane"])
+        def cp_backup(req: Request) -> Any:
+            return self.control_plane.backup_database()
+
+        @r.post("/api/v1/control-plane/export-tenant", permission="*", tags=["Control Plane"])
+        def cp_export(req: Request) -> Any:
+            return self.control_plane.export_tenant(req.tenant_id)
+
+    def seed_demo_data(self) -> Dict[str, Any]:
+        """Populate realistic MSME demo data idempotently across all modules."""
+        tenant = self.tenancy.ensure_default_tenant()
+        tid = tenant["id"]
+        company = self.tenancy.ensure_default_company(tid)
+        cid = company["id"]
+        self.auth.ensure_system_roles(tid)
+
+        existing_admin = self.db.fetchone("SELECT id FROM core_users WHERE tenant_id = ? AND email = 'admin@msme-erp.local'", (tid,))
+        if existing_admin:
+            return {"status": "already_seeded", "tenant_id": tid, "company_id": cid}
+
+        admin = self.auth.create_user(tid, "admin@msme-erp.local", "Aryan Banerjee", "Admin@1234", roles=["Admin"], department="Executive")
+        self.auth.create_user(tid, "cfo@msme-erp.local", "Priya Sharma", "Demo@1234", roles=["CFO"], department="Finance")
+        self.auth.create_user(tid, "sales@msme-erp.local", "Rahul Verma", "Demo@1234", roles=["SalesManager"], department="Sales")
+
+        fin = self.services["finance"]
+        inv = self.services["inventory"]
+        proc = self.services["procurement"]
+        sales = self.services["sales"]
+
+        fin.ensure_default_coa(tid, cid)
+        fin.post_journal_entry(
+            tid, cid,
+            [{"account_code": "1010", "debit": 2500000, "credit": 0}, {"account_code": "3000", "debit": 0, "credit": 2500000}],
+            description="Initial Share Capital & Opening Bank Balance", actor_id=admin["id"],
+        )
+        cc_mfg = fin.create_cost_center(tid, cid, "CC-OPS", "Operations & Warehouse", "Operations")
+        fin.set_budget(tid, cid, cc_mfg["id"], "6100", "FY 2026-27", 500000)
+        fin.record_expense(tid, cid, "6100", 65000, "Monthly Factory Rent & Utilities", cost_center_id=cc_mfg["id"], actor_id=admin["id"])
+        fin.create_fixed_asset(tid, cid, "FA-CNC-01", "CNC Milling Machine", "Machinery", "2026-04-01", 600000, 50000, 5, "SLM")
+
+        whs = inv.ensure_default_warehouses(tid, cid)
+        main_wh = whs["MAIN"]["id"]
+        it1 = inv.create_item(tid, cid, "PUMP-100", "Industrial Water Pump 2HP", "Equipment", "PCS", 4500, 8200, 18, "8413", reorder_level=10, track_batch=True)
+        it2 = inv.create_item(tid, cid, "VALVE-50", "Stainless Ball Valve 50mm", "Components", "PCS", 620, 1150, 18, "8481", reorder_level=25)
+        it3 = inv.create_item(tid, cid, "MOTOR-3P", "3-Phase Electric Motor 5HP", "Motors", "PCS", 8900, 14500, 18, "8501", reorder_level=8)
+
+        vnd1 = proc.create_vendor(tid, cid, "VND-001", "Bharat Precision Metals Ltd", "orders@bharatmetals.in", "9820011223", "27AABCB1234F1Z5", "UDYAM-MH-01-0012345")
+        po = proc.create_po(
+            tid, cid, vnd1["id"],
+            [
+                {"item_id": it1["id"], "description": it1["name"], "qty": 30, "unit_cost": 4500, "tax_rate": 18},
+                {"item_id": it2["id"], "description": it2["name"], "qty": 20, "unit_cost": 620, "tax_rate": 18},
+                {"item_id": it3["id"], "description": it3["name"], "qty": 15, "unit_cost": 8900, "tax_rate": 18},
+            ],
+            approval_threshold=9999999, actor_id=admin["id"],
+        )
+        grn = proc.receive_grn(
+            tid, cid, po["id"], main_wh,
+            [
+                {"item_id": it1["id"], "qty_received": 30, "batch_no": "B-2026-01"},
+                {"item_id": it2["id"], "qty_received": 20},
+                {"item_id": it3["id"], "qty_received": 15},
+            ],
+            actor_id=admin["id"],
+        )
+        bill = proc.create_3way_matched_bill(tid, cid, grn["id"], vendor_invoice_no="BPM-INV-901", tds_rate=2.0, actor_id=admin["id"])
+        fin.record_payment(tid, cid, "outbound", "vendor", vnd1["id"], 100000, bill_id=bill["id"], reference="NEFT-PARTIAL-01", actor_id=admin["id"])
+
+        cust1 = sales.create_customer(tid, cid, "CUST-001", "Sahyadri Infra Solutions", "accounts@sahyadriinfra.in", "9811122334", "27AAACS5678G1Z9", "27", "West", "wholesale", 1000000)
+        cust2 = sales.create_customer(tid, cid, "CUST-002", "Kaveri Agro Tech", "buy@kaveriagro.in", "9845099887", "29AAACK9012H1Z3", "29", "South", "standard", 500000)
+
+        lead = sales.create_lead(tid, cid, "Vikram Deshmukh", "Deccan Builders", "vikram@deccanbuilders.in", "9765432100", "web", 320000, "West")
+        sales.convert_lead_to_opportunity(tid, cid, lead["id"])
+
+        so1 = sales.create_sales_order(
+            tid, cid, cust1["id"],
+            [{"item_id": it1["id"], "description": it1["name"], "qty": 12, "unit_price": 8200, "tax_rate": 18}],
+            warehouse_id=main_wh, actor_id=admin["id"],
+        )
+        res1 = sales.deliver_and_invoice(tid, cid, so1["id"], main_wh, "BlueDart", "BD-778899", actor_id=admin["id"])
+        fin.record_payment(tid, cid, "inbound", "customer", cust1["id"], 60000, invoice_id=res1["invoice"]["id"], reference="UPI-SAHYADRI-1", actor_id=admin["id"])
+
+        # Add one overdue invoice for realistic Aging / AI Copilot demo
+        fin.create_ar_invoice(
+            tid, cid, cust2["id"], cust2["name"],
+            [{"item_id": it3["id"], "description": it3["name"], "qty": 4, "unit_price": 14500, "tax_rate": 18}],
+            issue_date="2026-10-01", due_date="2026-10-31", place_of_supply="29", company_state="27", actor_id=admin["id"],
+        )
+
+        # Offline POS batch sync demo
+        sales.sync_pos_batch(
+            tid, cid, main_wh,
+            [{
+                "client_txn_id": "DEMO-POS-0001",
+                "items": [{"item_id": it2["id"], "name": it2["name"], "qty": 4, "unit_price": 1150, "tax_rate": 18}],
+                "payments": [{"mode": "upi", "amount": 5428}],
+                "customer_id": cust1["id"],
+            }],
+            actor_id=admin["id"],
+        )
+
+        self.licensing.issue_license(tid, ["*"], max_users=100, max_companies=10, days_valid=365, deployment_mode=self.config.deployment_mode, customer_name=company["name"])
+        return {"status": "seeded", "tenant_id": tid, "company_id": cid, "admin_email": "admin@msme-erp.local"}
+
+    def handle_api(
+        self,
+        method: str,
+        path: str,
+        query: Dict[str, str],
+        headers: Dict[str, str],
+        body: Any,
+        ip_address: str = "",
+    ) -> tuple:
+        from packages.core.http_router import json_response
+
+        lower_headers = {k.lower(): v for k, v in headers.items()}
+        route, path_params = self.router.match(method, path)
+        if not route:
+            return json_response({"error": f"Route not found: {method} {path}"}, 404)
+
+        user: Optional[Dict[str, Any]] = None
+        jwt_tenant: Optional[str] = None
+        auth_header = lower_headers.get("authorization", "")
+        api_key = lower_headers.get("x-api-key", "")
+        if auth_header.lower().startswith("bearer "):
+            payload = self.auth.verify_jwt(auth_header[7:].strip())
+            if payload:
+                jwt_tenant = payload.get("tenant_id")
+                user = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
+        elif api_key:
+            user = self.auth.authenticate_api_key(api_key)
+            if user:
+                jwt_tenant = user["tenant_id"]
+
+        tenant_id = self.tenancy.resolve_tenant_id(
+            header_tenant=lower_headers.get("x-tenant-id"),
+            host=lower_headers.get("host"),
+            jwt_tenant=jwt_tenant,
+        )
+        company_id = lower_headers.get("x-company-id", "")
+
+        if route.require_auth and not user:
+            return json_response({"error": "Authentication required"}, 401)
+        if route.permission and user and not self.auth.has_permission(tenant_id, user["id"], route.permission):
+            return json_response({"error": f"Forbidden: missing permission '{route.permission}'"}, 403)
+
+        req = Request(
+            method=method.upper(),
+            path=path,
+            path_params=path_params,
+            query=query,
+            headers=lower_headers,
+            body=body,
+            tenant_id=tenant_id,
+            company_id=company_id,
+            user=user,
+            ip_address=ip_address,
+        )
+        try:
+            result = route.handler(req)
+            return json_response(result, 200)
+        except HTTPError as exc:
+            return json_response({"error": exc.message}, exc.status)
+        except KeyError as exc:
+            return json_response({"error": str(exc)}, 404)
+        except PermissionError as exc:
+            return json_response({"error": str(exc)}, 403)
+        except ValueError as exc:
+            return json_response({"error": str(exc)}, 400)
+        except Exception as exc:
+            return json_response({"error": f"Internal server error: {exc}"}, 500)

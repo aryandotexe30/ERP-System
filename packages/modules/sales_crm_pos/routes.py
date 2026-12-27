@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from packages.core.http_router import HTTPError, Request, Router
+from packages.modules.sales_crm_pos.service import SalesCRMPOSService
+
+
+def register_routes(router: Router, services: Dict[str, Any]) -> None:
+    svc: SalesCRMPOSService = services["sales"]
+
+    def _cid(req: Request) -> str:
+        return req.company_id or services["tenancy"].ensure_default_company(req.tenant_id)["id"]
+
+    # CRM & Customers
+    @router.get("/api/v1/sales/customers", permission="sales.read", tags=["Sales"])
+    def list_customers(req: Request) -> Any:
+        return {"customers": svc.list_customers(req.tenant_id, _cid(req))}
+
+    @router.post("/api/v1/sales/customers", permission="sales.write", tags=["Sales"])
+    def create_customer(req: Request) -> Any:
+        d = req.json_dict()
+        return svc.create_customer(
+            req.tenant_id, _cid(req), d["code"], d["name"], d.get("email", ""), d.get("phone", ""),
+            d.get("gstin", ""), d.get("state_code", "27"), d.get("territory", "West"),
+            d.get("price_tier", "standard"), float(d.get("credit_limit", 0)),
+        )
+
+    @router.post("/api/v1/crm/leads", permission="sales.write", tags=["CRM"])
+    def create_lead(req: Request) -> Any:
+        d = req.json_dict()
+        return svc.create_lead(
+            req.tenant_id, _cid(req), d["name"], d.get("company_name", ""), d.get("email", ""),
+            d.get("phone", ""), d.get("source", "manual"), float(d.get("estimated_value", 0)), d.get("territory", "West"),
+        )
+
+    @router.get("/api/v1/crm/leads", permission="sales.read", tags=["CRM"])
+    def list_leads(req: Request) -> Any:
+        return {"leads": svc.db.fetchall("SELECT * FROM sales_leads WHERE tenant_id = ? AND company_id = ? ORDER BY score DESC", (req.tenant_id, _cid(req)))}
+
+    @router.post("/api/v1/crm/leads/{lead_id}/convert", permission="sales.write", tags=["CRM"])
+    def convert_lead(req: Request) -> Any:
+        d = req.json_dict()
+        return svc.convert_lead_to_opportunity(req.tenant_id, _cid(req), req.path_params["lead_id"], d.get("title"))
+
+    @router.get("/api/v1/crm/pipeline", permission="sales.read", tags=["CRM"])
+    def pipeline(req: Request) -> Any:
+        return {"pipeline": svc.pipeline_kanban(req.tenant_id, _cid(req))}
+
+    # Quotations & Sales Orders
+    @router.post("/api/v1/sales/quotations", permission="sales.write", tags=["Sales"])
+    def create_quote(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.create_quotation(req.tenant_id, _cid(req), d["customer_id"], d["lines"], float(d.get("discount_pct", 0)), user["id"])
+
+    @router.get("/api/v1/sales/orders", permission="sales.read", tags=["Sales"])
+    def list_orders(req: Request) -> Any:
+        return {"orders": svc.list_sales_orders(req.tenant_id, _cid(req))}
+
+    @router.post("/api/v1/sales/orders", permission="sales.write", tags=["Sales"])
+    def create_order(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        try:
+            return svc.create_sales_order(
+                req.tenant_id, _cid(req), d["customer_id"], d["lines"],
+                warehouse_id=d.get("warehouse_id"), reserve_stock=bool(d.get("reserve_stock", True)),
+                enforce_credit_limit=bool(d.get("enforce_credit_limit", True)), actor_id=user["id"],
+            )
+        except ValueError as exc:
+            raise HTTPError(400, str(exc))
+
+    @router.post("/api/v1/sales/orders/{order_id}/deliver", permission="sales.write", tags=["Sales"])
+    def deliver_order(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        try:
+            return svc.deliver_and_invoice(req.tenant_id, _cid(req), req.path_params["order_id"], d["warehouse_id"], d.get("carrier", ""), d.get("tracking_no", ""), user["id"])
+        except ValueError as exc:
+            raise HTTPError(400, str(exc))
+
+    @router.post("/api/v1/sales/rmas", permission="sales.write", tags=["Sales"])
+    def create_rma(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.process_rma(req.tenant_id, _cid(req), d["customer_id"], d["item_id"], d["warehouse_id"], float(d["qty"]), float(d["refund_unit_price"]), d.get("reason", ""), d.get("order_id"), user["id"])
+
+    # Offline-First POS
+    @router.post("/api/v1/pos/shifts/open", permission="sales.write", tags=["POS"])
+    def open_shift(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.open_pos_shift(req.tenant_id, _cid(req), d["terminal_id"], user["id"], float(d.get("opening_cash", 0)))
+
+    @router.post("/api/v1/pos/shifts/{shift_id}/close", permission="sales.write", tags=["POS"])
+    def close_shift(req: Request) -> Any:
+        d = req.json_dict()
+        return svc.close_pos_shift(req.tenant_id, req.path_params["shift_id"], float(d["counted_cash"]))
+
+    @router.post("/api/v1/pos/sync-batch", permission="sales.write", tags=["POS"])
+    def sync_batch(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.sync_pos_batch(req.tenant_id, _cid(req), d["warehouse_id"], d["orders"], user["id"])
+
+    @router.get("/api/v1/pos/orders", permission="sales.read", tags=["POS"])
+    def list_pos_orders(req: Request) -> Any:
+        rows = svc.db.fetchall("SELECT * FROM sales_pos_orders WHERE tenant_id = ? AND company_id = ? ORDER BY synced_at DESC LIMIT 100", (req.tenant_id, _cid(req)))
+        return {"orders": rows}
+
+    @router.get("/api/v1/pos/orders/{order_id}/receipt", permission="sales.read", tags=["POS"])
+    def pos_receipt(req: Request) -> Any:
+        return {"html": svc.render_thermal_receipt_html(req.tenant_id, req.path_params["order_id"])}

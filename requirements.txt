@@ -1,0 +1,5 @@
+# MSME ERP System — Zero-dependency runtime on Python 3.9+ (SQLite + Local Storage + In-Process Queue)
+# Optional production adapters (install only when running with PostgreSQL / S3 / Redis):
+# psycopg2-binary>=2.9.9
+# boto3>=1.34.0
+# redis>=5.0.0

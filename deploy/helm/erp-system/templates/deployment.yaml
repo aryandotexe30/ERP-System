@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-erp
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-erp
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-erp
+    spec:
+      containers:
+        - name: erp
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          ports:
+            - containerPort: 8080
+          env:
+            - name: DEPLOYMENT_MODE
+              value: "{{ .Values.config.deploymentMode }}"
+            - name: DB_BACKEND
+              value: "{{ .Values.config.dbBackend }}"
+            - name: STORAGE_BACKEND
+              value: "{{ .Values.config.storageBackend }}"
+            - name: QUEUE_BACKEND
+              value: "{{ .Values.config.queueBackend }}"

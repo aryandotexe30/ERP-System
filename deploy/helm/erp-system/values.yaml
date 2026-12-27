@@ -1,0 +1,19 @@
+replicaCount: 2
+image:
+  repository: ghcr.io/aryandotexe30/erp-system
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+config:
+  deploymentMode: saas
+  dbBackend: postgres
+  storageBackend: s3
+  queueBackend: persistent
+
+ingress:
+  enabled: true
+  host: erp.example.com

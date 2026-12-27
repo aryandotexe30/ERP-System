@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MSME ERP — Dual-Deployment Enterprise Suite</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login-screen" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-mark">E</div>
+        <div>
+          <h1>MSME ERP</h1>
+          <p class="muted">Unified Cloud SaaS &amp; On-Premise Suite</p>
+        </div>
+      </div>
+      <form id="login-form">
+        <label>Tenant ID (SaaS mode)
+          <input type="text" id="login-tenant" value="default" placeholder="default">
+        </label>
+        <label>Email
+          <input type="email" id="login-email" value="admin@msme-erp.local" required>
+        </label>
+        <label>Password
+          <input type="password" id="login-password" value="Admin@1234" required>
+        </label>
+        <div id="login-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary w-full">Sign In</button>
+      </form>
+      <p class="muted small mt-12">Demo admin: <code>admin@msme-erp.local</code> / <code>Admin@1234</code></p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-mark sm">E</div>
+        <div>
+          <div class="brand-name">MSME ERP</div>
+          <span id="mode-badge" class="badge badge-info">ON-PREMISE</span>
+        </div>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+      <div class="sidebar-footer">
+        <div id="user-info" class="small muted"></div>
+        <div class="row gap-6 mt-8">
+          <button id="theme-toggle" class="btn btn-ghost sm">Theme</button>
+          <button id="logout-btn" class="btn btn-ghost sm">Logout</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Dashboard &amp; AI Copilot</h2>
+          <div id="company-subtitle" class="muted small"></div>
+        </div>
+        <div class="row gap-8">
+          <span id="offline-queue-pill" class="badge badge-warn hidden">0 POS Queued Offline</span>
+          <span id="books-status-pill" class="badge badge-ok">Books Balanced</span>
+        </div>
+      </header>
+      <section id="view-root" class="view-root"></section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

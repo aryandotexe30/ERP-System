@@ -1,0 +1,559 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+from packages.contracts import events_schema
+from packages.contracts.finance_contract import FinanceContract
+from packages.contracts.inventory_contract import InventoryContract
+from packages.core.audit import AuditService
+from packages.core.custom_fields import CustomFieldService
+from packages.core.db.base import DatabaseAdapter
+from packages.core.events import EventBus
+from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, utc_now_iso
+
+DEFAULT_UOMS = [
+    ("PCS", "Pieces"),
+    ("BOX", "Box"),
+    ("KG", "Kilogram"),
+    ("GM", "Gram"),
+    ("LTR", "Litre"),
+    ("MTR", "Meter"),
+    ("SET", "Set"),
+    ("DZ", "Dozen"),
+]
+
+
+class InventoryService(InventoryContract):
+    """Multi-warehouse WMS, Batch/FEFO, Serials, FIFO/LIFO/Weighted Avg valuation, ATP & Cycle Counts."""
+
+    def __init__(
+        self,
+        db: DatabaseAdapter,
+        events: EventBus,
+        audit: AuditService,
+        custom_fields: CustomFieldService,
+        finance: Optional[FinanceContract] = None,
+    ) -> None:
+        self.db = db
+        self.events = events
+        self.audit = audit
+        self.custom_fields = custom_fields
+        self.finance = finance
+        self._seed_uoms()
+
+    def _seed_uoms(self) -> None:
+        for code, name in DEFAULT_UOMS:
+            self.db.execute("INSERT OR IGNORE INTO inv_uoms (code, name) VALUES (?, ?)", (code, name))
+
+    def set_uom_conversion(self, tenant_id: str, from_uom: str, to_uom: str, factor: float) -> Dict[str, Any]:
+        cid = new_id("uomc")
+        self.db.execute(
+            "INSERT OR REPLACE INTO inv_uom_conversions (id, tenant_id, from_uom, to_uom, factor) VALUES (?, ?, ?, ?, ?)",
+            (cid, tenant_id, from_uom.upper(), to_uom.upper(), str(to_decimal(factor))),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_uom_conversions WHERE id = ?", (cid,))
+        assert row is not None
+        return row
+
+    def convert_uom(self, tenant_id: str, qty: float, from_uom: str, to_uom: str) -> float:
+        fu, tu = from_uom.upper(), to_uom.upper()
+        if fu == tu:
+            return qty_float(qty)
+        row = self.db.fetchone(
+            "SELECT factor FROM inv_uom_conversions WHERE tenant_id = ? AND from_uom = ? AND to_uom = ?",
+            (tenant_id, fu, tu),
+        )
+        if row:
+            return qty_float(to_decimal(qty) * to_decimal(row["factor"]))
+        rev = self.db.fetchone(
+            "SELECT factor FROM inv_uom_conversions WHERE tenant_id = ? AND from_uom = ? AND to_uom = ?",
+            (tenant_id, tu, fu),
+        )
+        if rev and to_decimal(rev["factor"]) > 0:
+            return qty_float(to_decimal(qty) / to_decimal(rev["factor"]))
+        raise ValueError(f"No UOM conversion configured for {fu} -> {tu}")
+
+    # ── Item Master ────────────────────────────────────────────────────────
+    def create_item(
+        self,
+        tenant_id: str,
+        company_id: str,
+        sku: str,
+        name: str,
+        category: str = "General",
+        uom: str = "PCS",
+        standard_cost: float = 0.0,
+        selling_price: float = 0.0,
+        tax_rate: float = 18.0,
+        hsn_sac: str = "",
+        barcode: str = "",
+        valuation_method: str = "weighted_avg",
+        reorder_level: float = 0.0,
+        safety_stock: float = 0.0,
+        track_batch: bool = False,
+        track_serial: bool = False,
+        item_type: str = "stock",
+        lead_time_days: int = 7,
+    ) -> Dict[str, Any]:
+        iid = new_id("itm")
+        self.db.execute(
+            "INSERT INTO inv_items (id, tenant_id, company_id, sku, name, category, item_type, uom, hsn_sac, barcode, "
+            "tax_rate, standard_cost, selling_price, valuation_method, reorder_level, safety_stock, lead_time_days, "
+            "track_batch, track_serial, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                iid, tenant_id, company_id, sku.upper().strip(), name.strip(), category, item_type, uom.upper(),
+                hsn_sac, barcode or sku.upper().strip(), str(round_money(tax_rate)),
+                str(round_money(standard_cost)), str(round_money(selling_price)), valuation_method,
+                reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0,
+                utc_now_iso(),
+            ),
+        )
+        item = self.get_item(tenant_id, iid)
+        assert item is not None
+        return item
+
+    def get_item(self, tenant_id: str, item_id: str) -> Optional[Dict[str, Any]]:
+        return self.db.fetchone(
+            "SELECT * FROM inv_items WHERE tenant_id = ? AND (id = ? OR sku = ? OR barcode = ?)",
+            (tenant_id, item_id, item_id.upper(), item_id),
+        )
+
+    def list_items(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        items = self.db.fetchall(
+            "SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? ORDER BY sku ASC",
+            (tenant_id, company_id),
+        )
+        for it in items:
+            bal = self.get_stock_balance(tenant_id, company_id, it["id"])
+            it["on_hand"] = bal["on_hand"]
+            it["reserved"] = bal["reserved"]
+            it["available"] = bal["available"]
+            it["stock_value"] = bal["stock_value"]
+        return items
+
+    # ── Warehouses & Bins ──────────────────────────────────────────────────
+    def ensure_default_warehouses(self, tenant_id: str, company_id: str) -> Dict[str, Dict[str, Any]]:
+        defaults = [
+            ("MAIN", "Main Warehouse", "standard"),
+            ("TRANSIT", "In-Transit Warehouse", "transit"),
+            ("QUAR", "Quarantine / QC Hold", "quarantine"),
+            ("SCRAP", "Scrap & Rejection", "scrap"),
+        ]
+        result: Dict[str, Dict[str, Any]] = {}
+        for code, name, wtype in defaults:
+            row = self.db.fetchone(
+                "SELECT * FROM inv_warehouses WHERE tenant_id = ? AND company_id = ? AND code = ?",
+                (tenant_id, company_id, code),
+            )
+            if not row:
+                row = self.create_warehouse(tenant_id, company_id, code, name, warehouse_type=wtype)
+            result[code] = row
+        return result
+
+    def create_warehouse(
+        self,
+        tenant_id: str,
+        company_id: str,
+        code: str,
+        name: str,
+        warehouse_type: str = "standard",
+        city: str = "",
+        branch_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        wid = new_id("wh")
+        self.db.execute(
+            "INSERT INTO inv_warehouses (id, tenant_id, company_id, code, name, warehouse_type, branch_id, city, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            (wid, tenant_id, company_id, code.upper().strip(), name.strip(), warehouse_type, branch_id, city, utc_now_iso()),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_warehouses WHERE id = ?", (wid,))
+        assert row is not None
+        return row
+
+    def list_warehouses(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        self.ensure_default_warehouses(tenant_id, company_id)
+        return self.db.fetchall(
+            "SELECT * FROM inv_warehouses WHERE tenant_id = ? AND company_id = ? ORDER BY code ASC",
+            (tenant_id, company_id),
+        )
+
+    def create_bin(self, tenant_id: str, warehouse_id: str, code: str, zone: str = "A", aisle: str = "01", rack: str = "01", shelf: str = "01") -> Dict[str, Any]:
+        bid = new_id("bin")
+        self.db.execute(
+            "INSERT INTO inv_bins (id, tenant_id, warehouse_id, code, zone, aisle, rack, shelf) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (bid, tenant_id, warehouse_id, code.upper(), zone, aisle, rack, shelf),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_bins WHERE id = ?", (bid,))
+        assert row is not None
+        return row
+
+    # ── Stock Ledger & Valuation Engine ────────────────────────────────────
+    def _compute_valuation_rate(self, tenant_id: str, company_id: str, item: Dict[str, Any], warehouse_id: str, qty_delta: Decimal, unit_cost: Decimal) -> Decimal:
+        method = item.get("valuation_method", "weighted_avg")
+        if method == "standard":
+            return to_decimal(item.get("standard_cost", 0))
+        if qty_delta <= 0:
+            last = self.db.fetchone(
+                "SELECT valuation_rate_after FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (tenant_id, company_id, item["id"], warehouse_id),
+            )
+            return to_decimal(last["valuation_rate_after"]) if last else to_decimal(item.get("standard_cost", 0))
+        # Inbound valuation
+        rows = self.db.fetchall(
+            "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ?",
+            (tenant_id, company_id, item["id"], warehouse_id),
+        )
+        cur_qty = sum((to_decimal(r["qty_delta"]) for r in rows), Decimal("0"))
+        cur_val = sum((to_decimal(r["total_value"]) for r in rows), Decimal("0"))
+        new_qty = cur_qty + qty_delta
+        if new_qty <= 0:
+            return unit_cost
+        return round_money((cur_val + qty_delta * unit_cost) / new_qty)
+
+    def _fifo_lifo_issue_cost(self, tenant_id: str, company_id: str, item_id: str, warehouse_id: str, issue_qty: Decimal, method: str) -> Decimal:
+        order = "ASC" if method == "FIFO" else "DESC"
+        inbounds = self.db.fetchall(
+            f"SELECT qty_delta, unit_cost FROM inv_stock_ledger "
+            f"WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? AND CAST(qty_delta AS REAL) > 0 "
+            f"ORDER BY created_at {order}, rowid {order}",
+            (tenant_id, company_id, item_id, warehouse_id),
+        )
+        if not inbounds:
+            return Decimal("0.00")
+        remaining = issue_qty
+        cost_acc = Decimal("0.00")
+        for row in inbounds:
+            avail = to_decimal(row["qty_delta"])
+            take = min(avail, remaining)
+            cost_acc += take * to_decimal(row["unit_cost"])
+            remaining -= take
+            if remaining <= 0:
+                break
+        if remaining > 0:
+            cost_acc += remaining * to_decimal(inbounds[-1]["unit_cost"])
+        return round_money(cost_acc / issue_qty)
+
+    def record_stock_movement(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        warehouse_id: str,
+        qty_delta: float,
+        unit_cost: Optional[float] = None,
+        movement_type: str = "adjustment",
+        batch_no: Optional[str] = None,
+        serial_no: Optional[str] = None,
+        ref_type: Optional[str] = None,
+        ref_id: Optional[str] = None,
+        bin_id: Optional[str] = None,
+        actor_id: Optional[str] = None,
+        expiry_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        item = self.get_item(tenant_id, item_id)
+        if not item:
+            raise KeyError(f"Item not found: {item_id}")
+        qty = round_qty(qty_delta)
+        if qty == 0:
+            raise ValueError("qty_delta cannot be zero")
+
+        if batch_no:
+            batch = self.db.fetchone(
+                "SELECT * FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND batch_no = ?",
+                (tenant_id, item["id"], batch_no),
+            )
+            if batch and batch["status"] == "quarantined" and qty < 0 and movement_type not in ("transfer_out", "adjustment"):
+                raise ValueError(f"Batch {batch_no} is quarantined and cannot be issued")
+            if not batch and qty > 0:
+                self.db.execute(
+                    "INSERT INTO inv_batches (id, tenant_id, company_id, item_id, batch_no, expiry_date, status, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+                    (new_id("bat"), tenant_id, company_id, item["id"], batch_no, expiry_date, utc_now_iso()),
+                )
+
+        cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
+        on_hand = to_decimal(cur_bal["on_hand"])
+        if qty < 0 and (on_hand + qty) < 0:
+            raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
+
+        method = item.get("valuation_method", "weighted_avg")
+        if unit_cost is not None:
+            ucost = round_money(unit_cost)
+        elif qty < 0 and method in ("FIFO", "LIFO"):
+            ucost = self._fifo_lifo_issue_cost(tenant_id, company_id, item["id"], warehouse_id, abs(qty), method)
+        else:
+            ucost = round_money(cur_bal["avg_unit_cost"] or item["standard_cost"])
+
+        tval = round_money(qty * ucost)
+        new_bal_qty = round_qty(on_hand + qty)
+        val_rate = self._compute_valuation_rate(tenant_id, company_id, item, warehouse_id, qty, ucost)
+
+        lid = new_id("stk")
+        self.db.execute(
+            "INSERT INTO inv_stock_ledger (id, tenant_id, company_id, item_id, warehouse_id, bin_id, batch_no, serial_no, "
+            "movement_type, qty_delta, unit_cost, total_value, balance_qty_after, valuation_rate_after, ref_type, ref_id, actor_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                lid, tenant_id, company_id, item["id"], warehouse_id, bin_id, batch_no, serial_no,
+                movement_type, str(qty), str(ucost), str(tval), str(new_bal_qty), str(val_rate),
+                ref_type, ref_id, actor_id or "system", utc_now_iso(),
+            ),
+        )
+
+        if serial_no:
+            if qty > 0:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO inv_serials (id, tenant_id, company_id, item_id, serial_no, warehouse_id, batch_no, status, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'in_stock', ?)",
+                    (new_id("ser"), tenant_id, company_id, item["id"], serial_no, warehouse_id, batch_no, utc_now_iso()),
+                )
+            else:
+                self.db.execute(
+                    "UPDATE inv_serials SET status = 'sold' WHERE tenant_id = ? AND item_id = ? AND serial_no = ?",
+                    (tenant_id, item["id"], serial_no),
+                )
+
+        entry = self.db.fetchone("SELECT * FROM inv_stock_ledger WHERE id = ?", (lid,))
+        assert entry is not None
+        self.events.publish(events_schema.INVENTORY_STOCK_MOVED, entry, tenant_id=tenant_id)
+
+        # Low stock alert
+        total_bal = self.get_stock_balance(tenant_id, company_id, item["id"])
+        if float(item["reorder_level"]) > 0 and total_bal["available"] <= float(item["reorder_level"]):
+            self.events.publish(
+                events_schema.INVENTORY_STOCK_LOW,
+                {"item_id": item["id"], "sku": item["sku"], "available": total_bal["available"], "reorder_level": item["reorder_level"]},
+                tenant_id=tenant_id,
+            )
+        return entry
+
+    def get_stock_balance(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        warehouse_id: Optional[str] = None,
+        include_quarantine: bool = False,
+    ) -> Dict[str, Any]:
+        item = self.get_item(tenant_id, item_id)
+        resolved_id = item["id"] if item else item_id
+        if warehouse_id:
+            ledger_rows = self.db.fetchall(
+                "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ?",
+                (tenant_id, company_id, resolved_id, warehouse_id),
+            )
+            res_rows = self.db.fetchall(
+                "SELECT qty FROM inv_reservations WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? AND status = 'active'",
+                (tenant_id, company_id, resolved_id, warehouse_id),
+            )
+        elif include_quarantine:
+            ledger_rows = self.db.fetchall(
+                "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ?",
+                (tenant_id, company_id, resolved_id),
+            )
+            res_rows = self.db.fetchall(
+                "SELECT qty FROM inv_reservations WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND status = 'active'",
+                (tenant_id, company_id, resolved_id),
+            )
+        else:
+            ledger_rows = self.db.fetchall(
+                "SELECT l.qty_delta, l.total_value FROM inv_stock_ledger l "
+                "JOIN inv_warehouses w ON w.id = l.warehouse_id "
+                "WHERE l.tenant_id = ? AND l.company_id = ? AND l.item_id = ? AND w.warehouse_type = 'standard'",
+                (tenant_id, company_id, resolved_id),
+            )
+            res_rows = self.db.fetchall(
+                "SELECT qty FROM inv_reservations WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND status = 'active'",
+                (tenant_id, company_id, resolved_id),
+            )
+        on_hand = sum((to_decimal(r["qty_delta"]) for r in ledger_rows), Decimal("0"))
+        stock_val = sum((to_decimal(r["total_value"]) for r in ledger_rows), Decimal("0"))
+        reserved = sum((to_decimal(r["qty"]) for r in res_rows), Decimal("0"))
+        available = on_hand - reserved
+        avg_cost = round_money(stock_val / on_hand) if on_hand > 0 else Decimal("0.00")
+        return {
+            "item_id": resolved_id,
+            "warehouse_id": warehouse_id,
+            "on_hand": qty_float(on_hand),
+            "reserved": qty_float(reserved),
+            "available": qty_float(available),
+            "avg_unit_cost": money_float(avg_cost),
+            "stock_value": money_float(max(Decimal("0.00"), stock_val)),
+        }
+
+    def reserve_stock(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        warehouse_id: str,
+        qty: float,
+        ref_type: str,
+        ref_id: str,
+        actor_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        bal = self.get_stock_balance(tenant_id, company_id, item_id, warehouse_id)
+        if bal["available"] < float(qty):
+            raise ValueError(f"Insufficient ATP stock for reservation: available={bal['available']}, requested={qty}")
+        rid = new_id("res")
+        self.db.execute(
+            "INSERT INTO inv_reservations (id, tenant_id, company_id, item_id, warehouse_id, qty, ref_type, ref_id, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+            (rid, tenant_id, company_id, bal["item_id"], warehouse_id, str(round_qty(qty)), ref_type, ref_id, utc_now_iso()),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_reservations WHERE id = ?", (rid,))
+        assert row is not None
+        return row
+
+    def release_reservation(self, tenant_id: str, reservation_id: str, actor_id: Optional[str] = None) -> Dict[str, Any]:
+        self.db.execute("UPDATE inv_reservations SET status = 'released' WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
+        row = self.db.fetchone("SELECT * FROM inv_reservations WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
+        if not row:
+            raise KeyError(f"Reservation not found: {reservation_id}")
+        return row
+
+    def quarantine_batch(self, tenant_id: str, company_id: str, item_id: str, batch_no: str, reason: str, actor_id: Optional[str] = None) -> Dict[str, Any]:
+        item = self.get_item(tenant_id, item_id)
+        resolved = item["id"] if item else item_id
+        self.db.execute(
+            "UPDATE inv_batches SET status = 'quarantined', quarantine_reason = ? WHERE tenant_id = ? AND item_id = ? AND batch_no = ?",
+            (reason, tenant_id, resolved, batch_no),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND batch_no = ?", (tenant_id, resolved, batch_no))
+        if not row:
+            bid = new_id("bat")
+            self.db.execute(
+                "INSERT INTO inv_batches (id, tenant_id, company_id, item_id, batch_no, status, quarantine_reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'quarantined', ?, ?)",
+                (bid, tenant_id, company_id, resolved, batch_no, reason, utc_now_iso()),
+            )
+            row = self.db.fetchone("SELECT * FROM inv_batches WHERE id = ?", (bid,))
+        assert row is not None
+        self.audit.log(tenant_id, actor_id or "system", "inventory.batch_quarantined", "inv_batch", row["id"], new_values={"reason": reason})
+        self.events.publish(events_schema.INVENTORY_BATCH_QUARANTINED, row, tenant_id=tenant_id)
+        return row
+
+    def transfer_stock(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        from_warehouse_id: str,
+        to_warehouse_id: str,
+        qty: float,
+        batch_no: Optional[str] = None,
+        actor_id: str = "system",
+    ) -> Dict[str, Any]:
+        if from_warehouse_id == to_warehouse_id:
+            raise ValueError("Source and destination warehouse must differ")
+        tno = self.custom_fields.next_number(tenant_id, company_id, "TRF")
+        tid = new_id("trf")
+        with self.db.transaction(tenant_id):
+            out_row = self.record_stock_movement(
+                tenant_id, company_id, item_id, from_warehouse_id, -abs(qty),
+                movement_type="transfer_out", batch_no=batch_no, ref_type="transfer", ref_id=tid, actor_id=actor_id,
+            )
+            self.record_stock_movement(
+                tenant_id, company_id, item_id, to_warehouse_id, abs(qty),
+                unit_cost=float(out_row["unit_cost"]),
+                movement_type="transfer_in", batch_no=batch_no, ref_type="transfer", ref_id=tid, actor_id=actor_id,
+            )
+            self.db.execute(
+                "INSERT INTO inv_transfers (id, tenant_id, company_id, transfer_no, item_id, from_warehouse_id, to_warehouse_id, qty, batch_no, status, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)",
+                (tid, tenant_id, company_id, tno, out_row["item_id"], from_warehouse_id, to_warehouse_id, str(round_qty(qty)), batch_no, actor_id, utc_now_iso()),
+            )
+        row = self.db.fetchone("SELECT * FROM inv_transfers WHERE id = ?", (tid,))
+        assert row is not None
+        return row
+
+    def create_pick_list(self, tenant_id: str, company_id: str, warehouse_id: str, items: List[Dict[str, Any]], strategy: str = "FEFO", ref_type: Optional[str] = None, ref_id: Optional[str] = None) -> Dict[str, Any]:
+        enriched: List[Dict[str, Any]] = []
+        for req in items:
+            batches = self.db.fetchall(
+                "SELECT batch_no, expiry_date FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND status = 'active' "
+                "ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END, expiry_date ASC",
+                (tenant_id, req["item_id"]),
+            )
+            suggested_batch = batches[0]["batch_no"] if batches else None
+            enriched.append({**req, "suggested_batch": suggested_batch})
+        pid = new_id("pick")
+        pno = self.custom_fields.next_number(tenant_id, company_id, "PICK")
+        self.db.execute(
+            "INSERT INTO inv_pick_lists (id, tenant_id, company_id, pick_no, warehouse_id, strategy, ref_type, ref_id, items_json, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+            (pid, tenant_id, company_id, pno, warehouse_id, strategy, ref_type, ref_id, json.dumps(enriched), utc_now_iso()),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_pick_lists WHERE id = ?", (pid,))
+        assert row is not None
+        row["items"] = json.loads(row.pop("items_json") or "[]")
+        return row
+
+    def post_cycle_count(self, tenant_id: str, company_id: str, warehouse_id: str, item_id: str, counted_qty: float, actor_id: str = "system") -> Dict[str, Any]:
+        bal = self.get_stock_balance(tenant_id, company_id, item_id, warehouse_id, include_quarantine=True)
+        sys_qty = to_decimal(bal["on_hand"])
+        cnt_qty = round_qty(counted_qty)
+        variance = cnt_qty - sys_qty
+        unit_cost = to_decimal(bal["avg_unit_cost"])
+        var_value = round_money(variance * unit_cost)
+        cid = new_id("ccnt")
+        cno = self.custom_fields.next_number(tenant_id, company_id, "CC")
+        journal_id = None
+
+        if variance != 0:
+            self.record_stock_movement(
+                tenant_id, company_id, item_id, warehouse_id, float(variance),
+                unit_cost=float(unit_cost) if unit_cost > 0 else None,
+                movement_type="cycle_count", ref_type="cycle_count", ref_id=cid, actor_id=actor_id,
+            )
+            if self.finance and var_value != 0:
+                abs_val = float(abs(var_value))
+                if variance > 0:
+                    j_lines = [{"account_code": "1200", "debit": abs_val, "credit": 0}, {"account_code": "5100", "debit": 0, "credit": abs_val}]
+                else:
+                    j_lines = [{"account_code": "5100", "debit": abs_val, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": abs_val}]
+                jrn = self.finance.post_journal_entry(tenant_id, company_id, j_lines, f"Cycle Count Variance {cno}", ref_type="cycle_count", ref_id=cid, actor_id=actor_id)
+                journal_id = jrn["id"]
+
+        self.db.execute(
+            "INSERT INTO inv_cycle_counts (id, tenant_id, company_id, count_no, warehouse_id, item_id, system_qty, counted_qty, variance_qty, variance_value, journal_id, counted_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (cid, tenant_id, company_id, cno, warehouse_id, bal["item_id"], str(sys_qty), str(cnt_qty), str(variance), str(var_value), journal_id, actor_id, utc_now_iso()),
+        )
+        row = self.db.fetchone("SELECT * FROM inv_cycle_counts WHERE id = ?", (cid,))
+        assert row is not None
+        self.events.publish(events_schema.INVENTORY_CYCLE_COUNT_POSTED, row, tenant_id=tenant_id)
+        return row
+
+    def get_low_stock_items(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        items = self.list_items(tenant_id, company_id)
+        return [it for it in items if float(it["reorder_level"]) > 0 and it["available"] <= float(it["reorder_level"])]
+
+    def abc_analysis(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        items = self.list_items(tenant_id, company_id)
+        ranked = sorted(items, key=lambda x: x["stock_value"], reverse=True)
+        total_val = sum(x["stock_value"] for x in ranked) or 1.0
+        cum = 0.0
+        result: List[Dict[str, Any]] = []
+        for it in ranked:
+            pct = (it["stock_value"] / total_val) * 100.0
+            cum += pct
+            cls = "A" if cum <= 70.0 else ("B" if cum <= 90.0 else "C")
+            self.db.execute("UPDATE inv_items SET abc_class = ? WHERE id = ?", (cls, it["id"]))
+            result.append({"item_id": it["id"], "sku": it["sku"], "name": it["name"], "stock_value": it["stock_value"], "share_pct": round(pct, 2), "abc_class": cls})
+        return result
+
+    def list_ledger(self, tenant_id: str, company_id: str, item_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        if item_id:
+            return self.db.fetchall(
+                "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? ORDER BY created_at DESC LIMIT ?",
+                (tenant_id, company_id, item_id, limit),
+            )
+        return self.db.fetchall(
+            "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT ?",
+            (tenant_id, company_id, limit),
+        )
