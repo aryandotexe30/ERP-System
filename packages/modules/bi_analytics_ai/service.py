@@ -200,13 +200,37 @@ class BIAnalyticsAIService:
             f"FROM fin_journal_lines jl "
             f"JOIN fin_journals j ON j.id = jl.journal_id AND j.tenant_id = jl.tenant_id "
             f"WHERE jl.tenant_id = ? AND jl.company_id = ? AND jl.account_code IN ({placeholders}) "
+            f"AND COALESCE(j.ref_type, '') NOT IN ('opening', 'opening_balance', 'capital') "
+            f"AND LOWER(j.description) NOT LIKE '%opening%' "
+            f"AND LOWER(j.description) NOT LIKE '%share capital%' "
+            f"AND NOT EXISTS ("
+            f"  SELECT 1 FROM fin_journal_lines eq "
+            f"  WHERE eq.tenant_id = j.tenant_id AND eq.journal_id = j.id AND eq.account_code IN ('3000', '3100')"
+            f") "
             f"GROUP BY SUBSTR(j.entry_date, 1, 7) ORDER BY ym ASC",
             (tenant_id, company_id, *cash_codes),
         )
         months = [str(r["ym"]) for r in monthly]
         history = [round(float(r["net_flow"] or 0.0), 2) for r in monthly]
+        if len(history) < 3:
+            return {
+                "current_cash": stmts["cash_position"],
+                "months": months,
+                "historical": history,
+                "forecast": [],
+                "trend": "insufficient_history",
+                "status": "not_enough_history",
+                "message": "Not enough history (at least 3 months of operating cash flow required)",
+                "basis": "ledger_monthly_cash_flow",
+            }
         fc = self.forecast_series(history, periods=periods)
-        return {"current_cash": stmts["cash_position"], "months": months, "basis": "ledger_monthly_cash_flow", **fc}
+        return {
+            "current_cash": stmts["cash_position"],
+            "months": months,
+            "status": "ok",
+            "basis": "ledger_monthly_cash_flow",
+            **fc,
+        }
 
     def detect_anomalies(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         found: List[Dict[str, Any]] = []
@@ -313,7 +337,10 @@ class BIAnalyticsAIService:
         elif any(k in q for k in ("forecast", "cash flow", "projection")):
             intent = "cash_flow_forecast"
             data = self.forecast_cash_flow(tenant_id, company_id)
-            summary = f"Cash position: {data['current_cash']:,.2f}. Trend: {data['trend']}. Next 3-period forecast: {data['forecast']}."
+            if data.get("status") == "not_enough_history":
+                summary = f"Cash position: {data['current_cash']:,.2f}. {data['message']}."
+            else:
+                summary = f"Cash position: {data['current_cash']:,.2f}. Trend: {data['trend']}. Next 3-period forecast: {data['forecast']}."
         else:
             cockpit = self.get_cockpit(tenant_id, company_id, "ceo")
             data = cockpit["kpis"]
