@@ -95,4 +95,19 @@ MIGRATIONS = [
         CREATE INDEX IF NOT EXISTS idx_books_2b_docs ON books_2b_docs (tenant_id, company_id, period);
         """,
     ),
+    (
+        "books_004_reverse_charge",
+        """
+        CREATE TABLE IF NOT EXISTS books_reverse_bills (
+            bill_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            rate TEXT NOT NULL,
+            taxable TEXT NOT NULL,
+            igst TEXT NOT NULL,
+            cgst TEXT NOT NULL,
+            sgst TEXT NOT NULL
+        );
+        """,
+    ),
 ]

@@ -9,6 +9,7 @@ from packages.modules.books.gst import GstReturns
 from packages.modules.books.gstr2b import Gstr2b
 from packages.modules.books.ledger import LedgerReports
 from packages.modules.books.migrations import MIGRATIONS
+from packages.modules.books.reverse import ReverseCharge
 from packages.modules.books.routes import register_routes
 from packages.modules.books.tds import TdsService
 
@@ -16,6 +17,7 @@ from packages.modules.books.tds import TdsService
 def _register_services(services: Dict[str, Any]) -> None:
     services["books"] = LedgerReports(services)
     services["gst_returns"] = GstReturns(services)
+    services["reverse_charge"] = ReverseCharge(services)
     services["gstr2b"] = Gstr2b(services)
     services["bank_matching"] = BankService(services)
     services["tds"] = TdsService(services)

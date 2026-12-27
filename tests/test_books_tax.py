@@ -103,4 +103,31 @@ class TestGstr2b(BooksCase):
         self.assertEqual([loose(x) for x in ("INV/26-27/007", "inv-2627-7", "0012", "")], ["INV26277", "INV26277", "12", ""])
 
 
+class TestReverseCharge(BooksCase):
+    def bill(self, amount, rate, on="2026-05-10", state="", tax=0, **kw):
+        vendor = self.proc.create_vendor(*self.k, f"T{amount}{state}", "Transport", state_code=state)["id"]
+        return self.app.services["tds"].save_bill(*self.k, {"vendor_id": vendor, "vendor_invoice_no": "1", "bill_date": on, "reverse_rate": rate, "lines": [{"description": "Freight", "qty": 1, "unit_cost": amount, "tax_rate": tax, "account_code": "6400"}], **kw}, "t")
+
+    def test_paid_in_cash_and_claimed_as_credit(self) -> None:
+        self.assertEqual(float(self.bill(10000, 5)["grand_total"]), 10000)  # the supplier gets no GST
+        self.bill(333.33, 18, state="29")
+        self.bill(100.10, 5)  # 2.5% is 2.5025 each
+        self.invoice("2026-05-21", 1000)
+        g = self.gst.gstr3b(*self.k, "2026-05")
+        self.assertEqual({h: g["reverse"][h] for h in ("igst", "cgst", "sgst")}, {"igst": 60, "cgst": 252.5, "sgst": 252.5})
+        # Sales owe 90 + 90, all covered by the new credit; the 565 itself is still paid in cash
+        self.assertEqual((g["cash"], g["cash_total"], g["left_total"]), ({"igst": 0, "cgst": 0, "sgst": 0}, 565, 385))
+        self.assertEqual((g["agrees"]["reverse"], g["agrees"]["purchases"], self.balance("2140"), self.balance("1300")), (True, True, 565, 565))
+        self.journal("2026-06-18", "2140", "1010", 565, ref_type="tax_payment")
+        self.assertEqual((self.balance("2140"), self.gst.gstr3b(*self.k, "2026-06")["agrees"]["reverse"]), (0, True))
+        self.journal("2026-05-30", "6400", "2140", 7)  # by hand, without a bill
+        self.assertFalse(self.gst.gstr3b(*self.k, "2026-05")["agrees"]["reverse"])
+
+    def test_a_refused_bill_leaves_nothing(self) -> None:
+        for amount, rate, tax, words in ((100, 5, 18, "charged GST"), (101, 41, 0, "up to 40"), (102, -1, 0, "above 0")):
+            with self.assertRaisesRegex(ValueError, words):
+                self.bill(amount, rate, tax=tax)
+        self.assertEqual((self.fin.list_ap_bills(*self.k), self.balance("1300"), self.balance("2000")), ([], 0, 0))
+
+
 del BooksCase  # not to be collected here

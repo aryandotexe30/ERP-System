@@ -56,6 +56,7 @@ class GstReturns:
         self.books = services["books"]
         self.tenancy = services["tenancy"]
         self.audit = services["audit"]
+        self.services = services
 
     # ── Sales documents, with each line's share of the tax ────────────────
     def _sales(self, tenant_id: str, company_id: str, start: str, end: str) -> List[Dict[str, Any]]:
@@ -247,7 +248,7 @@ class GstReturns:
             tax = to_decimal(b["tax_total"])
             cgst = ZERO if state != home else round_money(tax / 2)
             out.append({
-                "id": b["id"], "no": b["bill_no"], "their_no": b["vendor_invoice_no"], "date": b["bill_date"], "supplier": b["vendor_name"], "gstin": gstin, "registered": registered, "sign": -1 if b["bill_type"] == "debit_note" else 1,
+                "id": b["id"], "no": b["bill_no"], "their_no": b["vendor_invoice_no"], "date": b["bill_date"], "supplier": b["vendor_name"], "gstin": gstin, "registered": registered, "other_state": state != home, "sign": -1 if b["bill_type"] == "debit_note" else 1,
                 "taxable": to_decimal(b["subtotal"]), "igst": tax if state != home else ZERO, "cgst": cgst, "sgst": ZERO if state != home else tax - cgst,
             })
         return out
@@ -273,11 +274,19 @@ class GstReturns:
                 held_rows.append(_money({"no": b["no"], "date": b["date"], "what": f"{b['supplier']}: no valid GSTIN", "amount": b["sign"] * tax}))
             else:
                 _add(credit, b, b["sign"])
-        posted, other = ZERO, {}
+        reverse = _zero()
+        reverse_rows = self.services["reverse_charge"].bills(tenant_id, company_id, start, end)
+        for r in reverse_rows:
+            _add(reverse, r)
+        reverse_tax = sum((reverse[h] for h in HEADS), ZERO)
+        owed_posted = sum((to_decimal(ln["credit"]) - to_decimal(ln["debit"]) for ln in self.books.lines(tenant_id, company_id, end, start, "2140") if ln["ref_type"] != "tax_payment"), ZERO)
+        posted, claimed_back, other = ZERO, ZERO, {}
         for ln in self.books.lines(tenant_id, company_id, end, start, "1300"):
             change = to_decimal(ln["debit"]) - to_decimal(ln["credit"])
             if ln["ref_type"] == "ap_bill":
                 posted += change
+            elif ln["ref_type"] == "reverse_charge":
+                claimed_back += change
             elif ln["ref_type"] != "tax_payment":
                 row = other.setdefault(ln["journal_id"], {"no": ln["journal_no"], "date": ln["entry_date"], "what": f"{ln['description']}: entered without a supplier bill", "amount": ZERO})
                 row["amount"] += change
@@ -285,12 +294,13 @@ class GstReturns:
         ledger = self._ledger_tax(tenant_id, company_id, start, end)
         saved = self.db.fetchone("SELECT * FROM books_gst_periods WHERE tenant_id = ? AND company_id = ? AND period = ?", (tenant_id, company_id, period)) or {}
         brought = {h: to_decimal(saved.get(f"credit_{h}") or 0) for h in HEADS}
-        used = self.set_off({h: outward[h] for h in HEADS}, {h: credit[h] + brought[h] for h in HEADS})
+        used = self.set_off({h: outward[h] for h in HEADS}, {h: credit[h] + reverse[h] + brought[h] for h in HEADS})
+        used["cash_total"] = money_float(to_decimal(used["cash_total"]) + reverse_tax)  # this part is always paid in cash
         claimed = sum((credit[h] + held[h] for h in HEADS), ZERO)
         return {
             "period": period, "start": start, "end": end, "outward": _money(outward), "nil": money_float(nil), "consumers": [{"place": state_label(p), **_money(v)} for p, v in sorted(consumers.items())],
-            "credit": _money(credit), "held": held_rows, "brought": _money(brought), "brought_saved": bool(saved), **used,
-            "agrees": {"sales": all(outward[h] == ledger[h] for h in HEADS), "purchases": claimed == posted, "ledger_credit": money_float(posted), "bills_credit": money_float(claimed)}, "other_entries": ledger["other"],
+            "credit": _money(credit), "reverse": _money(reverse), "reverse_bills": [_money(r) for r in reverse_rows], "held": held_rows, "brought": _money(brought), "brought_saved": bool(saved), **used,
+            "agrees": {"sales": all(outward[h] == ledger[h] for h in HEADS), "purchases": claimed == posted, "reverse": reverse_tax == owed_posted == claimed_back, "ledger_credit": money_float(posted), "bills_credit": money_float(claimed)}, "other_entries": ledger["other"],
         }
 
     @staticmethod

@@ -38,7 +38,7 @@ def pan_of(gstin: str) -> str:
 
 class TdsService:
     def __init__(self, services: Dict[str, Any]) -> None:
-        self.db, self.finance, self.books, self.audit = services["db"], services["finance"], services["books"], services["audit"]
+        self.db, self.finance, self.books, self.audit, self.services = services["db"], services["finance"], services["books"], services["audit"], services
 
     # ── Rates ─────────────────────────────────────────────────────────────
     def rates(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
@@ -100,7 +100,7 @@ class TdsService:
         return {"rate": rate, "why": why, "earlier": money_float(earlier)}
 
     def save_bill(self, tenant_id: str, company_id: str, data: Dict[str, Any], actor_id: str) -> Dict[str, Any]:
-        """A supplier's bill for an expense, with the kind of payment kept for the TDS limits and register."""
+        """A supplier's bill for an expense, with the kind of payment kept for the TDS limits and register, and the GST the buyer pays on it (reverse charge)."""
         kind = str(data.get("tds_kind") or "")
         rate = to_decimal(data.get("tds_rate") or 0)
         if kind and kind not in KINDS:
@@ -124,6 +124,8 @@ class TdsService:
                 vendor_invoice_no=number, tds_rate=float(rate), actor_id=actor_id)
             if kind:
                 self.db.execute("INSERT INTO books_tds_bills (bill_id, tenant_id, company_id, kind) VALUES (?, ?, ?, ?)", (bill["id"], tenant_id, company_id, kind))
+            if to_decimal(data.get("reverse_rate") or 0):
+                self.services["reverse_charge"].record(tenant_id, company_id, bill, data["reverse_rate"], actor_id)
         return bill
 
     # ── TDS a customer kept back ──────────────────────────────────────────
