@@ -64,8 +64,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         user = req.require_user()
         return svc.create_po(
             req.tenant_id, _cid(req), d["vendor_id"], d["lines"],
-            expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"),
-            approval_threshold=float(d.get("approval_threshold", 100000)), actor_id=user["id"],
+            expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"), actor_id=user["id"],
         )
 
     @router.post("/api/v1/procurement/purchase-orders/{po_id}/cancel", permission="procurement.write", tags=["Procurement"])
@@ -79,7 +78,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         try:
             return svc.receive_grn(
                 req.tenant_id, _cid(req), d["po_id"], d["warehouse_id"], d["lines"],
-                qc_hold=bool(d.get("qc_hold", False)), tolerance_pct=float(d.get("tolerance_pct", 5.0)),
+                qc_hold=bool(d.get("qc_hold", False)),
                 actor_id=user["id"],
             )
         except ValueError as exc:
