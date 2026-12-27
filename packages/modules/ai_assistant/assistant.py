@@ -48,6 +48,7 @@ class Lookup(NamedTuple):
 LOOKUPS = {
     "sales": Lookup("Sales invoices", "finance.read", "Invoiced sales before GST in a period, less credit notes: total, by month and by customer.", PERIOD, ("start", "end")),
     "profit": Lookup("Profit", "finance.read", "Profit in a period from the accounts: sales, cost of goods, expenses by account, and profit of each item sold.", PERIOD, ("start", "end")),
+    "profit_review": Lookup("Profit Doctor", "finance.read", "Why the company made or lost money in a period: what changed against the period before, break-even sales, and what each possible fix or growth step is worth. Use it for questions about causes and what to do.", PERIOD, ("start", "end")),
     "money_owed": Lookup("Balances", "finance.read", "What each customer owes the company, or what the company owes each supplier, today.", {"side": {"type": "string", "enum": ["customer", "vendor"]}, **SEARCH}, ("side",)),
     "late_payments": Lookup("Late payments", "finance.ar.read", "Customers with invoices past the due date, each invoice, days late and the customer's usual delay.", SEARCH),
     "sales_orders": Lookup("Sales orders", "sales.read", "Sales orders that are not finished, or all when a name or number is searched.", SEARCH),
@@ -111,7 +112,7 @@ def numbers_in(value: Any) -> Set[Decimal]:
     return {Decimal(m.group(1).replace(",", "")) for m in FIGURE.finditer(str(value))}
 
 
-def unknown_figures(answer: str, known: Set[Decimal], records: Set[str]) -> List[str]:
+def unknown_figures(answer: str, known: Set[Decimal], records: Set[str], allow: int = 0) -> List[str]:
     """Figures in the answer that no record, sum or question contains, allowing for rounding as written."""
     for no in sorted(records, key=len, reverse=True):
         answer = answer.replace(no, " ")
@@ -123,9 +124,11 @@ def unknown_figures(answer: str, known: Set[Decimal], records: Set[str]) -> List
         places = len(digits.partition(".")[2])
         half = Decimal(scale) / (2 * 10 ** places)
         written = Decimal(digits) * scale
+        if written <= allow:
+            continue
         near = half if scale > 1 or places or written >= 100 else Decimal("0.5")
-        if not any(abs(k - written) <= near or (scale == 1 and k <= 1 and abs(k * 100 - written) <= half) for k in known) and m.group(0).strip() not in out:
-            out.append(m.group(0).strip())
+        if not any(abs(k - written) <= near or (scale == 1 and k <= 1 and abs(k * 100 - written) <= half) for k in known) and m.group(0).strip(" ,") not in out:
+            out.append(m.group(0).strip(" ,"))
     return out
 
 
@@ -172,11 +175,12 @@ class AssistantMixin(DmsBase):
         tools = [{"name": name, "description": f"{k.description} Shows at most {MOST_ROWS} rows of a list.",
                   "input_schema": {"type": "object", "properties": k.inputs, "required": list(k.needed), "additionalProperties": False}} for name, k in allowed.items()] + [CALCULATE]
         opening = f"Today is {dt.date.today():%A} {dt.date.today().isoformat()}. The financial year runs from April to March.\n\n"
-        known = numbers_in(question)
+        known = {n for n in numbers_in(question) if n <= 100}  # "the next 14 days"; a larger figure in a question proves nothing
         if before and before["status"] == "done":
-            earlier = json.loads(before["result_json"])["answer"]
+            result = json.loads(before["result_json"])
+            earlier = result["answer"]
             opening += f"<earlier_question>\n{before['question']}\n</earlier_question>\n<earlier_answer>\n{earlier}\n</earlier_answer>\n\n"
-            known |= numbers_in(earlier)
+            known |= numbers_in(earlier) - numbers_in(result["unknown"])
         messages: List[Dict[str, Any]] = [{"role": "user", "content": f"{opening}The question: {question}"}]
         body = {"max_tokens": MAX_TOKENS, "system": SYSTEM, "output_config": {"effort": "medium"}, "tools": tools}
         looked: List[Dict[str, str]] = []
@@ -192,7 +196,8 @@ class AssistantMixin(DmsBase):
             for call in (b for b in content if b.get("type") == "tool_use"):
                 asked += 1
                 result = self._run_tool(tid, cid, who, allowed, call, looked, records) if asked <= MAX_LOOKUPS else {"error": "No more lookups. Answer from what you have."}
-                known |= numbers_in(result)
+                if call.get("name") != "calculate" or not unknown_figures(str((call.get("input") or {}).get("sum")), known, set(), allow=100):
+                    known |= numbers_in(result)  # a sum proves only as much as the figures it was made from
                 results.append({"type": "tool_result", "tool_use_id": call["id"], "content": json.dumps(result, ensure_ascii=False, default=str), "is_error": "error" in result})
             messages += [{"role": "assistant", "content": content}, {"role": "user", "content": results}]
         if stop == "refusal":
@@ -205,7 +210,7 @@ class AssistantMixin(DmsBase):
 
     def _allowed(self, who: Actor) -> Dict[str, Lookup]:
         tables = {"work_orders": "mfg_work_orders", "quality": "qms_inspections"}
-        return {name: k for name, k in LOOKUPS.items() if who.can(k.permission) and (name not in tables or self.has_table(tables[name]))}
+        return {name: k for name, k in LOOKUPS.items() if who.can(k.permission) and (name != "profit_review" or self.services.get("insights")) and (name not in tables or self.has_table(tables[name]))}
 
     def _run_tool(self, tid: str, cid: str, who: Actor, allowed: Dict[str, Lookup], call: Dict[str, Any], looked: List[Dict[str, str]], records: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
         name, given = call.get("name"), call.get("input")
@@ -254,6 +259,11 @@ class AssistantMixin(DmsBase):
         return {**{k: p[k] for k in ("start", "end", "revenue", "cost_of_goods", "gross", "expenses", "net")}, "expense_accounts": [{"name": a["name"], "amount": a["amount"]} for a in costs if not PAY.search(a["name"])],
                 "note": "Pay is included in the expenses total but not shown on its own." if any(PAY.search(a["name"]) for a in costs) else "",
                 "items_total": len(items), "items": [{k: i[k] for k in ("name", "sku", "qty", "uom", "sales", "cost") if k in i} for i in items[:MOST_ROWS]]}
+
+    def _look_profit_review(self, tid: str, cid: str, who: Actor, start: str, end: str) -> Dict[str, Any]:
+        r = self.services["insights"].review(tid, cid, start, end)
+        found = {k: r.get(k) for k in ("words", "compared", "no_comparison", "sales", "net", "likely_net", "headline", "reason", "parts", "break_even", "cautions", "actions", "growth", "risks")}
+        return {**found, "what_changed": [b for b in r["bridge"] if not PAY.search(b["label"])]}
 
     def _look_money_owed(self, tid: str, cid: str, who: Actor, side: str, search: str) -> Dict[str, Any]:
         rows = [{"name": b["name"], "code": b["code"], "balance": b["balance"]} for b in self.services["reports"].balances(tid, cid, side) if b["balance"]]

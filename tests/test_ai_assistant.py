@@ -271,6 +271,13 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual(self.put_question("And now?", after=got["id"])["unknown"], [])
         self.assertIn("Twice that", json.dumps(self.web.sent[-1]))
 
+    def test_a_made_up_figure_does_not_become_true_through_a_question_or_a_sum(self) -> None:
+        self.connect()
+        self.call("PUT", "/settings", {"company_data_on": True})
+        self.late_invoice()
+        self.web.answers = [reply(uses("late_payments"), uses("calculate", sum="777000 / 12"), stop="tool_use"), reply(says("Sales are 5,55,000 a year or 7,77,000, so 64,750 a month over 12 months."))]
+        self.assertEqual(self.put_question("Are sales 555000 in 12 months?")["unknown"], ["5,55,000", "7,77,000", "64,750"])
+
     def test_a_person_gets_only_what_their_role_may_see(self) -> None:
         self.connect()
         self.call("PUT", "/settings", {"company_data_on": True})
@@ -279,7 +286,7 @@ class TestAssistant(unittest.TestCase):
         got = self.put_question("What is our profit?", who="ProcurementManager")
         offered = {t["name"] for t in self.web.sent[0]["tools"]}
         self.assertIn("purchase_orders", offered)
-        self.assertFalse(offered & {"profit", "sales", "late_payments", "money_owed"})
+        self.assertFalse(offered & {"profit", "profit_review", "sales", "late_payments", "money_owed"})
         results = self.web.sent[1]["messages"][-1]["content"]
         self.assertTrue(all(r["is_error"] for r in results))
         self.assertNotIn("11800", json.dumps(self.web.sent))
@@ -303,8 +310,8 @@ class TestAssistant(unittest.TestCase):
         self.app.services["sales"].create_customer(self.tid, self.cid, code="C1", name="Asha Stores", phone="9876543210", email="asha@x.example")
         self.late_invoice()
         period = {"start": "2026-01-01", "end": "2030-12-31"}
-        inputs = {"sales": period, "profit": period, "money_owed": {"side": "customer"}}
-        names = ["sales", "profit", "money_owed", "late_payments", "sales_orders", "quotations", "stock", "buying_advice", "purchase_orders", "work_orders", "quality"]
+        inputs = {"sales": period, "profit": period, "profit_review": {"start": "2026-11-01", "end": "2026-11-30"}, "money_owed": {"side": "customer"}}
+        names = ["sales", "profit", "profit_review", "money_owed", "late_payments", "sales_orders", "quotations", "stock", "buying_advice", "purchase_orders", "work_orders", "quality"]
         self.web.answers = [reply(*[uses(n, **inputs.get(n, {})) for n in names], stop="tool_use"), reply(says("Done."))]
         self.put_question()
         self.assertEqual({t["name"] for t in self.web.sent[0]["tools"]}, {*names, "calculate"})
