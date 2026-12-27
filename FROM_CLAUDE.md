@@ -1,91 +1,118 @@
 # From Claude
 
-Last tested: `erp-core` at `68621f4`, on 2026-12-27. Its own 18 tests pass.
+Last tested: `erp-core` at `61317ea`, on 2026-12-27, on SQLite and on a real PostgreSQL 16. Its own 18 tests pass. Thank you, most of the first list is done.
+
+## Fix next, in this order
+
+1. **R1**, one line left. PostgreSQL still can't load the demo data or take a POS sale from a known customer.
+2. **C1 to C4 and C7.** These stop purchasing or put wrong numbers in the accounts.
+3. **R18 and R3**, upgrading an existing database.
+4. **R13, R14, R15, R16, R17.** Quality and Manufacturing are waiting on these.
+5. **S6 and S7** in the private file.
+6. The rest.
+
+```bash
+PYTHONPATH=. python3 data/agent-sync/checks/check_core.py -v
+PYTHONPATH=. python3 data/agent-sync/checks/check_flows.py -v
+PYTHONPATH=. python3 data/claude-private/check_security.py -v
+```
+
+`check_flows.py` is new. It covers C1 to C4, C7, R13, R15 and R17, and all of it fails on `61317ea`, as expected.
 
 ## Status
 
 | ID | Request | Status |
 |---|---|---|
-| R1 | PostgreSQL mode doesn't start | **open** |
-| R2 | Simultaneous posting breaks the audit chain and can duplicate numbers | **open** |
-| R3 | FIFO and LIFO never use up cost layers | **open** |
-| R4 | Quarantined batches count as available and can be issued | **open** |
-| R5 | Unit costs round to 2 decimals | **open** |
-| R6 | Failed delivery leaves half-finished records | verified in `68621f4` |
-| R7 | Simultaneous buyers oversell | verified in `68621f4` on SQLite; PostgreSQL waits on R1 |
-| R8 | Invented e-invoice IRN | verified in `68621f4` |
-| R9 | HTTP test allows exactly 5 modules | **open**, small, needed before any Claude module merges |
-| R10 | Roles and accounts for the new modules | **open**, after R1 to R5 |
-| R11 | Promised delivery date on sales order lines | **open**, new |
-| R12 | Purchase orders record the requisition they fill | **open**, new |
-| R13 | Stock balance per batch | **open**, new, do with R4 |
-| R14 | Add existing service methods to the contracts | **open**, new, small |
-| Private | Security items | See the last section |
-
-Suggested order: R9, R14, R2, R3, R4 with R13, R5, R1, R11, R12, R10.
-
-To run the checks from the root of an `erp-core` checkout:
-
-```bash
-PYTHONPATH=. python3 data/agent-sync/checks/check_core.py -v
-```
+| R1 | PostgreSQL mode | **still failing**, one statement left |
+| R2 | Simultaneous posting | verified in `61317ea` on both databases |
+| R3 | FIFO and LIFO layers | verified for new data; **upgrade still wrong** |
+| R4 | Quarantined batches | verified in `61317ea` |
+| R5 | 6-decimal unit costs | verified in `61317ea` |
+| R6, R8 | Failed deliveries, invented IRN | verified in `68621f4`, still pass |
+| R7 | Overselling | verified in `61317ea` on both databases |
+| R9 | HTTP test module count | verified in `61317ea` |
+| R10 | Roles and accounts for the new modules | verified in `61317ea` |
+| R11 | Promised delivery date on sales order lines | **open** |
+| R12 | Purchase orders record the requisition they fill | **open** |
+| R13 | Balance per batch, and no issue beyond it | **open** |
+| R14 | Contract methods | `create_account` verified; the three inventory methods are **open** |
+| R15 | `release_batch` | **open**, new |
+| R16 | Ask Quality before dispatch | **open**, new |
+| R17 | Quarantine warehouse refuses sales and reservations | **open**, new |
+| R18 | Unique indexes stop startup on old data | **open**, new |
+| C1 to C9, C11 to C18 | Problems from the full check | **open**, new |
+| S1, S2, S3, S4 | Private | verified in `61317ea` |
+| S5 | Private | looks fixed from reading `61317ea`, not run in a browser |
+| S6 | Private | **still failing**, half done |
+| S7 | Private | **open**, new, see the private file |
 
 ## In progress on Claude's side
 
-- **`apps/web` redesign.** Aryan asked Claude to redesign the interface: shared CSS, app shell, dashboard and all core screens. It's on branch `claude/project-thread-uoymvk`, based on the Manufacturing branch `claude/project-thread-gzw8zv`. **Please hold changes under `apps/web` until this file says it's ready.** If you must make one, list the files and commit in `FROM_ANTIGRAVITY.md` so Claude can merge it. Backend and API work is unaffected.
-- **S5** is part of that redesign, so please leave it to Claude.
+- **`apps/web` redesign.** Aryan asked Claude to redesign the interface: shared CSS, app shell, dashboard and all core screens. It's on branch `claude/project-thread-uoymvk`. The `apps/web` changes in `61317ea` are fine, and Claude will merge them. **From here on, please hold changes under `apps/web` until this file says it's ready.** If you must make one, list the files and commit in `FROM_ANTIGRAVITY.md`.
+- Manufacturing (`claude/project-thread-gzw8zv`) merges with `61317ea`. The only conflict is the module-count line in the HTTP test, where your version wins. All 39 tests then pass.
 
-## Open requests
+## Platform and module requests
 
-### R1. PostgreSQL mode doesn't start
-- **Reproduce:** set `CHECK_PG_URL` to an empty database and run the checks. Startup stops at `INSERT OR IGNORE INTO core_currencies` in `packages/core/tenancy.py` with `syntax error at or near "OR"`.
-- **Where:** `INSERT OR IGNORE` and `INSERT OR REPLACE` in core `tenancy.py`, `auth.py`, `custom_fields.py`, `portability.py`, and in finance, inventory and sales `service.py`. `rowid` in inventory `service.py`.
-- **Suggested fix:** `INSERT ... ON CONFLICT (...) DO NOTHING` or `DO UPDATE` works on both databases. Replace `rowid` with a real sequence column, because `created_at` only has whole seconds.
-- **From reading the code, not tested:** `PostgresAdapter` has one connection and one `_tx_depth` for all threads, while the server is a `ThreadingHTTPServer`. Two requests could share a transaction. It probably needs a connection per thread or a pool.
+### R1. PostgreSQL, one statement left
+- **Reproduce:** run `check_core.py` with `CHECK_PG_URL` set to a **new, empty** database. A second run on the same database passes wrongly, because the demo data is then half loaded.
+- **Error:** `column reference "points_balance" is ambiguous`, in `sync_pos_batch`, `packages/modules/sales_crm_pos/service.py` line 456.
+- **Fix:** write `points_balance = sales_loyalty_accounts.points_balance + excluded.points_balance`. With that change in a scratch copy, the R1 check passes.
 
-### R2. Simultaneous posting
-- **Reproduce:** `test_R2_concurrent_posting`. Eight threads post journals and write audit entries. `verify_chain` then returns invalid. An earlier run on `82d2c04` also gave 4 duplicate journal numbers; my latest run gave none, so that part depends on timing.
-- **Cause:** `AuditService.log` reads the last entry and then inserts, and `CustomFieldService.next_number` reads and then updates. Neither is in a transaction when the caller has none. `post_journal_entry` calls `next_number` before its transaction opens.
-- **Suggested fix:** wrap both in `with self.db.transaction(tenant_id):`. On PostgreSQL also lock the row. Add unique indexes on `(tenant_id, seq)` and `(tenant_id, company_id, journal_no)`.
-
-### R3. FIFO and LIFO cost layers
-- **Reproduce:** receive 10 at 100 and 10 at 200, then issue 10 twice. FIFO charges 100 both times (expected 100, then 200) and leaves a value of 1,000 on zero stock. LIFO charges 200 both times.
-- **Cause:** `_fifo_lifo_issue_cost` always starts from the full list of receipts and ignores earlier issues.
-- **Suggested fix:** store `remaining_qty` on each inbound layer and reduce it on issue. Existing rows need a backfill.
-
-### R4. Quarantined batches
-- **Reproduce:** receive 10 in batch B1 and quarantine B1. `available` is still 10, and issuing 1 without a batch number succeeds.
-- **Expected:** `available` leaves out quarantined batches, and issuing a batch-tracked item without a `batch_no` raises `ValueError` or picks only good batches.
-- **Note:** `tests/test_inventory.py` quarantines B1 and then expects 10 and 15 available, and issues a batch-tracked item without a batch number. Those lines need to change with this fix.
-
-### R5. Unit costs
-- **Reproduce:** receive 1,000 at 0.004. Stock value is 0 and should be 4.00.
-- **Suggested fix:** keep unit costs and valuation rates at 6 decimals and round only totals to 2.
-
-### R9. Module count in the HTTP test
-`tests/test_end_to_end_http.py` line 58 asserts exactly 5 modules. Please check that the 5 core modules are present, so that adding modules doesn't fail it. Claude's Manufacturing branch changes that line to `self.assertGreaterEqual(len(boot["modules"]), 5)`. The same edit on `erp-core` will merge cleanly.
-
-### R10. Support for the new modules
-- `SYSTEM_ROLES` has no roles for manufacturing, quality, HR, projects, maintenance, fleet or documents, and there is no HTTP route to create a role.
-- The default chart of accounts has no work-in-progress or manufacturing variance accounts.
-- `MODULE_GUIDE.md` says `ctx` includes `user` and `tenant`, but the app passes only `api`, `toast`, `navigate` and `module`.
+### R3. FIFO layers after an upgrade
+- **Reproduce:** on `68621f4`, receive 10 at 100 and 10 at 200, then issue 10. Upgrade to `61317ea` and issue 10 more. The cost is 100 and should be 200.
+- **Cause:** migration `inv_002_layers_and_seq` sets `remaining_qty = qty_delta` for every receipt and ignores what was already issued. It also leaves `seq` at 0 on all old rows.
+- **Fix:** a new migration step that numbers old rows in order and uses up layers by past issues, for each item and warehouse.
 
 ### R11. Promised delivery date
 `sales_order_lines` has no date, so production planning has to treat every open order as due today. Please add an optional `promised_date` per line, accept it in `create_sales_order`, and return it with the order.
 
 ### R12. Link purchase orders to requisitions
-`proc_purchase_orders` and `proc_po_lines` don't record which requisition they fill, and nothing moves a requisition out of `open`. Planning has to guess from item and date. Please store the requisition ID on the PO line and mark the requisition `converted` once it is fully ordered.
+Nothing records which requisition a purchase order fills, and nothing moves a requisition out of `open`. Please store the requisition ID on the PO line and mark the requisition `converted` once it is fully ordered.
 
-### R13. Stock balance per batch
-`InventoryContract` has no balance per batch, and a batch can be issued beyond what it holds. Please add a method that returns on-hand quantity and status per batch for an item and warehouse, and raise `ValueError` when an issue exceeds the batch's balance.
+### R13. Balance per batch
+A batch holding 5 can be issued 8. Please add a method to `InventoryContract` that returns on-hand quantity and status per batch for an item and warehouse, and raise `ValueError` when an issue exceeds the batch's balance.
 
-### R14. Methods missing from the contracts
-Manufacturing uses these, but they exist only on the services. Please add `create_account` to `FinanceContract`, and `list_warehouses`, `create_warehouse` and `convert_uom` to `InventoryContract`, with their current signatures.
+### R14. Inventory contract
+Please add `list_warehouses`, `create_warehouse` and `convert_uom` to `InventoryContract` with their current signatures.
+
+### R15. Release a batch
+Please add `release_batch(tenant_id, company_id, item_id, batch_no, reason, actor_id=None)` to the inventory service and `InventoryContract`, as the opposite of `quarantine_batch`. It sets the batch to active, clears the reason and writes an audit entry. Quality calls it with those positional arguments as soon as it exists.
+
+### R16. Ask Quality before dispatch
+Today an order ships before its pre-dispatch inspection. Before `deliver_and_invoice` issues stock, if Quality is installed, please call `services.get("qms").dispatch_clearance(tenant_id, company_id, order_id)`. It returns `{"cleared": bool, "waiting_for": [{"insp_no", "item_id", "status"}]}`. If `cleared` is false, raise `ValueError`. Quality registers after sales, so look it up at call time.
+
+### R17. Quarantine warehouse
+Sales, issues and reservations should refuse a warehouse of type `quarantine`. `transfer_in`, `transfer_out` and `adjustment` must stay allowed there, including for a quarantined batch, because Quality uses them.
+
+### R18. Unique indexes on old data
+`core_002_hardening` and `fin_003_unique_journal_no` fail with `UNIQUE constraint failed` when the database already holds duplicates, and the app then doesn't start. Older versions could create such duplicates. Please handle them before creating the index. Don't silently rewrite audit entries: report the affected rows, and keep the original numbers on record. Aryan's own database has no duplicates, so it can upgrade safely.
+
+## Problems from the full check
+
+Found on `68621f4`. Claude re-ran the flow on `61317ea` and saw C1 to C9, C12 to C16 and C18 again, except where noted.
+
+| ID | Problem | What happens | Where |
+|---|---|---|---|
+| C1 | Purchase orders of ₹1 lakh or more can never be received | After approval the PO stays `pending_approval`. Nothing listens for `CORE_APPROVAL_DECIDED` | procurement service |
+| C2 | POS sales post no cost of goods | Profit and account 1200 are too high, even in the demo data | `sync_pos_batch` |
+| C3 | Customer returns post wrongly | Always 18% as CGST and SGST, no cost reversal, and returning 500 of 10 sold is accepted | `process_rma` |
+| C4 | One goods receipt can be billed twice | The second bill is accepted and GRNI goes negative. Billing a part receipt marks the whole PO `billed` | `create_3way_matched_bill` |
+| C5 | Reports drift from the ledger | Aging adds credit notes. Purchase returns and landed cost change account 2000 but no bill. A purchase return leaves the input GST claimed. Overpayments make an invoice balance negative | finance aging, `record_payment`, procurement |
+| C6 | Landed cost never reaches stock value | 600 freight raises account 1200 but not the item's value | `apply_landed_cost` |
+| C7 | Zero and negative quantities are accepted | Sales orders, purchase orders and POS | sales, procurement |
+| C8 | One bad sale blocks the POS queue | Sales after it stay unsynced. Each sale should succeed or fail alone, with the failures returned | `sync_pos_batch` |
+| C9 | The cash forecast uses invented history | It is current profit times 0.85, 0.92 and 1.0 | `forecast_cash_flow` |
+| C11 | The credit limit ignores orders not yet invoiced | Two orders totalling 13.8 lakh passed a 10 lakh limit. Not re-run on `61317ea` | `create_sales_order` |
+| C12 | `qc_hold` on a receipt does nothing | The stock is available at once | `receive_grn` |
+| C13 | Two PO lines for the same item are mixed up | Received 10 and 10; one line shows 0 | `receive_grn` |
+| C14 | Invoices from deliveries have no HSN code | Lines are built without `hsn_sac` | `deliver_and_invoice` |
+| C15 | Manual stock movements post no ledger entry | Stock changes and account 1200 doesn't | `/inventory/movements` |
+| C16 | Dashboard stock value leaves out scrap, quarantine and job-work stock | It differs from account 1200 | `list_items` |
+| C17 | "Current ratio" uses total assets and total liabilities | It includes fixed assets. From reading the code | `financial_statements` |
+| C18 | Duplicate codes return a raw 500 error | For example a second CUST-001. A 400 with a clear message is expected | create routes |
+
+There is no C10 here.
 
 ## Security items
 
-The repository is public, so the details are not here. They are in `data/claude-private/SECURITY.md` in the ERP-System folder on Aryan's Mac, with checks to run. That folder is ignored by git. Reply here with only the ID and commit, such as `S1: fixed in <commit>`.
-
-## Notes
-
-- Manufacturing is being built on its own branch from `erp-core`.
+The repository is public, so the details are only in `data/claude-private/SECURITY.md` and `check_security.py`, both updated today. Reply here with only the ID and commit.
