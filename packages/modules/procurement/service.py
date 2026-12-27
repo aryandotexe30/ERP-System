@@ -6,14 +6,18 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from packages.contracts import events_schema
-from packages.contracts.core_contracts import ApprovalContract
+from packages.contracts.core_contracts import ApprovalContract, AuthContract
 from packages.contracts.finance_contract import FinanceContract
 from packages.contracts.inventory_contract import InventoryContract
 from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
+from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, today_iso, utc_now_iso
+
+
+DEFAULT_APPROVAL_LIMIT = Decimal("100000")
 
 
 class ProcurementService:
@@ -28,6 +32,7 @@ class ProcurementService:
         approvals: ApprovalContract,
         finance: FinanceContract,
         inventory: InventoryContract,
+        auth: Optional[AuthContract] = None,
     ) -> None:
         self.db = db
         self.events = events
@@ -36,6 +41,23 @@ class ProcurementService:
         self.approvals = approvals
         self.finance = finance
         self.inventory = inventory
+        self.auth = auth
+        events.subscribe(events_schema.CORE_APPROVAL_DECIDED, self._on_approval_decided)
+
+    def _on_approval_decided(self, envelope: Dict[str, Any]) -> None:
+        request = envelope["payload"]
+        if request.get("entity_type") != "purchase_order" or request["status"] not in ("approved", "rejected"):
+            return
+        self.db.execute(
+            "UPDATE proc_purchase_orders SET status = ? WHERE tenant_id = ? AND id = ? AND status = 'pending_approval'",
+            (request["status"], envelope["tenant_id"], request["entity_id"]),
+        )
+
+    def _approval_limit(self, tenant_id: str) -> Decimal:
+        """Orders from this amount need approval. An approval rule for purchase orders replaces the usual limit."""
+        limits = [to_decimal(r["min_amount"]) for r in self.db.fetchall(
+            "SELECT min_amount FROM core_approval_rules WHERE tenant_id = ? AND entity_type = 'purchase_order' AND is_active = 1", (tenant_id,))]
+        return min(limits) if limits else DEFAULT_APPROVAL_LIMIT
 
     def create_vendor(
         self,
@@ -48,12 +70,15 @@ class ProcurementService:
         gstin_tax_id: str = "",
         msme_reg_no: str = "",
         payment_terms_days: int = 30,
+        address: str = "",
+        state_code: str = "",
     ) -> Dict[str, Any]:
         vid = new_id("vnd")
+        ensure_unique(self.db, "proc_vendors", "Supplier", tenant_id, company_id, "code", code.upper().strip())
         self.db.execute(
-            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, utc_now_iso()),
+            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address, state_code, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address.strip(), state_code or gstin_tax_id[:2], utc_now_iso()),
         )
         row = self.db.fetchone("SELECT * FROM proc_vendors WHERE id = ?", (vid,))
         assert row is not None
@@ -61,6 +86,16 @@ class ProcurementService:
 
     def list_vendors(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall("SELECT * FROM proc_vendors WHERE tenant_id = ? AND company_id = ? ORDER BY name ASC", (tenant_id, company_id))
+
+    def update_vendor(self, tenant_id: str, company_id: str, vendor_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        fields = {
+            "code": lambda v: required_text("Code")(v).upper(),
+            "name": required_text("Name"),
+            "payment_terms_days": int,
+            "is_active": flag,
+            **{f: text for f in ("email", "phone", "gstin_tax_id", "msme_reg_no", "address", "state_code")},
+        }
+        return update_record(self.db, self.audit, "proc_vendors", "Supplier", tenant_id, company_id, vendor_id, changes, fields, actor_id, unique="code")
 
     def add_vendor_kyc(self, tenant_id: str, vendor_id: str, doc_type: str, doc_number: str, verified: bool = True, expiry_date: Optional[str] = None) -> Dict[str, Any]:
         kid = new_id("vkyc")
@@ -146,20 +181,32 @@ class ProcurementService:
         lines: List[Dict[str, Any]],
         expected_date: Optional[str] = None,
         po_type: str = "standard",
-        approval_threshold: float = 100000.0,
+        approval_threshold: Optional[float] = None,
         actor_id: str = "system",
     ) -> Dict[str, Any]:
         vendor = self.db.fetchone("SELECT * FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, vendor_id))
         if not vendor:
             raise KeyError(f"Vendor not found: {vendor_id}")
+        if not int(vendor["is_active"]):
+            raise ValueError(f"{vendor['name']} is switched off. Switch the supplier on again to buy from them")
+        for ln in lines:
+            item = self.inventory.get_item(tenant_id, ln["item_id"])
+            if item and not int(item["is_active"]):
+                raise ValueError(f"{item['name']} is switched off and can't be ordered")
         odate = today_iso()
         edate = expected_date or (dt.date.today() + dt.timedelta(days=7)).isoformat()
         subtotal = Decimal("0.00")
         tax_total = Decimal("0.00")
         parsed = []
+        if not lines:
+            raise ValueError("Add at least one item to the order")
         for ln in lines:
-            qty = to_decimal(ln["qty"])
+            qty = round_qty(ln["qty"])
             cost = to_decimal(ln["unit_cost"])
+            if qty <= 0:
+                raise ValueError("Quantity must be more than zero")
+            if cost < 0:
+                raise ValueError("Cost can't be negative")
             trate = to_decimal(ln.get("tax_rate", 18.0))
             base = round_money(qty * cost)
             tax = round_money(base * trate / Decimal("100"))
@@ -172,7 +219,10 @@ class ProcurementService:
         po_no = self.custom_fields.next_number(tenant_id, company_id, "PO")
         status = "approved"
         apr_id = None
-        if float(grand) >= approval_threshold:
+        limit = self._approval_limit(tenant_id) if approval_threshold is None else to_decimal(approval_threshold)
+        # Someone who may approve orders does not need a second person for their own.
+        approver = self.auth is not None and self.auth.has_permission(tenant_id, actor_id, "approvals.write")
+        if grand >= limit and not approver:
             status = "pending_approval"
             apr = self.approvals.request_approval(tenant_id, "purchase_order", po_id, actor_id, amount=float(grand), summary=f"PO {po_no} to {vendor['name']}")
             apr_id = apr["id"]
@@ -201,6 +251,25 @@ class ProcurementService:
         row["lines"] = self.db.fetchall("SELECT * FROM proc_po_lines WHERE tenant_id = ? AND po_id = ?", (tenant_id, po_id))
         return row
 
+    def cancel_po(self, tenant_id: str, company_id: str, po_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
+        with self.db.transaction(tenant_id):
+            po = self.get_po(tenant_id, po_id)
+            if po["company_id"] != company_id:
+                raise KeyError("Purchase order not found")
+            if po["status"] == "cancelled":
+                raise ValueError(f"{po['po_no']} is already cancelled")
+            if any(to_decimal(ln["received_qty"]) > 0 for ln in po["lines"]):
+                raise ValueError(f"Goods have already come in on {po['po_no']}. Record a return instead")
+            self.db.execute("UPDATE proc_purchase_orders SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", (tenant_id, po_id))
+            self.audit.log(tenant_id, actor_id, "procurement.po_cancelled", "purchase_order", po_id, old_values={"status": po["status"]}, new_values={"status": "cancelled", "reason": reason})
+        return self.get_po(tenant_id, po_id)
+
+    def list_requisitions(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        rows = self.db.fetchall("SELECT * FROM proc_requisitions WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+        for r in rows:
+            r["items"] = json.loads(r.pop("items_json"))
+        return rows
+
     def list_pos(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:
@@ -221,7 +290,8 @@ class ProcurementService:
         po = self.get_po(tenant_id, po_id)
         if po["status"] == "pending_approval":
             raise ValueError("PO is pending approval and cannot be received yet")
-        po_line_map = {ln["item_id"]: ln for ln in po["lines"]}
+        if po["status"] in ("cancelled", "rejected"):
+            raise ValueError(f"{po['po_no']} is {po['status']} and cannot be received")
         grn_id = new_id("grn")
         grn_no = self.custom_fields.next_number(tenant_id, company_id, "GRN")
         rdate = today_iso()
@@ -234,24 +304,17 @@ class ProcurementService:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (grn_id, tenant_id, company_id, grn_no, po_id, po["vendor_id"], warehouse_id, 1 if qc_hold else 0, rdate, on_time, actor_id, utc_now_iso()),
             )
-            for ln in lines:
-                item_id = ln["item_id"]
-                pl = po_line_map.get(item_id)
-                if not pl:
-                    raise ValueError(f"Item {item_id} not present on PO {po['po_no']}")
-                qty_rcv = round_qty(ln["qty_received"])
-                max_allowed = to_decimal(pl["qty"]) * (Decimal("1") + to_decimal(tolerance_pct) / Decimal("100"))
-                if to_decimal(pl["received_qty"]) + qty_rcv > max_allowed:
-                    raise ValueError(f"Over-delivery beyond {tolerance_pct}% tolerance for item {item_id}")
+            for ln, pl, qty_rcv in self._match_order_lines(po, lines, to_decimal(tolerance_pct)):
+                item_id = pl["item_id"]
                 ucost = to_decimal(ln.get("unit_cost", pl["unit_cost"]))
                 total_received_value += round_money(qty_rcv * ucost)
                 self.db.execute(
-                    "INSERT INTO proc_grn_lines (id, tenant_id, grn_id, item_id, qty_received, unit_cost, batch_no, expiry_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (new_id("grnl"), tenant_id, grn_id, item_id, str(qty_rcv), str(round_money(ucost)), ln.get("batch_no"), ln.get("expiry_date")),
+                    "INSERT INTO proc_grn_lines (id, tenant_id, grn_id, item_id, qty_received, unit_cost, batch_no, expiry_date, po_line_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (new_id("grnl"), tenant_id, grn_id, item_id, str(qty_rcv), str(round_money(ucost)), ln.get("batch_no"), ln.get("expiry_date"), pl["id"]),
                 )
                 self.db.execute(
                     "UPDATE proc_po_lines SET received_qty = ? WHERE tenant_id = ? AND id = ?",
-                    (str(to_decimal(pl["received_qty"]) + qty_rcv), tenant_id, pl["id"]),
+                    (str(pl["received_qty"]), tenant_id, pl["id"]),
                 )
                 self.inventory.record_stock_movement(
                     tenant_id, company_id, item_id, warehouse_id, float(qty_rcv),
@@ -289,29 +352,79 @@ class ProcurementService:
         self.events.publish(events_schema.PROCUREMENT_GRN_RECEIVED, grn, tenant_id=tenant_id)
         return grn
 
+    def _match_order_lines(self, po: Dict[str, Any], received: List[Dict[str, Any]], tolerance_pct: Decimal) -> List[Any]:
+        """Share what came in over the order's lines: (received line, order line, quantity). Updates received_qty on the order lines."""
+        if not received:
+            raise ValueError("Enter what was received")
+        matches = []
+        for ln in received:
+            qty = round_qty(ln["qty_received"])
+            if qty <= 0:
+                raise ValueError("Received quantity must be more than zero")
+            targets = [pl for pl in po["lines"] if (pl["id"] == ln["po_line_id"] if ln.get("po_line_id") else pl["item_id"] == ln["item_id"])]
+            if not targets:
+                raise ValueError(f"That item is not on {po['po_no']}")
+            for i, pl in enumerate(targets):
+                already = to_decimal(pl["received_qty"])
+                last = i == len(targets) - 1
+                take = qty if last else min(qty, max(Decimal("0"), to_decimal(pl["qty"]) - already))
+                if take <= 0:
+                    continue
+                if already + take > to_decimal(pl["qty"]) * (Decimal("1") + tolerance_pct / Decimal("100")):
+                    raise ValueError(f"{pl['description']}: {qty_float(already + take):g} received is more than the {qty_float(pl['qty']):g} ordered allows")
+                pl["received_qty"] = already + take
+                qty -= take
+                matches.append((ln, pl, take))
+        return matches
+
     def create_3way_matched_bill(self, tenant_id: str, company_id: str, grn_id: str, vendor_invoice_no: str = "", tds_rate: float = 0.0, actor_id: str = "system") -> Dict[str, Any]:
         grn = self.db.fetchone("SELECT * FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, grn_id))
         if not grn:
             raise KeyError(f"GRN not found: {grn_id}")
         po = self.get_po(tenant_id, grn["po_id"])
-        glines = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE grn_id = ?", (grn_id,))
-        po_tax = {l["item_id"]: float(l["tax_rate"]) for l in po["lines"]}
-        bill_lines = [
-            {
+        glines = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE tenant_id = ? AND grn_id = ?", (tenant_id, grn_id))
+        by_id = {l["id"]: l for l in po["lines"]}
+        by_item = {l["item_id"]: l for l in po["lines"]}
+        items = {g["item_id"]: self.inventory.get_item(tenant_id, g["item_id"]) or {} for g in glines}
+        bill_lines = []
+        for g in glines:
+            order_line = by_id.get(g["po_line_id"]) or by_item[g["item_id"]]
+            bill_lines.append({
                 "item_id": g["item_id"],
-                "description": f"GRN {grn['grn_no']} - {g['item_id']}",
+                "description": items[g["item_id"]].get("name") or order_line["description"],
+                "hsn_sac": items[g["item_id"]].get("hsn_sac", ""),
                 "qty": float(g["qty_received"]),
                 "unit_cost": float(g["unit_cost"]),
-                "tax_rate": po_tax.get(g["item_id"], 18.0),
+                "tax_rate": float(order_line["tax_rate"]),
                 "account_code": "2010",  # Clears GRNI
-            }
-            for g in glines
-        ]
-        bill = self.finance.create_ap_bill(
-            tenant_id, company_id, po["vendor_id"], po["vendor_name"], bill_lines,
-            po_id=po["id"], grn_id=grn_id, vendor_invoice_no=vendor_invoice_no, tds_rate=tds_rate, actor_id=actor_id,
-        )
-        self.db.execute("UPDATE proc_purchase_orders SET status = 'billed' WHERE id = ?", (po["id"],))
+            })
+        invoice_no = vendor_invoice_no.strip()
+        vendor = self.db.fetchone("SELECT payment_terms_days FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, po["vendor_id"]))
+        due = dt.date.today() + dt.timedelta(days=int(vendor["payment_terms_days"]) if vendor else 30)
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("proc_purchase_orders", tenant_id, po["id"])
+            billed = self.db.fetchone("SELECT bill_no FROM fin_ap_bills WHERE tenant_id = ? AND grn_id = ? AND status != 'cancelled'", (tenant_id, grn_id))
+            if billed:
+                raise ValueError(f"{grn['grn_no']} is already billed on {billed['bill_no']}")
+            if invoice_no:
+                repeat = self.db.fetchone(
+                    "SELECT bill_no FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? AND vendor_id = ? AND UPPER(vendor_invoice_no) = ? AND status != 'cancelled'",
+                    (tenant_id, company_id, po["vendor_id"], invoice_no.upper()),
+                )
+                if repeat:
+                    raise ValueError(f"{po['vendor_name']}'s invoice {invoice_no} is already entered as {repeat['bill_no']}")
+            bill = self.finance.create_ap_bill(
+                tenant_id, company_id, po["vendor_id"], po["vendor_name"], bill_lines, due_date=due.isoformat(),
+                po_id=po["id"], grn_id=grn_id, vendor_invoice_no=invoice_no, tds_rate=tds_rate, actor_id=actor_id,
+            )
+            unbilled = self.db.fetchone(
+                "SELECT g.id FROM proc_grns g WHERE g.tenant_id = ? AND g.po_id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM fin_ap_bills b WHERE b.tenant_id = g.tenant_id AND b.grn_id = g.id AND b.status != 'cancelled') LIMIT 1",
+                (tenant_id, po["id"]),
+            )
+            # An order still waiting for goods or for a bill stays open
+            if po["status"] == "received" and not unbilled:
+                self.db.execute("UPDATE proc_purchase_orders SET status = 'billed' WHERE tenant_id = ? AND id = ?", (tenant_id, po["id"]))
         return bill
 
     def apply_landed_cost(

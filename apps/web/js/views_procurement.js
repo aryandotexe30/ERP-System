@@ -1,13 +1,13 @@
-import { can, state } from "./api.js";
-import { GSTIN } from "./india.js";
-import { badge, button, card, date, dueNote, facts, figures, html, money, openForm, openSheet, qty, rupees, screens, table, today } from "./ui.js";
-import { fillPrice, itemLines, lineTotals, nextCode, toLines } from "./order_lines.js";
+import { can } from "./api.js";
+import { GSTIN, STATES } from "./india.js";
+import { badge, button, card, changed, date, dueNote, facts, figures, html, money, openForm, printLink, qty, rupees, screens, table, today } from "./ui.js";
+import { fillPrice, inUse, itemLines, lineTotals, nextCode, stores, toLines } from "./order_lines.js";
 
 const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
 const write = () => can("procurement.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.received_qty));
-const canReceive = (p) => !["pending_approval", "cancelled", "draft"].includes(p.status) && p.lines.some((l) => left(l) > 0);
-const STATUS = { approved: "Ordered", pending_approval: "Waiting for approval", partial_received: "Part received", received: "Received", billed: "Billed" };
+const canReceive = (p) => !["pending_approval", "rejected", "cancelled", "draft"].includes(p.status) && p.lines.some((l) => left(l) > 0);
+const STATUS = { approved: "Ordered", pending_approval: "Waiting for approval", partial_received: "Part received", rejected: "Refused", cancelled: "Cancelled", received: "Received", billed: "Billed" };
 const poBadge = (p) => badge(p.status === "approved" ? "ordered" : p.status, STATUS[p.status]);
 
 async function ordersTab(view) {
@@ -38,13 +38,14 @@ async function orderForm(view, vendors, initial) {
   if (!vendors.length) return supplierForm(view, vendors);
   const { items } = await view.api("/api/v1/inventory/items");
   if (!items.length) throw new Error("Add an item in Stock first.");
+  const buyable = inUse(items);
   const week = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-CA");
   return openForm({
     title: initial ? "Reorder low stock" : "New purchase order", submit: "Place order", note: initial && "Quantities bring each item to twice its reorder level. Change anything you like.",
-    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: vendors.length === 1 ? vendors[0].id : "", options: vendors.map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
-      itemLines(items, "unit_cost", "Cost ₹ each", initial)],
+    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: vendors.length === 1 ? vendors[0].id : "", options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
+      itemLines(buyable, "unit_cost", "Cost ₹ each", initial)],
     onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_cost", "standard_cost"),
-    live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && html`<span class="sub">Someone else must approve orders of ${rupees(APPROVAL_LIMIT)} or more</span>`}`; },
+    live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && !can("approvals.write") && html`<span class="sub">Orders of ${rupees(APPROVAL_LIMIT)} or more go to the owner for approval</span>`}`; },
     onSubmit: async (d) => {
       const po = await view.post("/purchase-orders", { ...d, lines: toLines(d.lines, items, "unit_cost") });
       view.toast(`${po.po_no} ${po.status === "pending_approval" ? "sent for approval" : "placed"}`);
@@ -60,7 +61,7 @@ async function receiveForm(view, po) {
   const tracked = waiting.some((l) => item(l.item_id).track_batch);
   openForm({
     title: `Receive goods for ${po.po_no}`, submit: "Receive into stock", note: `From ${po.vendor_name}. Remove a line that has not come yet.`,
-    fields: [{ name: "warehouse_id", label: "Put them in", type: "select", required: true, value: warehouses.find((w) => w.warehouse_type === "standard")?.id, options: warehouses.map((w) => [w.id, w.name]) },
+    fields: [{ name: "warehouse_id", label: "Put them in", type: "select", required: true, value: stores(warehouses)[0]?.id, options: warehouses.map((w) => [w.id, w.name]) },
       { name: "lines", label: "What came", initial: waiting.map((l) => ({ item_id: l.item_id, qty_received: left(l) })), rows: [
         { name: "item_id", label: "Item", type: "select", required: true, lead: true, options: waiting.map((l) => [l.item_id, l.description]) }, { name: "qty_received", label: "Quantity", type: "number", required: true },
         ...(tracked ? [{ name: "batch_no", label: "Batch" }, { name: "expiry_date", label: "Expiry", type: "date" }] : [])] }],
@@ -101,20 +102,17 @@ const billsOrNull = async (view) => (can("finance.read") ? (await view.api("/api
 async function orderScreen(view, id) {
   const [{ purchase_orders: orders }, { grns }, bills] = await Promise.all([view.get("/purchase-orders"), view.get("/grns"), billsOrNull(view)]);
   const p = orders.find((o) => o.id === id);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${button("Print", "print")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
       ${facts([["Status", poBadge(p)], ["Ordered", date(p.order_date)], ["Expected", date(p.expected_date)], ["Before GST", money(p.subtotal)], ["GST", money(p.tax_total)], ["Total", money(p.grand_total)]])}
-      ${p.status === "pending_approval" && html`<div class="note">Someone other than the person who placed it must approve this order before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
+      ${p.status === "pending_approval" && html`<div class="note">This order must be approved before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>
     ${card("Goods received", receiptsTable(grns.filter((g) => g.po_id === id), bills, orders))}`);
   view.actions = {
     back: () => view.go(ordersTab), receive: () => receiveForm(view, p), bill: ({ id: g }) => billForm(view, grns.find((x) => x.id === g), p.vendor_name),
-    print: () => {
-      const { company } = state.bootstrap;
-      openSheet(html`<header><div><h2>${company.legal_name || company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><h2>Purchase order</h2><div>${p.po_no}</div><div>${date(p.order_date)}</div></div></header>
-        <div class="parties"><div>To<br><b>${p.vendor_name}</b></div><div class="num">Deliver by<br><b>${date(p.expected_date)}</b></div></div>
-        <table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th></tr></thead><tbody>${p.lines.map((l) => html`<tr><td>${l.description}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_cost)}</td><td class="num">${qty(l.tax_rate)}%</td><td class="num">${money(l.line_total)}</td></tr>`)}</tbody></table>
-        <table class="sums"><tbody><tr><td>Before GST</td><td class="num">${money(p.subtotal)}</td></tr><tr><td>GST</td><td class="num">${money(p.tax_total)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(p.grand_total)}</td></tr></tbody></table>`);
-    },
+    cancel: () => openForm({
+      title: `Cancel ${p.po_no}?`, note: "Tell the supplier yourself. This can't be undone.", submit: "Cancel the order", fields: [{ name: "reason", label: "Reason", wide: true, required: true }],
+      onSubmit: async (d) => { await view.post(`/purchase-orders/${id}/cancel`, d); view.toast(`${p.po_no} cancelled`); view.reload(); },
+    }),
   };
 }
 
@@ -124,15 +122,19 @@ async function receiptsTab(view) {
   view.actions = { bill: ({ id }) => { const g = grns.find((x) => x.id === id); billForm(view, g, orders.find((o) => o.id === g.po_id)?.vendor_name); } };
 }
 
-function supplierForm(view, vendors) {
+/** Add a supplier, or change the one given. */
+function supplierForm(view, vendors, vendor) {
+  const fields = [{ name: "name", label: "Business name", required: true, wide: true }, { name: "code", label: "Code", required: true, value: nextCode("VND", vendors) }, { name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" },
+      { name: "gstin_tax_id", label: "GSTIN", ...GSTIN }, { name: "msme_reg_no", label: "Udyam number", placeholder: "UDYAM-MH-01-0012345" }, { name: "payment_terms_days", label: "Days to pay", type: "number", value: 30 },
+    { name: "state_code", label: "State", type: "select", blank: "From their GSTIN", options: STATES }, { name: "address", label: "Address", type: "textarea", wide: true, help: "Prints on purchase orders" }, ...(vendor ? [{ name: "is_active", label: "Active. Untick to stop buying from them", type: "checkbox" }] : [])];
   return openForm({
-    title: "New supplier", submit: "Add supplier",
-    fields: [{ name: "name", label: "Business name", required: true, wide: true }, { name: "code", label: "Code", required: true, value: nextCode("VND", vendors) }, { name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" },
-      { name: "gstin_tax_id", label: "GSTIN", ...GSTIN }, { name: "msme_reg_no", label: "Udyam number", placeholder: "UDYAM-MH-01-0012345" }, { name: "payment_terms_days", label: "Days to pay", type: "number", value: 30 }],
+    title: vendor ? `Change ${vendor.name}` : "New supplier", submit: vendor ? "Save changes" : "Add supplier", fields, values: vendor ? { ...vendor, is_active: Number(vendor.is_active) } : {},
     onSubmit: async (d) => {
-      if (vendors.some((v) => v.code === d.code.toUpperCase())) throw new Error("That code is already used.");
-      await view.post("/vendors", { ...d, gstin_tax_id: (d.gstin_tax_id || "").toUpperCase() });
-      view.toast(`${d.name} added`);
+      if (vendors.some((v) => v !== vendor && v.code === d.code.toUpperCase())) throw new Error("That code is already used.");
+      const data = { ...d, gstin_tax_id: (d.gstin_tax_id || "").toUpperCase() };
+      if (vendor) await view.patch(`/vendors/${vendor.id}`, changed(fields, vendor, data));
+      else await view.post("/vendors", data);
+      view.toast(vendor ? "Changes saved" : `${d.name} added`);
       view.reload();
     },
   });
@@ -141,10 +143,11 @@ function supplierForm(view, vendors) {
 async function suppliersTab(view) {
   const { vendors } = await view.get("/vendors");
   view.show(card("Suppliers", table([
-    ["Supplier", (v) => html`<b>${v.name}</b><span class="sub">${v.code}</span>`], ["Contact", (v) => html`${v.phone && html`<a href="tel:${v.phone}">${v.phone}</a>`}${v.email && html`<span class="sub">${v.email}</span>`}`],
+    ["Supplier", (v) => html`<b>${v.name}</b><span class="sub">${v.code}</span>${!Number(v.is_active) && badge("inactive", "Not active")}`], ["Contact", (v) => html`${v.phone && html`<a href="tel:${v.phone}">${v.phone}</a>`}${v.email && html`<span class="sub">${v.email}</span>`}`],
     ["GSTIN", (v) => html`${v.gstin_tax_id || "–"}${v.msme_reg_no && html`<span class="sub">${v.msme_reg_no}</span>`}`], ["Days to pay", (v) => v.payment_terms_days, "num"], ["On time", (v) => `${qty(v.on_time_rate)}%`, "num"], ["Good quality", (v) => `${qty(v.quality_score)}%`, "num"],
+    ["", (v) => write() && button("Change", "edit", { id: v.id }), "do"],
   ], vendors, { search: "Find a supplier", export: "Suppliers", empty: "No suppliers yet." }), { actions: write() && button("New supplier", "create", {}, "primary") }));
-  view.actions = { create: () => supplierForm(view, vendors) };
+  view.actions = { create: () => supplierForm(view, vendors), edit: ({ id }) => supplierForm(view, vendors, vendors.find((v) => v.id === id)) };
 }
 
 export const renderProcurement = screens({

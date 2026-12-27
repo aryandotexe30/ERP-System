@@ -196,4 +196,10 @@ INVENTORY_MIGRATIONS: List[Tuple[str, str]] = [
         UPDATE inv_stock_ledger SET remaining_qty = qty_delta WHERE CAST(qty_delta AS REAL) > 0;
         """,
     ),
+    (
+        "inv_100_can_be_sold",
+        """
+        ALTER TABLE inv_items ADD COLUMN can_be_sold INTEGER NOT NULL DEFAULT 1;
+        """,
+    ),
 ]
