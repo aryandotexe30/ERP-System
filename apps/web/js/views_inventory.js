@@ -1,6 +1,6 @@
 import { can } from "./api.js";
 import { GST_RATES } from "./india.js";
-import { badge, button, card, changed, dateTime, facts, figures, html, meter, money, openForm, qty, rupees, screens, sentence, table } from "./ui.js";
+import { badge, button, card, changed, dateTime, facts, figures, html, meter, money, notesLink, openForm, qty, rupees, screens, sentence, table } from "./ui.js";
 import { inUse, nextCode } from "./order_lines.js";
 
 const write = () => can("inventory.write");
@@ -94,7 +94,7 @@ async function itemScreen(view, id) {
   const stores = storeOptions(warehouses);
   const names = Object.fromEntries(stores);
   view.show(html`<section class="card"><div class="card-head"><div><h3>${i.name}</h3><p>${i.sku} · ${i.category}</p></div>
-      <div class="actions">${button("All items", "back")}${write() && html`${button("Change", "edit")}${button("Count", "count")}${button("Move", "move")}`}</div></div>
+      <div class="actions">${button("All items", "back")}${notesLink("item", id)}${write() && html`${button("Change", "edit")}${button("Count", "count")}${button("Move", "move")}`}</div></div>
     ${facts([["In stock", `${qty(i.on_hand)} ${i.uom}`], ["Set aside for orders", i.reserved ? qty(i.reserved) : ""], ["Free to sell", qty(i.available)], ["Value", money(i.stock_value)], ["Selling price", Number(i.selling_price) ? money(i.selling_price) : ""],
       ["Cost", Number(i.standard_cost) ? money(i.standard_cost) : ""], ["GST", `${qty(i.tax_rate)}%`], ["HSN", i.hsn_sac], ["Barcode", i.barcode]])}
     ${i.reorder_level > 0 && html`<div style="max-width:420px">${meter(i.available, i.reorder_level * 2, isLow(i))}<p class="muted small mt-8">${isLow(i) ? "At or below" : "Above"} the reorder level of ${qty(i.reorder_level)} ${i.uom}</p></div>`}</section>

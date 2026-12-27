@@ -1,6 +1,6 @@
 import { can } from "./api.js";
 import { GSTIN, STATES } from "./india.js";
-import { badge, button, card, changed, date, dueNote, facts, figures, html, money, openForm, printLink, qty, rupees, screens, table, today } from "./ui.js";
+import { badge, button, card, changed, date, dueNote, facts, figures, html, money, notesLink, openForm, printLink, qty, rupees, screens, table, today } from "./ui.js";
 import { fillPrice, inUse, itemLines, lineTotals, nextCode, storeField, stores, toLines } from "./order_lines.js";
 
 const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
@@ -152,7 +152,7 @@ const billsOrNull = async (view) => (can("finance.read") ? (await view.api("/api
 async function orderScreen(view, id) {
   const [{ purchase_orders: orders }, { grns }, bills] = await Promise.all([view.get("/purchase-orders"), view.get("/grns"), billsOrNull(view)]);
   const p = orders.find((o) => o.id === id);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${notesLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
       ${facts([["Status", poBadge(p)], ["Ordered", date(p.order_date)], ["Expected", date(p.expected_date)], ["Before GST", money(p.subtotal)], ["GST", money(p.tax_total)], ["Total", money(p.grand_total)]])}
       ${p.status === "pending_approval" && html`<div class="note">This order must be approved before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>

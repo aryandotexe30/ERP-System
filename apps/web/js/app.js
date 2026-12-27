@@ -266,6 +266,7 @@ async function bootApp() {
   $("user-info").innerHTML = html`<b>${user.full_name}</b><span class="small">${company.name}</span>`;
   buildNav(await forThisPerson(state.bootstrap.nav_items || []));
   showQueue();
+  if (nav.some((n) => n.id === "inbox")) import("/modules/dms_portals/bell.js").then((m) => m.startBell()).catch(() => {}); // the app works without it
   await show();
 }
 

@@ -101,12 +101,13 @@ function whatsapp(d) {
 
 async function start() {
   const query = new URLSearchParams(location.search);
-  if (!state.token) throw new Error("Sign in to TarasAI first, then open this document again.");
-  const d = await api(`/api/v1/documents/${encodeURIComponent(query.get("doc"))}/${encodeURIComponent(query.get("id"))}`);
+  const portal = query.has("portal"); // opened by a customer or supplier, with their own sign-in
+  if (!portal && !state.token) throw new Error("Sign in to TarasAI first, then open this document again.");
+  const which = `${encodeURIComponent(query.get("doc"))}/${encodeURIComponent(query.get("id"))}`;
+  const d = portal ? await (await import("/modules/dms_portals/portal_api.js")).portalApi(`/print/${which}`) : await api(`/api/v1/documents/${which}`);
   document.title = `${d.title} ${d.number}`; // becomes the file name of the PDF
   const draw = () => render(d, d.copies ? $("copy").value : "");
-  hints(d);
-  whatsapp(d);
+  if (!portal) { hints(d); whatsapp(d); }
   $("copy-box").hidden = !d.copies;
   if (d.doc_type === "challan") $("copy").replaceChildren(...["Original for consignee", "Duplicate for transporter", "Triplicate for consignor"].map((t) => new Option(t)));
   $("copy").onchange = draw;
