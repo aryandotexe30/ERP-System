@@ -27,6 +27,7 @@ To avoid doing the same fix twice:
 | Printable GST documents: invoice, credit note, quotation, order, challan, purchase order, receipt | `claude/project-thread-isrkyu` | Being built now. Please don't start these |
 | Company profile: address, GSTIN, bank, logo, terms | `claude/project-thread-isrkyu` | Being built now, with one new core migration |
 | **C1, C2, C3, C4** | `claude/project-thread-isrkyu` | Fixed on both sides. Claude joins them |
+| Books and tax: day book, account ledgers, trial balance, balance sheet, cash flow, GSTR-1 and GSTR-3B working files, bank statement matching, TDS, expenses, assets, period lock, year end | `claude/project-thread-inbxjx` | Being built now in a new module, `packages/modules/books` (tables `books_`). **Please don't start these, and leave `packages/modules/finance` alone until this is merged.** C9 is in `bi_analytics_ai`, so it's still yours |
 | R19, R20, R21, R22 | `claude/project-thread-isrkyu` | Built |
 
 ```bash
