@@ -24,6 +24,7 @@ from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
 from packages.modules.support_cmms.demo import load_sample_data as support_samples
 from tools.demo_bank import write_statement
+from tools.demo_gstr2b import write_gstr2b
 
 DAYS = 272
 PASSWORD = "Admin@1234"
@@ -457,6 +458,7 @@ def build(db_path: str, days: int = DAYS, today: Any = None) -> Dict[str, Any]:
         if "bank_matching" in app.services:
             app.services["bank_matching"].add_account(*demo.k, {"name": "Current account", "bank_name": "Sample Bank", "account_no": "000000001234"}, demo.user["accounts"])
             summary["bank"] = write_statement(app, *demo.k, os.path.splitext(db_path)[0] + "-bank-statement.csv", today)
+            summary["gstr2b"] = write_gstr2b(app, *demo.k, os.path.splitext(db_path)[0] + "-gstr-2b.json", today)
         app.db.close()
     except BaseException:
         for end in ("", "-wal", "-shm"):  # only what this run made: the file did not exist before
@@ -474,6 +476,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Ready: {args.db}\nBooks balance: {out['balanced']}. Stock in the accounts {out['stock_account']}, in the store {out['stock_value']}.")
     if out.get("bank"):
         print(f"To show bank matching, add {out['bank']['path']} under Books & Tax, Bank.")
+        print(f"To show the GSTR-2B check, choose {out['gstr2b']['period']} and add {out['gstr2b']['path']} under Books & Tax, GSTR-2B.")
     print("Sign in with " + ", ".join(email for _, email, *_ in PEOPLE) + f"\nPassword for all of them: {PASSWORD}")
     print(f"Start it: python3 erp_cli.py serve --db {args.db} --port 8090 --host 127.0.0.1")
     return 0

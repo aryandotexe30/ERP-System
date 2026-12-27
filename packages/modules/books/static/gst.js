@@ -42,7 +42,7 @@ export async function gstr1Tab(view) {
 }
 
 export async function gstr3bTab(view) {
-  const g = await view.get(`/gstr3b/${gstMonth.value}`);
+  const [g, listed] = await Promise.all([view.get(`/gstr3b/${gstMonth.value}`), view.get(`/gstr2b/${gstMonth.value}`)]);
   const sum = (x) => HEADS.reduce((s, [h]) => s + x[h], 0);
   const brought = sum(g.brought);
   const held = g.held.reduce((s, r) => s + r.amount, 0);
@@ -51,7 +51,7 @@ export async function gstr3bTab(view) {
     <div class="grid-2">
       ${card("Sales", statement([["Taxable sales, less returns", g.outward.taxable], ...HEADS.map(([h, label]) => [label, g.outward[h]]), ["Total GST", sum(g.outward), "total"]]), { note: "Table 3.1 (a)", actions: agree(g.agrees.sales) })}
       ${card("Credit on purchases", table([["", (r) => r[0]], ...HEADS.map(([h, label]) => [label, (r) => money(r[1][h]), "num"])], [["From bills of this month", g.credit], ["From earlier months", g.brought]]),
-        { note: "Table 4. Claim only what GSTR-2B also shows", actions: html`${agree(g.agrees.purchases)}${can("finance.write") && button("Credit from earlier months", "credit")}` })}
+        { note: !listed.file ? "Table 4. Claim only what GSTR-2B also shows: add its file under GSTR-2B" : listed.month_waiting ? `Table 4. ${money(listed.month_waiting)} of this month's bills is not in GSTR-2B yet, so it can't be claimed yet` : "Table 4. All of this month's bills are in GSTR-2B", actions: html`${agree(g.agrees.purchases)}${can("finance.write") && button("Credit from earlier months", "credit")}` })}
     </div>
     ${card("What to pay", table([["", ([, label]) => label], ["GST on sales", ([h]) => money(g.outward[h]), "num"], ["Paid with credit", ([h]) => money(g.uses.filter((u) => u.against === h).reduce((s, u) => s + u.amount, 0)), "num"], ["To pay in cash", ([h]) => html`<b>${money(g.cash[h])}</b>`, "num"], ["Credit left", ([h]) => money(g.left[h]), "num"]], HEADS),
       { note: "IGST credit is used first. CGST and SGST credit can't pay for one another" })}

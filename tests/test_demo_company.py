@@ -31,6 +31,10 @@ class TestDemoCompany(unittest.TestCase):
             found = bank.reconciliation(*key, account, today)
             self.assertEqual((found["opening_gap"], found["agrees"]), (0, True))
             self.assertIn(-118, [ln["amount"] for ln in found["not_in_books"]])
+            with open(made["gstr2b"]["path"], "rb") as f:
+                got = app.services["gstr2b"].add_file(*key, made["gstr2b"]["period"], "2b.json", base64.b64encode(f.read()).decode(), "t")
+            found_as = [r["how"] for r in got["rows"]]
+            self.assertEqual((found_as.count("missing"), found_as.count("amount"), [b["their_no"] for b in got["waiting"] if not b["late"] and b["kind"] == "invoice"]), (1, 1, [made["gstr2b"]["left_out"]]))
             app.db.close()
             with self.assertRaises(SystemExit):
                 build(path)

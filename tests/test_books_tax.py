@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import zipfile
+from decimal import Decimal
+
+from packages.modules.books.gstr2b import loose, match, read_2b
+from packages.modules.documents.india import gstin_check_digit
+from tests.books_base import BooksCase, b64, gstin
+
+
+def workbook(sheets):
+    """A small Excel file with named sheets."""
+    cells = lambda row, n: "".join(f'<c r="{chr(65 + i)}{n}" t="inlineStr"><is><t>{v}</t></is></c>' for i, v in enumerate(row) if v != "")
+    main, rel = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>' + "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"/>' for i, n in enumerate(sheets, 1)) + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels", "<Relationships>" + "".join(f'<Relationship Id="rId{i}" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1)) + "</Relationships>")
+        for i, rows in enumerate(sheets.values(), 1):
+            z.writestr(f"xl/worksheets/sheet{i}.xml", f'<worksheet xmlns="{main}"><sheetData>' + "".join(f'<row r="{n}">{cells(r, n)}</row>' for n, r in enumerate(rows, 1)) + "</sheetData></worksheet>")
+    return base64.b64encode(out.getvalue()).decode()
+
+
+NEAR, FAR = gstin("27"), "29ABCFE1234F1Z" + gstin_check_digit("29ABCFE1234F1Z")
+
+
+def inv(no, on, taxable, igst=0, cgst=0, sgst=0, **kw):
+    return {"inum": no, "dt": on, "val": 0, "typ": "R", "pos": "27", "rev": "N", "itcavl": "Y", "rsn": "", "items": [{"num": 1, "rt": 18, "txval": taxable, "igst": igst, "cgst": cgst, "sgst": sgst, "cess": 0}], **kw}
+
+
+def file_2b(period="052026", own="", notes=(), **suppliers):
+    names = {"near": NEAR, "far": FAR}
+    return b64(json.dumps({"chksum": "x", "data": {"gstin": own, "rtnprd": period, "docdata": {
+        "b2b": [{"ctin": names[k], "trdnm": k, "supprd": period, "inv": v} for k, v in suppliers.items()],
+        "cdnr": [{"ctin": FAR, "trdnm": "far", "nt": list(notes)}] if notes else [], "impg": [{"boe": [{"boenum": 1}, {"boenum": 2}]}]}}}))
+
+
+class TestGstr2b(BooksCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.app.services["documents"].update_profile(*self.k, {"gstin": gstin("27")}, "t")
+        self.g2b = self.app.services["gstr2b"]
+        self.near = self.proc.create_vendor(*self.k, "N", "Near", gstin_tax_id=NEAR)["id"]
+        self.far = self.proc.create_vendor(*self.k, "F", "Far", gstin_tax_id=FAR)["id"]
+
+    def bill(self, vendor, no, on, amount, kind="bill"):
+        return self.fin.create_ap_bill(*self.k, vendor, "S", [{"qty": 1, "unit_cost": amount, "tax_rate": 18, "account_code": "6400"}], bill_date=on, vendor_invoice_no=no, bill_type=kind)
+
+    def test_every_invoice_gets_its_place_and_the_sums_add_up(self) -> None:
+        self.bill(self.near, "INV/26-27/007", "2026-05-02", 1000)  # written in another way in 2B
+        self.bill(self.near, "8", "2026-05-03", 2000)  # 2B says 2,100
+        self.bill(self.far, "typo", "2026-05-04", 500)  # another number in 2B
+        self.bill(self.near, "11", "2026-05-05", 700)  # not in 2B
+        self.bill(self.far, "C1", "2026-05-06", 100, "debit_note")
+        self.bill(self.near, "3", "2026-04-20", 300)  # last month's bill, reported late
+        self.fin.create_ap_bill(*self.k, self.vendor, "S", [{"qty": 1, "unit_cost": 50, "tax_rate": 18}], bill_date="2026-05-07")  # no GSTIN
+        out = self.g2b.add_file(*self.k, "2026-05", "2b.json", file_2b(
+            own=gstin("27"), near=[inv("inv-2627-7", "02-05-2026", 1000, cgst=90, sgst=90), inv("8", "03-05-2026", 2100, cgst=189, sgst=189), inv("3", "20-04-2026", 300.4, cgst=27.04, sgst=27.04), inv("R9", "09-05-2026", 400, cgst=10, sgst=10, rev="Y")],
+            far=[inv("F-77", "04-05-2026", 500, igst=90), inv("F-99", "08-05-2026", 1000, igst=180, itcavl="N", rsn="P")],
+            notes=[{"ntnum": "C-1", "typ": "C", "dt": "06-05-2026", "items": [{"txval": 100, "igst": 18}]}]), "t")
+        self.assertEqual({r["doc"]["no"]: r["how"] for r in out["rows"]}, {"inv-2627-7": "same", "8": "amount", "3": "same", "F-77": "number", "F-99": "missing", "C-1": "same"})
+        self.assertEqual([r["difference"] for r in out["rows"] if r["how"] == "amount"], [18])
+        self.assertEqual([b["their_no"] for b in out["waiting"]], ["11"])
+        self.assertEqual((out["credit"], out["blocked"], out["file"]["not_read"]), ({"igst": 72, "cgst": 306.04, "sgst": 306.04}, 180, "IMPG (2)"))
+        # The file adds up to itself, and the month's bills to the credit in GSTR-3B, which agrees with the ledger
+        self.assertAlmostEqual(out["credit_total"] + out["blocked"], out["in_books"] + out["missing"], places=2)
+        three = self.gst.gstr3b(*self.k, "2026-05")
+        self.assertTrue(three["agrees"]["purchases"])
+        self.assertEqual((out["month_bills"], out["month_found"], out["month_waiting"]), (sum(three["credit"][h] for h in ("igst", "cgst", "sgst")), 612, 126))
+        # The next month brings the missing one, and the same file twice changes nothing
+        self.g2b.add_file(*self.k, "2026-06", "2b.json", file_2b("062026", near=[inv("11", "05-05-2026", 700, cgst=63, sgst=63)]), "t")
+        self.assertEqual(self.g2b.compare(*self.k, "2026-05")["waiting"], [])
+        self.g2b.add_file(*self.k, "2026-06", "2b.json", file_2b("062026", near=[inv("11", "05-05-2026", 700, cgst=63, sgst=63)]), "t")
+        self.assertEqual(len(self.g2b.compare(*self.k, "2026-06")["rows"]), 1)
+
+    def test_excel_with_two_heading_rows_and_a_row_for_each_rate(self) -> None:
+        head = ["GSTIN of supplier", "Trade/Legal name", "Invoice Details", "", "", "", "Place of supply", "Supply Attract Reverse Charge", "Taxable Value (₹)", "Tax Amount", "", "", "", "ITC Availability", "Reason"]
+        under = ["", "", "Invoice number", "Invoice type", "Invoice Date", "Invoice Value(₹)", "", "", "", "Integrated Tax(₹)", "Central Tax(₹)", "State/UT Tax(₹)", "Cess(₹)", "", ""]
+        row = lambda no, value, tax: [NEAR, "Near", no, "Regular", "02/05/2026", "1,234.00", "Maharashtra", "No", value, "0", tax, tax, "0", "Yes", ""]
+        sheets = {"Read me": [["Financial Year", "2026-27"], ["Tax Period", "May"], ["GSTIN", gstin("27")]], "ITC Available": [["S.no.", "Heading"]], "B2B": [["Goods and Services Tax"], [], head, under, row("A1", "1,000.00", "90"), row("A1", "200", "5")], "B2BA": [head, under, row("Z", "1", "1")]}
+        got = read_2b("a.xlsx", workbook(sheets))
+        self.assertEqual((got["period"], got["gstin"], got["not_read"], len(got["docs"])), ("2026-05", gstin("27"), {"B2BA": 1}, 1))
+        d = got["docs"][0]
+        self.assertEqual((d["date"], d["taxable"], d["cgst"], d["kind"], d["available"]), ("2026-05-02", 1200, 95, "invoice", True))
+        with self.assertRaisesRegex(ValueError, "May 2026"):
+            self.g2b.add_file(*self.k, "2026-06", "a.xlsx", workbook(sheets), "t")
+
+    def test_wrong_files_are_refused(self) -> None:
+        for content, words in ((file_2b(own=FAR), "yours is"), (b64("{}"), "not a GSTR-2B"), (b64("hello"), "Choose the GSTR-2B"), (workbook({"Other": [["a"]]}), "B2B sheet")):
+            with self.assertRaisesRegex(ValueError, words):
+                self.g2b.add_file(*self.k, "2026-05", "f", content, "t")
+        self.assertIsNone(self.g2b.compare(*self.k, "2026-05")["file"])
+
+    def test_two_that_could_be_the_same_are_left_alone(self) -> None:
+        doc = lambda no, on="2026-05-01", amount=100, g=NEAR: {"gstin": g, "kind": "invoice", "no": no, "their_no": no, "date": on, "taxable": Decimal(amount), "igst": Decimal(0), "cgst": Decimal(9), "sgst": Decimal(9)}
+        self.assertEqual(match([doc("A")], [doc("B"), doc("C")]), [])  # only the amounts agree, with two bills
+        self.assertEqual(match([doc("A"), doc("B")], [doc("B"), doc("X")]), [(1, 0, "same"), (0, 1, "number")])
+        self.assertEqual(match([doc("1", "2026-03-31")], [doc("1", "2026-04-01", 500)]), [])  # numbers start again each year
+        self.assertEqual(match([doc("1", g="29" + NEAR[2:])], [doc("1")]), [(0, 0, "gstin")])
+        self.assertEqual([loose(x) for x in ("INV/26-27/007", "inv-2627-7", "0012", "")], ["INV26277", "INV26277", "12", ""])
+
+
+del BooksCase  # not to be collected here

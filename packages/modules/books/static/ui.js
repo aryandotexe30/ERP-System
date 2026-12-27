@@ -3,9 +3,10 @@ import { balanceSheetTab, cashFlowTab, dayBookTab, trialBalanceTab } from "./acc
 import { bankTab } from "./bank.js";
 import { closingTab, expensesTab } from "./closing.js";
 import { gstr1Tab, gstr3bTab } from "./gst.js";
+import { gstr2bTab } from "./gstr2b.js";
 import { tdsTab } from "./tax.js";
 
 export const render = screens({
   base: "/api/v1/books",
-  tabs: [["balance", "Balance sheet", balanceSheetTab], ["cash", "Cash flow", cashFlowTab], ["trial", "Trial balance", trialBalanceTab], ["day", "Day book", dayBookTab], ["bank", "Bank", bankTab], ["expenses", "Expenses", expensesTab], ["gstr1", "GSTR-1", gstr1Tab], ["gstr3b", "GSTR-3B", gstr3bTab], ["tds", "TDS", tdsTab], ["closing", "Closing", closingTab]],
+  tabs: [["balance", "Balance sheet", balanceSheetTab], ["cash", "Cash flow", cashFlowTab], ["trial", "Trial balance", trialBalanceTab], ["day", "Day book", dayBookTab], ["bank", "Bank", bankTab], ["expenses", "Expenses", expensesTab], ["gstr1", "GSTR-1", gstr1Tab], ["gstr2b", "GSTR-2B", gstr2bTab], ["gstr3b", "GSTR-3B", gstr3bTab], ["tds", "TDS", tdsTab], ["closing", "Closing", closingTab]],
 });
