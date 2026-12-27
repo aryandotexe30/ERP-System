@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import io
 import json
 import zipfile
 from decimal import Decimal
+from unittest.mock import patch
 
 from packages.modules.books.assets import charged_by
 from packages.modules.books.gstr2b import loose, match, read_2b
+from packages.modules.books.regular import due_dates
+from packages.modules.books.small import pay_by
 from packages.modules.documents.india import gstin_check_digit
 from tests.books_base import BooksCase, b64, gstin
 
@@ -193,6 +197,98 @@ class TestAssets(BooksCase):
         self.add(paid_from="")  # not charged for the locked year
         with self.assertRaisesRegex(ValueError, "locked"):
             self.assets.depreciate(*self.k, "2026-12-01", "t")
+
+
+class TestRegularAndBudgets(BooksCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.regular, self.budgets = self.app.services["regular"], self.app.services["budgets"]
+
+    def test_due_dates_keep_their_day(self) -> None:
+        self.assertEqual(due_dates("2027-12-31", 1, "2028-04-30"), ["2027-12-31", "2028-01-31", "2028-02-29", "2028-03-31", "2028-04-30"])
+        self.assertEqual(due_dates("2026-11-30", 3, "2027-08-29"), ["2026-11-30", "2027-02-28", "2027-05-30"])
+        self.assertEqual(due_dates("2028-02-29", 12, "2030-01-01"), ["2028-02-29", "2029-02-28"])
+        self.assertEqual(due_dates("2026-05-02", 1, "2026-05-01"), [])
+
+    def test_each_due_date_is_used_once(self) -> None:
+        first = (dt.date.today().replace(day=1) - dt.timedelta(days=62)).replace(day=1).isoformat()  # due three or four times by now
+        got = self.regular.add(*self.k, {"name": "Rent", "debit_code": "6100", "credit_code": "1010", "amount": 1000, "every": 1, "first_on": first}, "t")
+        count, rid = len(got["due"]), got["entries"][0]["id"]
+        self.assertIn(count, (3, 4))
+        self.assertGreater(got["entries"][0]["next"], dt.date.today().isoformat())
+        self.regular.enter(*self.k, rid, {"on": first, "amount": 1200}, "t")
+        with self.assertRaisesRegex(ValueError, "done already"):
+            self.regular.enter(*self.k, rid, {"on": first}, "t")
+        with self.assertRaisesRegex(ValueError, "not due"):
+            self.regular.enter(*self.k, rid, {"on": got["entries"][0]["next"]}, "t")
+        self.regular.enter(*self.k, rid, {"on": got["due"][1]["on"], "skip": True}, "t")
+        self.assertEqual([self.regular.enter_all(*self.k, "t")["entered"] for _ in range(2)], [count - 2, 0])
+        self.assertEqual(self.balance("6100"), 1200 + 1000 * (count - 2))
+        self.assertEqual(self.regular.stop(*self.k, rid, "t")["entries"], [])
+        for bad in ({"credit_code": "2000"}, {"credit_code": "6100"}, {"amount": 0}, {"every": 2}, {"ends_on": "2000-01-01"}, {"name": ""}, {"first_on": "2001-01-01"}, {"cost_center_id": "x"}):
+            with self.assertRaises(ValueError):
+                self.regular.add(*self.k, {"name": "Rent", "debit_code": "6100", "credit_code": "1010", "amount": 1000, "every": 1, "first_on": first, **bad}, "t")
+
+    def test_all_due_or_none(self) -> None:
+        self.regular.add(*self.k, {"name": "Rent", "debit_code": "6100", "credit_code": "1010", "amount": 10, "every": 12, "first_on": "2024-01-31"}, "t")
+        self.app.services["closing"].lock(*self.k, {"until": "2025-06-30"}, "t")
+        with self.assertRaisesRegex(ValueError, "locked"):
+            self.regular.enter_all(*self.k, "t")
+        self.assertEqual(self.balance("6100"), 0)
+
+    def test_budget_against_the_ledger_and_centres_add_up(self) -> None:
+        pune = self.budgets.add_centre(*self.k, {"name": "Pune"}, "t")["id"]
+        # The year 2024-25 is over, so its plan is the whole budget
+        self.app.services["closing"].add_expense(*self.k, {"account_code": "6300", "amount": 700, "note": "Fuel", "date": "2024-06-01", "cost_center_id": pune}, "t")
+        self.app.services["closing"].add_expense(*self.k, {"account_code": "6300", "amount": 500, "note": "Fuel", "date": "2025-03-31"}, "t")
+        self.app.services["closing"].add_expense(*self.k, {"account_code": "6300", "amount": 999, "note": "Fuel", "date": "2025-04-01"}, "t")
+        self.app.services["tds"].save_bill(*self.k, {"vendor_id": self.vendor, "bill_date": "2024-07-01", "cost_center_id": pune, "lines": [{"qty": 1, "unit_cost": 100, "tax_rate": 18, "account_code": "6400"}]}, "t")
+        self.invoice("2024-08-01", 2000)
+        for code, centre, amount in (("6300", "", 1500), ("6300", pune, 600), ("4000", "", 4000), ("6400", "", 5), ("6400", "", 0)):
+            out = self.budgets.save(*self.k, {"year": "2024", "account_code": code, "cost_center_id": centre, "amount": amount}, "t")
+        self.assertEqual([(r["code"], r["centre"], r["plan"], r["actual"], r["state"]) for r in out["rows"]], [("4000", "", 4000, 2000, "behind"), ("6300", "", 1500, 1200, "good"), ("6300", "Pune", 600, 700, "over")])
+        got = self.budgets.by_centre(*self.k, "2024-04-01", "2025-03-31")
+        self.assertEqual([(r["name"], r["income"], r["costs"]) for r in got["rows"]], [("Pune", 0, 800), ("No cost centre", 2000, 500)])
+        self.assertEqual(got["result"], self.books.balance_sheet(*self.k, "2025-03-31")["profit_this_year"])
+
+    def test_plan_is_the_share_of_days(self) -> None:
+        self.budgets.save(*self.k, {"year": "2026", "account_code": "6100", "amount": 36500}, "t")
+        with patch("packages.modules.books.budgets.today_iso", return_value="2026-04-10"):
+            self.assertEqual(self.budgets.compare(*self.k, "2026")["rows"][0]["plan"], 1000)
+        with self.assertRaisesRegex(ValueError, "income or cost"):
+            self.budgets.save(*self.k, {"year": "2026", "account_code": "1010", "amount": 1}, "t")
+
+
+class TestSmallSuppliers(BooksCase):
+    def test_last_day_to_pay(self) -> None:
+        self.assertEqual([pay_by("2026-12-01", d) for d in (0, 30, 45, 60)], ["2026-12-16", "2026-12-31", "2027-01-15", "2027-01-15"])
+
+    def test_only_unpaid_bills_of_micro_and_small_suppliers(self) -> None:
+        small = self.app.services["small_suppliers"]
+        medium = self.proc.create_vendor(*self.k, "M", "Medium", msme_reg_no="UDYAM-1")["id"]
+        ago = lambda n: (dt.date.today() - dt.timedelta(days=n)).isoformat()
+        bill = lambda vendor, on, kind="bill": self.fin.create_ap_bill(*self.k, vendor, "S", [{"qty": 1, "unit_cost": 100, "tax_rate": 18}], bill_date=on, bill_type=kind)
+        late, soon, paid = bill(self.vendor, ago(16)), bill(self.vendor, ago(15)), bill(self.vendor, ago(20))
+        bill(medium, ago(90))
+        bill(self.vendor, ago(30), "debit_note")
+        self.fin.record_payment(*self.k, "outbound", "vendor", self.vendor, 118, bill_id=paid["id"])
+        self.fin.record_payment(*self.k, "outbound", "vendor", self.vendor, 18, bill_id=late["id"])
+        first = small.list(*self.k)
+        self.assertEqual((first["bills"], [s["name"] for s in first["suppliers"] if s["ask"]]), ([], ["Medium"]))
+        small.save(*self.k, medium, {"kind": "other"}, "t")
+        got = small.save(*self.k, self.vendor, {"kind": "micro"}, "t")
+        self.assertEqual([(b["no"], b["days"], b["state"], b["left"]) for b in got["bills"]], [(late["bill_no"], -1, "late", 100), (soon["bill_no"], 0, "soon", 118)])
+        self.assertEqual([(b["days"], b["state"]) for b in small.save(*self.k, self.vendor, {"kind": "small", "agreed_days": 45}, "t")["bills"]], [(29, "open"), (30, "open")])
+        with self.assertRaises(ValueError):
+            small.save(*self.k, self.vendor, {"kind": "big"}, "t")
+        with self.assertRaises(KeyError):
+            small.save(self.tid, "cmp_other", self.vendor, {"kind": "micro"}, "t")
+
+    def test_days_are_counted_from_the_goods_receipt(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.proc.create_3way_matched_bill(*self.k, grn["id"], "A-1")
+        got = self.app.services["small_suppliers"].save(*self.k, self.vendor, {"kind": "micro"}, "t")
+        self.assertEqual(got["bills"][0]["delivered"], self.app.services["db"].fetchone("SELECT receipt_date FROM proc_grns WHERE id = ?", (grn["id"],))["receipt_date"][:10])
 
 
 del BooksCase  # not to be collected here

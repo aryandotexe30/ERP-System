@@ -41,9 +41,10 @@ class ClosingService:
             raise ValueError("Enter an amount above zero")
         if not note:
             raise ValueError("Say what it was for")
+        centre = self.services["budgets"].check_centre(tenant_id, company_id, data.get("cost_center_id"))
         paid_from = self.finance.money_account(tenant_id, company_id, "", str(data.get("paid_from") or "1000"))
         return self.finance.post_journal_entry(
-            tenant_id, company_id, [{"account_code": account["code"], "debit": float(amount), "credit": 0}, {"account_code": paid_from, "debit": 0, "credit": float(amount)}],
+            tenant_id, company_id, [{"account_code": account["code"], "debit": float(amount), "credit": 0, "cost_center_id": centre}, {"account_code": paid_from, "debit": 0, "credit": float(amount)}],
             note, ref_type="expense", entry_date=day(data.get("date") or today_iso()), actor_id=actor_id)
 
     # ── Opening balances ──────────────────────────────────────────────────

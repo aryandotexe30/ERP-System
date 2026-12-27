@@ -18,7 +18,7 @@ INCOME = ("revenue", "cogs", "expense")
 
 SOURCES = {
     "ar_invoice": "Sales invoice", "ap_bill": "Purchase bill", "payment": "Payment", "expense": "Expense", "delivery": "Goods sent", "grn": "Goods received", "pos": "Counter sale",
-    "rma": "Sales return", "tax_payment": "Tax paid", "reverse_charge": "Reverse charge", "deposit": "Cash deposit", "opening": "Opening entry", "stock_movement": "Stock change", "depreciation": "Depreciation",
+    "rma": "Sales return", "tax_payment": "Tax paid", "reverse_charge": "Reverse charge", "deposit": "Cash deposit", "opening": "Opening entry", "regular": "Regular entry", "stock_movement": "Stock change", "depreciation": "Depreciation",
     "fixed_asset": "Asset bought", "asset_sale": "Asset sold", "hrms_pay_run": "Salaries", "hrms_loan": "Staff loan", "mfg_job_card": "Production", "mfg_work_order": "Production", "bank_match": "From the bank statement",
 }
 
@@ -54,7 +54,7 @@ class LedgerReports:
 
     def lines(self, tenant_id: str, company_id: str, end: str, start: str = "", code: str = "") -> List[Dict[str, Any]]:
         sql = (
-            "SELECT l.id, l.journal_id, l.account_code, l.debit, l.credit, l.description AS line_note, j.journal_no, j.entry_date, j.description, j.ref_type, j.ref_id, j.created_at "
+            "SELECT l.id, l.journal_id, l.account_code, l.debit, l.credit, l.description AS line_note, l.cost_center_id, j.journal_no, j.entry_date, j.description, j.ref_type, j.ref_id, j.created_at "
             "FROM fin_journal_lines l JOIN fin_journals j ON j.tenant_id = l.tenant_id AND j.id = l.journal_id "
             "WHERE l.tenant_id = ? AND l.company_id = ? AND j.entry_date <= ?"
         )

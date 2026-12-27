@@ -118,10 +118,11 @@ class TdsService:
         lines = [ln for ln in data.get("lines") or [] if to_decimal(ln.get("qty") or 0) > 0 and to_decimal(ln.get("unit_cost") or 0) > 0]
         if not lines:
             raise ValueError("Add at least one line, with quantity and rate above zero")
+        centre = self.services["budgets"].check_centre(tenant_id, company_id, data.get("cost_center_id"))
         with self.db.transaction(tenant_id):
             bill = self.finance.create_ap_bill(
                 tenant_id, company_id, vendor["id"], vendor["name"], lines, bill_date=day(data.get("bill_date") or today_iso()), due_date=data.get("due_date") or None,
-                vendor_invoice_no=number, tds_rate=float(rate), actor_id=actor_id)
+                vendor_invoice_no=number, tds_rate=float(rate), actor_id=actor_id, cost_center_id=centre)
             if kind:
                 self.db.execute("INSERT INTO books_tds_bills (bill_id, tenant_id, company_id, kind) VALUES (?, ?, ?, ?)", (bill["id"], tenant_id, company_id, kind))
             if to_decimal(data.get("reverse_rate") or 0):

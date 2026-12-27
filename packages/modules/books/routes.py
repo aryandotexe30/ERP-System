@@ -8,7 +8,8 @@ from packages.core.http_router import Request, Router
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
     gstr2b = services["gstr2b"]
-    assets = services["assets"]
+    small = services["small_suppliers"]
+    assets, budgets, regular = services["assets"], services["budgets"], services["regular"]
     tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
 
@@ -64,6 +65,20 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _read("/expenses", lambda r: closing.expenses(*_key(r), *_span(r)))
     _write("/expenses", lambda r: closing.add_expense(*_key(r), r.json_dict(), r.require_user()["id"]))
     _write("/opening", lambda r: closing.save_opening(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _read("/regular", lambda r: regular.list(*_key(r)))
+    _write("/regular", lambda r: regular.add(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _write("/regular/enter-all", lambda r: regular.enter_all(*_key(r), r.require_user()["id"]))
+    _write("/regular/{rule_id}/enter", lambda r: regular.enter(*_key(r), r.path_params["rule_id"], r.json_dict(), r.require_user()["id"]))
+    _write("/regular/{rule_id}/stop", lambda r: regular.stop(*_key(r), r.path_params["rule_id"], r.require_user()["id"]))
+
+    _read("/budgets/{year}", lambda r: budgets.compare(*_key(r), r.path_params["year"]))
+    _write("/budgets", lambda r: budgets.save(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _read("/cost-centres", lambda r: {**budgets.by_centre(*_key(r), *_span(r)), "centres": budgets.centres(*_key(r))})
+    _write("/cost-centres", lambda r: budgets.add_centre(*_key(r), r.json_dict(), r.require_user()["id"]))
+
+    _read("/small-suppliers", lambda r: small.list(*_key(r)))
+    _write("/small-suppliers/{vendor_id}", lambda r: small.save(*_key(r), r.path_params["vendor_id"], r.json_dict(), r.require_user()["id"]))
+
     _read("/closing", lambda r: closing.status(*_key(r)))
     _read("/closing/year/{year}", lambda r: closing.year(*_key(r), r.path_params["year"]))
     router.post(f"{base}/closing/lock", permission="finance.close", tags=["Books"])(lambda r: closing.lock(*_key(r), r.json_dict(), r.require_user()["id"]))
