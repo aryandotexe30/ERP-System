@@ -68,6 +68,8 @@ class TestEndToEndHTTP(unittest.TestCase):
             token=token,
         )
         self.assertFalse(changed["must_change_password"])
+        self.assertTrue(changed.get("access_token"))
+        token = changed["access_token"]
 
         boot = self._req("GET", "/api/v1/core/bootstrap", token=token)
         mod_ids = {m["id"] for m in boot["modules"]}
