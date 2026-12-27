@@ -62,11 +62,16 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def create_order(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
+        tenant = services["tenancy"].get_tenant(req.tenant_id) or {}
+        settings = tenant.get("settings") or {}
+        enforce_credit = bool(settings.get("enforce_credit_limit", True))
+        if "enforce_credit_limit" in d and "sales.override_credit_limit" in (user.get("permissions") or []):
+            enforce_credit = bool(d["enforce_credit_limit"])
         try:
             return svc.create_sales_order(
                 req.tenant_id, _cid(req), d["customer_id"], d["lines"],
                 warehouse_id=d.get("warehouse_id"), reserve_stock=bool(d.get("reserve_stock", True)),
-                enforce_credit_limit=bool(d.get("enforce_credit_limit", True)), actor_id=user["id"],
+                enforce_credit_limit=enforce_credit, actor_id=user["id"],
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from typing import Any, Dict, Optional
 
 from apps.control_plane.service import ControlPlaneService
@@ -387,6 +388,12 @@ class ERPApplication:
 
         if route.require_auth and not user:
             return json_response({"error": "Authentication required"}, 401)
+        if user and route.require_auth and int(user.get("must_change_password") or 0) == 1:
+            if path != "/api/v1/auth/change-password":
+                return json_response(
+                    {"error": "Password change required before accessing this resource", "must_change_password": True},
+                    403,
+                )
         if route.module_id:
             tenant = self.tenancy.get_tenant(tenant_id)
             t_mods = tenant.get("enabled_modules") if tenant else None
@@ -422,5 +429,11 @@ class ERPApplication:
             return json_response({"error": str(exc)}, 403)
         except ValueError as exc:
             return json_response({"error": str(exc)}, 400)
+        except sqlite3.IntegrityError as exc:
+            return json_response({"error": f"Duplicate or invalid record: {exc}"}, 400)
         except Exception as exc:
+            pgcode = getattr(exc, "pgcode", None)
+            msg_lower = str(exc).lower()
+            if pgcode in ("23505", "23503", "23502", "23514") or "unique constraint" in msg_lower or "duplicate key" in msg_lower:
+                return json_response({"error": f"Duplicate or invalid record: {exc}"}, 400)
             return json_response({"error": f"Internal server error: {exc}"}, 500)

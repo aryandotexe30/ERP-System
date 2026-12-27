@@ -233,5 +233,11 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
             PRIMARY KEY (tenant_id, company_id, customer_id)
         );
         """,
-    )
+    ),
+    (
+        "sales_002_promised_date",
+        """
+        ALTER TABLE sales_order_lines ADD COLUMN promised_date TEXT;
+        """,
+    ),
 ]
