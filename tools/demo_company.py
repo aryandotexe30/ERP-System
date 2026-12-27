@@ -26,6 +26,7 @@ from packages.modules.projects.demo import load_sample_data as project_samples
 from packages.modules.support_cmms.demo import load_sample_data as support_samples
 from tools.demo_bank import write_statement
 from tools.demo_gstr2b import write_gstr2b
+from tools.demo_factory import add_factory_story, plan_materials
 
 DAYS = 272
 PASSWORD = "Admin@1234"
@@ -325,6 +326,7 @@ class Demo:
         self.company()
         self.catalogue()
         self.factory()
+        add_factory_story(self, today)
         machine = self.fin.create_fixed_asset(*self.k, "FA-CNC-01", "CNC Lathe 1", "Machinery", start.isoformat(), 950000, 95000, 10, "SLM", location="Machine shop", post_capitalization=True)
         for n in range(days):
             day = start + dt.timedelta(days=n)
@@ -351,6 +353,7 @@ class Demo:
         self.clock.go(today)
         self.today()
         self.prices_and_till()
+        plan_materials(self)
         self.other_modules()
 
     def prices_and_till(self) -> None:

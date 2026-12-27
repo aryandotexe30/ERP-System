@@ -221,7 +221,7 @@ class PlanningMixin(ManufacturingBase):
             while level < 0 and incoming:
                 late = incoming.pop(0)
                 level += late[1]
-                orders.append({"expedite": True, "due_date": day, "qty": late[1], "pegging": [{"source": f"{late[2]}, due {late[0]}", "qty": float(late[1])}]})
+                orders.append({"expedite": True, "due_date": day, "qty": late[1], "pegging": [{"source": f"{late[2]}, due {dt.date.fromisoformat(late[0]):%d %b %Y}", "qty": float(late[1])}]})
             if level < 0:
                 qty = round_qty(self._lot(params, -level))
                 level += qty
