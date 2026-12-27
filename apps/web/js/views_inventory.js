@@ -1,6 +1,7 @@
 import { can } from "./api.js";
 import { GST_RATES } from "./india.js";
 import { badge, button, card, dateTime, facts, figures, html, meter, money, openForm, qty, rupees, screens, sentence, table } from "./ui.js";
+import { nextCode } from "./order_lines.js";
 
 const write = () => can("inventory.write");
 const isLow = (i) => i.reorder_level > 0 && i.available <= i.reorder_level;
@@ -13,7 +14,7 @@ function newItem(view, items) {
     title: "New item", submit: "Add item",
     fields: [
       { name: "name", label: "Name", required: true, wide: true },
-      { name: "sku", label: "Item code", required: true, placeholder: "PUMP-200", help: "A short code of your own. It can't be changed later." },
+      { name: "sku", label: "Item code", required: true, value: nextCode("ITEM", items.map((i) => ({ code: i.sku }))), help: "Keep this one or type your own. It can't be changed later." },
       { name: "category", label: "Category", value: "General", required: true },
       { name: "selling_price", label: "Selling price ₹, before GST", type: "number" },
       { name: "standard_cost", label: "Cost ₹", type: "number" },
