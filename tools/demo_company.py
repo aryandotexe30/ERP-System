@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.documents.india import gstin_check_digit
+from packages.modules.ai_assistant.demo import load_sample_data as research_samples
 from packages.modules.dms_portals.demo import load_sample_data as document_samples
 from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
@@ -365,6 +366,8 @@ class Demo:
             project_samples(services["projects"], *k, self.user["owner"])
         if "cmms" in services:
             support_samples(services["cmms"], *k, self.user["owner"])
+        if "ai" in services:
+            research_samples(services["ai"], *k, self.user["owner"])
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
             # Nine months of notices were read as they came. The last few are still new.
