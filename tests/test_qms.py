@@ -269,12 +269,12 @@ class TestProductionAndDispatch(QualityCase):
         self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)
         self.assertEqual(self.svc.summary(*self.ctx)["missed_dispatches"], 0)
 
-    def test_shipping_without_inspection_is_reported(self) -> None:
+    def test_shipping_without_inspection_is_refused(self) -> None:
         so, insp = self.order()
-        self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)
-        self.assertEqual(self.svc.get_inspection(*self.ctx, insp["id"])["status"], "missed")
-        ncr = self.svc.list_ncrs(*self.ctx)[0]
-        self.assertEqual((ncr["source"], ncr["severity"], ncr["party_name"]), ("dispatch", "critical", "Customer One"))
+        with self.assertRaisesRegex(ValueError, insp["insp_no"]):
+            self.sales.deliver_and_invoice(*self.ctx, so["id"], self.main)
+        self.assertEqual(self.svc.get_inspection(*self.ctx, insp["id"])["status"], "pending")
+        self.assertEqual(self.sales.get_sales_order(self.tid, so["id"])["status"], "confirmed")
 
 
 class TestImprovement(QualityCase):

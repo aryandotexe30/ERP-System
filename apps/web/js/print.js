@@ -32,7 +32,7 @@ function pricedLines(d) {
   const discounted = d.totals.discount > 0;
   const heads = [["#"], ["Item"], ["HSN/SAC"], ["Quantity", 1], ["Rate ₹", 1], discounted && ["Discount ₹", 1], ["Taxable ₹", 1], ["GST", 1], ["Amount ₹", 1]].filter(Boolean);
   return html`<div class="scroll"><table><thead><tr>${heads.map(([h, num]) => html`<th class="${num && "num"}">${h}</th>`)}</tr></thead><tbody>
-    ${d.lines.map((l, i) => html`<tr><td>${i + 1}</td><td>${l.description}${l.sku && html`<small>${l.sku}</small>`}</td><td>${l.hsn}</td><td class="num">${qty(l.qty)} ${l.uom}</td><td class="num">${amount(l.rate)}</td>
+    ${d.lines.map((l, i) => html`<tr><td>${i + 1}</td><td>${l.description}${l.sku && html`<small>${l.sku}</small>`}</td><td>${l.hsn}</td><td class="num">${qty(l.qty)} ${l.uom}</td><td class="num">${Number(l.rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td>
       ${discounted && html`<td class="num">${amount(l.discount)}</td>`}<td class="num">${amount(l.taxable)}</td><td class="num">${percent(l.tax_rate)}</td><td class="num">${amount(l.total)}</td></tr>`)}</tbody></table></div>`;
 }
 

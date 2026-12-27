@@ -12,7 +12,7 @@ from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
 from packages.core.tenancy import TenancyService
-from packages.core.utils import money_float, new_id, round_money, to_decimal, today_iso, utc_now_iso
+from packages.core.utils import money_float, new_id, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
 DEFAULT_COA = [
     ("1000", "Cash on Hand", "asset"),
@@ -300,7 +300,7 @@ class FinanceService(FinanceContract):
         self.ensure_default_coa(tenant_id, company_id)
         idate = issue_date or today_iso()
         ddate = due_date or (dt.date.fromisoformat(idate) + dt.timedelta(days=30)).isoformat()
-        c_state = company_state or "27"
+        c_state = company_state or str((self.tenancy.get_company(tenant_id, company_id) or {}).get("state_code") or "27")
         pos = place_of_supply or c_state
         inter_state = c_state != pos
 
@@ -327,7 +327,7 @@ class FinanceService(FinanceContract):
                     "description": ln.get("description", "Line Item"),
                     "hsn_sac": ln.get("hsn_sac", ""),
                     "qty": str(qty),
-                    "unit_price": str(round_money(price)),
+                    "unit_price": str(round_qty(price)),
                     "discount_amount": str(round_money(discount)),
                     "tax_rate": str(round_money(tax_rate)),
                     "tax_amount": str(tax_amt),
