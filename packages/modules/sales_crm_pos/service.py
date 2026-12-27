@@ -12,7 +12,11 @@ from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
+from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, today_iso, utc_now_iso
+
+
+DEAL_STAGES = ("prospecting", "qualification", "proposal", "negotiation", "won", "lost")
 
 
 class SalesCRMPOSService:
@@ -50,16 +54,49 @@ class SalesCRMPOSService:
         territory: str = "West",
         price_tier: str = "standard",
         credit_limit: float = 0.0,
+        billing_address: str = "",
+        shipping_address: str = "",
+        payment_terms_days: int = 30,
     ) -> Dict[str, Any]:
         cid = new_id("cust")
+        ensure_unique(self.db, "sales_customers", "Customer", tenant_id, company_id, "code", code.upper().strip())
         self.db.execute(
-            "INSERT INTO sales_customers (id, tenant_id, company_id, code, name, email, phone, gstin, state_code, territory, price_tier, credit_limit, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (cid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin, state_code, territory, price_tier, str(round_money(credit_limit)), utc_now_iso()),
+            "INSERT INTO sales_customers (id, tenant_id, company_id, code, name, email, phone, gstin, state_code, territory, price_tier, credit_limit, billing_address, shipping_address, payment_terms_days, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (cid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin, state_code, territory, price_tier, str(round_money(credit_limit)), billing_address.strip(), shipping_address.strip(), payment_terms_days, utc_now_iso()),
         )
         row = self.db.fetchone("SELECT * FROM sales_customers WHERE id = ?", (cid,))
         assert row is not None
         return row
+
+    def update_customer(self, tenant_id: str, company_id: str, customer_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        fields = {
+            "code": lambda v: required_text("Code")(v).upper(),
+            "name": required_text("Name"),
+            "credit_limit": lambda v: str(round_money(v)),
+            "payment_terms_days": int,
+            "is_active": flag,
+            **{f: text for f in ("email", "phone", "gstin", "state_code", "territory", "price_tier", "billing_address", "shipping_address")},
+        }
+        return update_record(self.db, self.audit, "sales_customers", "Customer", tenant_id, company_id, customer_id, changes, fields, actor_id, unique="code")
+
+    def _active_customer(self, tenant_id: str, customer_id: str) -> Dict[str, Any]:
+        cust = self.db.fetchone("SELECT * FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, customer_id))
+        if not cust:
+            raise KeyError(f"Customer not found: {customer_id}")
+        if not int(cust["is_active"]):
+            raise ValueError(f"{cust['name']} is switched off. Switch the customer on again to sell to them")
+        return cust
+
+    def _check_sellable(self, tenant_id: str, item_ids: List[str]) -> None:
+        for item_id in item_ids:
+            item = self.inventory.get_item(tenant_id, item_id)
+            if not item:
+                raise KeyError(f"Item not found: {item_id}")
+            if not int(item["is_active"]):
+                raise ValueError(f"{item['name']} is switched off and can't be sold")
+            if not int(item["can_be_sold"]):
+                raise ValueError(f"{item['name']} is marked as not for sale. Change that on the item to sell it")
 
     def list_customers(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM sales_customers WHERE tenant_id = ? AND company_id = ? ORDER BY name ASC", (tenant_id, company_id))
@@ -116,9 +153,26 @@ class SalesCRMPOSService:
         assert row is not None
         return row
 
+    def update_opportunity(self, tenant_id: str, company_id: str, opportunity_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        def stage(value: Any) -> str:
+            if value not in DEAL_STAGES:
+                raise ValueError(f"Unknown stage '{value}'. Use one of: {', '.join(DEAL_STAGES)}")
+            return str(value)
+
+        def chance(value: Any) -> int:
+            pct = int(value)
+            if not 0 <= pct <= 100:
+                raise ValueError("Chance of winning should be between 0 and 100")
+            return pct
+
+        changes = dict(changes)
+        if changes.get("stage") in ("won", "lost") and "probability_pct" not in changes:
+            changes["probability_pct"] = 100 if changes["stage"] == "won" else 0
+        fields = {"title": required_text("Title"), "stage": stage, "probability_pct": chance, "value": lambda v: str(round_money(v)), "expected_close_date": lambda v: text(v) or None}
+        return update_record(self.db, self.audit, "sales_opportunities", "Deal", tenant_id, company_id, opportunity_id, changes, fields, actor_id)
+
     def pipeline_kanban(self, tenant_id: str, company_id: str) -> Dict[str, List[Dict[str, Any]]]:
-        stages = ["prospecting", "qualification", "proposal", "negotiation", "won", "lost"]
-        board: Dict[str, List[Dict[str, Any]]] = {s: [] for s in stages}
+        board: Dict[str, List[Dict[str, Any]]] = {s: [] for s in DEAL_STAGES}
         rows = self.db.fetchall("SELECT * FROM sales_opportunities WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:
             board.setdefault(r["stage"], []).append(r)
@@ -152,10 +206,9 @@ class SalesCRMPOSService:
         item = self.inventory.get_item(tenant_id, item_id)
         return float(item["selling_price"]) if item else 0.0
 
-    def create_quotation(self, tenant_id: str, company_id: str, customer_id: str, lines: List[Dict[str, Any]], discount_pct: float = 0.0, actor_id: str = "system") -> Dict[str, Any]:
-        cust = self.db.fetchone("SELECT * FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, customer_id))
-        if not cust:
-            raise KeyError(f"Customer not found: {customer_id}")
+    def create_quotation(self, tenant_id: str, company_id: str, customer_id: str, lines: List[Dict[str, Any]], discount_pct: float = 0.0, actor_id: str = "system", valid_until: Optional[str] = None) -> Dict[str, Any]:
+        cust = self._active_customer(tenant_id, customer_id)
+        self._check_sellable(tenant_id, [ln["item_id"] for ln in lines])
         subtotal = Decimal("0.00")
         tax_total = Decimal("0.00")
         parsed = []
@@ -176,14 +229,43 @@ class SalesCRMPOSService:
             apr = self.approvals.request_approval(tenant_id, "quotation", qid, actor_id, amount=float(grand), discount_pct=discount_pct, summary=f"High discount ({discount_pct}%) on {qno}")
             apr_id = apr["id"]
         self.db.execute(
-            "INSERT INTO sales_quotations (id, tenant_id, company_id, quote_no, version, customer_id, customer_name, lines_json, subtotal, discount_pct, tax_total, grand_total, status, approval_request_id, created_at) "
-            "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?)",
-            (qid, tenant_id, company_id, qno, customer_id, cust["name"], json.dumps(parsed), str(subtotal), discount_pct, str(tax_total), str(grand), apr_id, utc_now_iso()),
+            "INSERT INTO sales_quotations (id, tenant_id, company_id, quote_no, version, customer_id, customer_name, lines_json, subtotal, discount_pct, tax_total, grand_total, status, approval_request_id, valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?, ?)",
+            (qid, tenant_id, company_id, qno, customer_id, cust["name"], json.dumps(parsed), str(subtotal), discount_pct, str(tax_total), str(grand), apr_id, valid_until, utc_now_iso()),
         )
-        row = self.db.fetchone("SELECT * FROM sales_quotations WHERE id = ?", (qid,))
-        assert row is not None
-        row["lines"] = json.loads(row.pop("lines_json"))
-        return row
+        return self.get_quotation(tenant_id, company_id, qid)
+
+    def _with_lines(self, tenant_id: str, quote: Dict[str, Any]) -> Dict[str, Any]:
+        quote["lines"] = json.loads(quote.pop("lines_json"))
+        quote["approval_status"] = None
+        if quote["approval_request_id"]:
+            quote["approval_status"] = self.approvals.get_request(tenant_id, quote["approval_request_id"]).get("status")
+        return quote
+
+    def get_quotation(self, tenant_id: str, company_id: str, quotation_id: str) -> Dict[str, Any]:
+        row = self.db.fetchone("SELECT * FROM sales_quotations WHERE tenant_id = ? AND company_id = ? AND id = ?", (tenant_id, company_id, quotation_id))
+        if not row:
+            raise KeyError("Quotation not found")
+        return self._with_lines(tenant_id, row)
+
+    def list_quotations(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        rows = self.db.fetchall("SELECT * FROM sales_quotations WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC, quote_no DESC", (tenant_id, company_id))
+        return [self._with_lines(tenant_id, r) for r in rows]
+
+    def convert_quotation(self, tenant_id: str, company_id: str, quotation_id: str, warehouse_id: Optional[str] = None, reserve_stock: bool = True, actor_id: str = "system") -> Dict[str, Any]:
+        """Make a sales order from an accepted quote, at the quoted prices after discount."""
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_quotations", tenant_id, quotation_id)
+            quote = self.get_quotation(tenant_id, company_id, quotation_id)
+            if quote["order_id"]:
+                raise ValueError(f"{quote['quote_no']} already has a sales order")
+            if quote["approval_status"] in ("pending", "rejected"):
+                raise ValueError(f"The discount on {quote['quote_no']} is not approved")
+            keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
+            lines = [{**ln, "unit_price": money_float(to_decimal(ln["unit_price"]) * keep)} for ln in quote["lines"]]
+            order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id)
+            self.db.execute("UPDATE sales_quotations SET status = 'converted', order_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], tenant_id, quotation_id))
+        return order
 
     # ── Sales Orders, Deliveries & RMAs ────────────────────────────────────
     def create_sales_order(
@@ -200,9 +282,8 @@ class SalesCRMPOSService:
         is_recurring: bool = False,
         actor_id: str = "system",
     ) -> Dict[str, Any]:
-        cust = self.db.fetchone("SELECT * FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, customer_id))
-        if not cust:
-            raise KeyError(f"Customer not found: {customer_id}")
+        cust = self._active_customer(tenant_id, customer_id)
+        self._check_sellable(tenant_id, [ln["item_id"] for ln in lines])
 
         subtotal = Decimal("0.00")
         tax_total = Decimal("0.00")
@@ -255,6 +336,32 @@ class SalesCRMPOSService:
         row["lines"] = self.db.fetchall("SELECT * FROM sales_order_lines WHERE tenant_id = ? AND order_id = ?", (tenant_id, order_id))
         return row
 
+    def cancel_sales_order(self, tenant_id: str, company_id: str, order_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
+        with self.db.transaction(tenant_id):
+            order = self.get_sales_order(tenant_id, order_id)
+            if order["company_id"] != company_id:
+                raise KeyError("Sales order not found")
+            if order["status"] == "cancelled":
+                raise ValueError(f"{order['order_no']} is already cancelled")
+            if any(to_decimal(ln["delivered_qty"]) > 0 for ln in order["lines"]):
+                raise ValueError(f"{order['order_no']} has goods delivered on it. Record a return instead")
+            for ln in order["lines"]:
+                if ln["reservation_id"]:
+                    self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+            self.db.execute("UPDATE sales_orders SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", (tenant_id, order_id))
+            self.audit.log(tenant_id, actor_id, "sales.order_cancelled", "sales_order", order_id, old_values={"status": order["status"]}, new_values={"status": "cancelled", "reason": reason})
+        return self.get_sales_order(tenant_id, order_id)
+
+    def list_deliveries(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        return self.db.fetchall(
+            "SELECT d.*, o.order_no, o.customer_id, o.customer_name, i.invoice_no FROM sales_deliveries d JOIN sales_orders o ON o.id = d.order_id "
+            "LEFT JOIN fin_ar_invoices i ON i.id = d.invoice_id WHERE d.tenant_id = ? AND d.company_id = ? ORDER BY d.created_at DESC",
+            (tenant_id, company_id),
+        )
+
+    def list_returns(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        return self.db.fetchall("SELECT * FROM sales_rmas WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+
     def list_sales_orders(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM sales_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:
@@ -274,6 +381,8 @@ class SalesCRMPOSService:
     ) -> Dict[str, Any]:
         with self.db.transaction(tenant_id):
             so = self.get_sales_order(tenant_id, order_id)
+            if so["status"] == "cancelled":
+                raise ValueError(f"{so['order_no']} is cancelled")
             cust = self.db.fetchone("SELECT * FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, so["customer_id"]))
             did = new_id("dlv")
             cno = self.custom_fields.next_number(tenant_id, company_id, "DC")

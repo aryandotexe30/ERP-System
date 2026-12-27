@@ -12,6 +12,7 @@ from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
+from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import cost_float, money_float, new_id, qty_float, round_cost, round_money, round_qty, to_decimal, utc_now_iso
 
 DEFAULT_UOMS = [
@@ -104,23 +105,51 @@ class InventoryService(InventoryContract):
         track_serial: bool = False,
         item_type: str = "stock",
         lead_time_days: int = 7,
+        can_be_sold: bool = True,
     ) -> Dict[str, Any]:
         iid = new_id("itm")
+        ensure_unique(self.db, "inv_items", "Item", tenant_id, company_id, "sku", sku.upper().strip())
         self.db.execute(
             "INSERT INTO inv_items (id, tenant_id, company_id, sku, name, category, item_type, uom, hsn_sac, barcode, "
             "tax_rate, standard_cost, selling_price, valuation_method, reorder_level, safety_stock, lead_time_days, "
-            "track_batch, track_serial, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "track_batch, track_serial, can_be_sold, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 iid, tenant_id, company_id, sku.upper().strip(), name.strip(), category, item_type, uom.upper(),
                 hsn_sac, barcode or sku.upper().strip(), str(round_money(tax_rate)),
                 str(round_cost(standard_cost)), str(round_money(selling_price)), valuation_method,
-                reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0,
+                reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0, 1 if can_be_sold else 0,
                 utc_now_iso(),
             ),
         )
         item = self.get_item(tenant_id, iid)
         assert item is not None
         return item
+
+    def update_item(self, tenant_id: str, company_id: str, item_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        def method(value: Any) -> str:
+            if value not in ("weighted_avg", "FIFO", "LIFO", "standard"):
+                raise ValueError(f"Unknown valuation method '{value}'")
+            return str(value)
+
+        fields = {
+            "sku": lambda v: required_text("Item code")(v).upper(),
+            "name": required_text("Name"),
+            "uom": lambda v: required_text("Unit")(v).upper(),
+            "valuation_method": method,
+            "standard_cost": lambda v: str(round_cost(v)),
+            **{f: lambda v: str(round_money(v)) for f in ("tax_rate", "selling_price")},
+            **{f: text for f in ("category", "hsn_sac", "barcode")},
+            **{f: float for f in ("reorder_level", "safety_stock")},
+            "lead_time_days": int,
+            **{f: flag for f in ("track_batch", "track_serial", "is_active", "can_be_sold")},
+        }
+        with self.db.transaction(tenant_id):
+            old = self.db.fetchone("SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? AND id = ?", (tenant_id, company_id, item_id))
+            fixed = {"uom": "unit", "valuation_method": "valuation method", "track_batch": "batch tracking", "track_serial": "serial tracking"}
+            changed = [label for f, label in fixed.items() if old and f in changes and str(fields[f](changes[f])) != str(old[f])]
+            if changed and self.db.fetchone("SELECT id FROM inv_stock_ledger WHERE tenant_id = ? AND item_id = ? LIMIT 1", (tenant_id, item_id)):
+                raise ValueError(f"The {' and '.join(changed)} can't change once the item has stock movements. Make a new item instead")
+            return update_record(self.db, self.audit, "inv_items", "Item", tenant_id, company_id, item_id, changes, fields, actor_id, unique="sku")
 
     def get_item(self, tenant_id: str, item_id: str) -> Optional[Dict[str, Any]]:
         return self.db.fetchone(

@@ -24,7 +24,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             req.tenant_id, _cid(req), d["code"], d["name"], d.get("email", ""), d.get("phone", ""),
             d.get("gstin", ""), d.get("state_code", "27"), d.get("territory", "West"),
             d.get("price_tier", "standard"), float(d.get("credit_limit", 0)),
+            d.get("billing_address", ""), d.get("shipping_address", ""), int(d.get("payment_terms_days", 30)),
         )
+
+    @router.patch("/api/v1/sales/customers/{customer_id}", permission="sales.write", tags=["Sales"])
+    def update_customer(req: Request) -> Any:
+        return svc.update_customer(req.tenant_id, _cid(req), req.path_params["customer_id"], req.json_dict(), req.require_user()["id"])
 
     @router.post("/api/v1/crm/leads", permission="sales.write", tags=["CRM"])
     def create_lead(req: Request) -> Any:
@@ -47,12 +52,29 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def pipeline(req: Request) -> Any:
         return {"pipeline": svc.pipeline_kanban(req.tenant_id, _cid(req))}
 
+    @router.patch("/api/v1/crm/opportunities/{opportunity_id}", permission="sales.write", tags=["CRM"])
+    def update_opportunity(req: Request) -> Any:
+        return svc.update_opportunity(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
+
     # Quotations & Sales Orders
+    @router.get("/api/v1/sales/quotations", permission="sales.read", tags=["Sales"])
+    def list_quotes(req: Request) -> Any:
+        return {"quotations": svc.list_quotations(req.tenant_id, _cid(req))}
+
+    @router.get("/api/v1/sales/quotations/{quotation_id}", permission="sales.read", tags=["Sales"])
+    def get_quote(req: Request) -> Any:
+        return svc.get_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"])
+
+    @router.post("/api/v1/sales/quotations/{quotation_id}/convert", permission="sales.write", tags=["Sales"])
+    def convert_quote(req: Request) -> Any:
+        d = req.json_dict()
+        return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"])
+
     @router.post("/api/v1/sales/quotations", permission="sales.write", tags=["Sales"])
     def create_quote(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
-        return svc.create_quotation(req.tenant_id, _cid(req), d["customer_id"], d["lines"], float(d.get("discount_pct", 0)), user["id"])
+        return svc.create_quotation(req.tenant_id, _cid(req), d["customer_id"], d["lines"], float(d.get("discount_pct", 0)), user["id"], d.get("valid_until"))
 
     @router.get("/api/v1/sales/orders", permission="sales.read", tags=["Sales"])
     def list_orders(req: Request) -> Any:
@@ -79,6 +101,18 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             return svc.deliver_and_invoice(req.tenant_id, _cid(req), req.path_params["order_id"], d["warehouse_id"], d.get("carrier", ""), d.get("tracking_no", ""), user["id"])
         except ValueError as exc:
             raise HTTPError(400, str(exc))
+
+    @router.post("/api/v1/sales/orders/{order_id}/cancel", permission="sales.write", tags=["Sales"])
+    def cancel_order(req: Request) -> Any:
+        return svc.cancel_sales_order(req.tenant_id, _cid(req), req.path_params["order_id"], req.json_dict().get("reason", ""), req.require_user()["id"])
+
+    @router.get("/api/v1/sales/deliveries", permission="sales.read", tags=["Sales"])
+    def list_deliveries(req: Request) -> Any:
+        return {"deliveries": svc.list_deliveries(req.tenant_id, _cid(req))}
+
+    @router.get("/api/v1/sales/rmas", permission="sales.read", tags=["Sales"])
+    def list_returns(req: Request) -> Any:
+        return {"returns": svc.list_returns(req.tenant_id, _cid(req))}
 
     @router.post("/api/v1/sales/rmas", permission="sales.write", tags=["Sales"])
     def create_rma(req: Request) -> Any:
