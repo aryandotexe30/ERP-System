@@ -11,7 +11,7 @@ READ, WRITE, TIME, APPROVE, BILL = (f"projects.{p}" for p in ("read", "write", "
 
 # Left out of every answer to people who may not see money. Pay can be worked out from an hourly cost.
 MONEY_KEYS = {
-    "money", "contract_value", "cost_rate", "bill_rate", "bill_amount", "unit_cost", "amount", "tax_amount", "markup_pct", "budgets",
+    "money", "contract_value", "cost_rate", "bill_rate", "bill_amount", "unit_cost", "amount", "tax_amount", "markup_pct", "budgets", "subtotal",
 }
 
 
@@ -56,6 +56,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     me = lambda r: r.require_user()["id"]  # noqa: E731
     manage = lambda r: allowed(r, APPROVE)  # noqa: E731
 
+    def selling(req: Request) -> bool:
+        """An order or quote stops being one when a project takes it, so that needs the right to change sales too."""
+        if not allowed(req, "sales.write"):
+            raise HTTPError(403, "You need the right to change sales orders for this")
+        return True
+
     # Setup and choices
     post("/setup", WRITE, lambda t, c, i, d, a: svc.setup(t, c, a))
     post("/sample-data", WRITE, lambda t, c, i, d, a: load_sample_data(svc, t, c, a))
@@ -66,7 +72,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     # Projects
     get("/summary", lambda t, c, r: svc.summary(t, c))
     get("/projects", lambda t, c, r: {"projects": svc.list_projects(t, c)})
-    post("/projects", WRITE, lambda t, c, i, d, a: svc.create_project(t, c, d, a))
+    get("/sales-source", lambda t, c, r: selling(r) and svc.sales_source(t, c, r.query.get("kind"), r.query.get("id")), WRITE)
+    add("POST", "/projects", WRITE, lambda t, c, r: (not r.json_dict().get("source_id") or selling(r)) and svc.create_project(t, c, r.json_dict(), me(r)))
     get("/projects/{id}", lambda t, c, r: svc.get_project(t, c, r.path_params["id"]))
     post("/projects/{id}", WRITE, svc.update_project, method="PUT")
     post("/projects/{id}/status", WRITE, svc.set_project_status)

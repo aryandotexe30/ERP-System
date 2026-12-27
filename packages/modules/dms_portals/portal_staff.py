@@ -117,9 +117,12 @@ class PortalStaffMixin(PortalViewsMixin):
         for rfq in self._rows("proc_rfqs", tid, "created_at DESC", company_id=cid):
             invites = self._rows("dms_rfq_invites", tid, "created_at", rfq_id=rfq["id"])
             prices = self.services["procurement"].compare_rfq_quotes(tid, rfq["id"])
+            asked_for = self._row("proc_requisitions", tid, id=rfq["requisition_id"]) if rfq["requisition_id"] else None
             out.append({
                 "id": rfq["id"], "rfq_no": rfq["rfq_no"], "title": rfq["title"], "status": rfq["status"], "created_at": rfq["created_at"], "awarded_vendor_id": rfq["awarded_vendor_id"],
                 "reply_by": max((i["reply_by"] for i in invites if i["reply_by"]), default=None), "items": self._rfq_items(tid, rfq),
+                "lines": [{"item_id": i["item_id"], "qty": float(i["qty"])} for i in json.loads(rfq["items_json"]) if i.get("item_id")],
+                "requisition": {"id": asked_for["id"], "req_no": asked_for["req_no"]} if asked_for else None, "order": self.services["procurement"].order_from_prices(tid, rfq["id"]),
                 "asked": [{"vendor_id": i["vendor_id"], "name": suppliers.get(i["vendor_id"], {}).get("name", "Removed"), "status": i["status"]} for i in invites],
                 "prices": [{k: p[k] for k in ("vendor_id", "vendor_name", "landed_total", "vendor_score", "lead_time_days", "notes")} | {"price": float(p["unit_price_total"]), "freight": float(p["freight_cost"])} for p in prices],
             })
@@ -144,7 +147,10 @@ class PortalStaffMixin(PortalViewsMixin):
             chosen = list(dict.fromkeys(text(v) for v in data["vendor_ids"]))
             if any(v not in suppliers for v in chosen):
                 raise KeyError("Supplier not found")
-            rfq = self.services["procurement"].create_rfq(tid, cid, text(data["title"], 200), items)
+            request_id = text(data.get("requisition_id")) or None
+            if request_id:
+                self.services["procurement"].approved_requisition(tid, cid, request_id)
+            rfq = self.services["procurement"].create_rfq(tid, cid, text(data["title"], 200), items, request_id)
             for vendor_id in chosen:
                 self._insert("dms_rfq_invites", {"id": new_id("inv"), "tenant_id": tid, "company_id": cid, "rfq_id": rfq["id"], "vendor_id": vendor_id, "reply_by": reply_by, "created_at": utc_now_iso()})
             self._log(tid, who.id, "rfq_sent", "rfq", rfq["id"], {"suppliers": chosen})

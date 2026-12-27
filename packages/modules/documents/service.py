@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from packages.core.audit import AuditService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.tenancy import TenancyService
+from packages.modules.documents import upi
 from packages.core.utils import money_float, qty_float, round_money, to_decimal
 from packages.modules.documents.india import GST_STATES, rupees_in_words, state_label, validate_gstin
 
@@ -88,6 +89,8 @@ class DocumentsService:
                 raise ValueError("The logo should be a PNG, JPG or WebP picture")
             if len(logo) > MAX_LOGO_CHARS:
                 raise ValueError("The logo is too large. Use a picture smaller than 300 KB")
+            if new["upi_id"] and "upi_id" in changes and not upi.valid_id(new["upi_id"]):
+                raise ValueError("The UPI ID should look like name@bank")
             company = self.tenancy.get_company(tenant_id, company_id)
             assert company is not None
             details = {**company["address"], **{f: new[f] for f in PROFILE_FIELDS}}
@@ -112,6 +115,8 @@ class DocumentsService:
         doc["doc_type"] = doc_type
         doc["company"] = self.get_profile(tenant_id, company_id)
         doc["company"]["state_label"] = state_label(doc["company"]["state_code"])
+        if doc_type == "invoice" and doc["show_bank"] and doc["payable"] and doc["balance"] > 0:
+            doc["upi_qr"] = upi.payment_qr(doc["company"]["upi_id"], doc["company"]["legal_name"], doc["balance"], doc["number"])
         return doc
 
     def _record(self, table: str, label: str, tenant_id: str, company_id: str, record_id: str) -> Dict[str, Any]:
@@ -240,6 +245,7 @@ class DocumentsService:
             "paid": money_float(paid),
             "balance": money_float(to_decimal(inv["grand_total"]) - paid),
             "show_bank": inv["invoice_type"] in ("tax_invoice", "proforma", "debit_note"),
+            "payable": inv["invoice_type"] in ("tax_invoice", "debit_note") and inv["status"] not in ("draft", "cancelled"),
             "einvoice": {"irn": inv["irn"], "ack_no": inv.get("irp_ack_no"), "ack_date": inv.get("irp_ack_date")} if registered else None,
             "einvoice_pending": bool(customer["gstin"]) and inv.get("irn_status") == "pending_irp",
             **body,

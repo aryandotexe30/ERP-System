@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from packages.contracts import events_schema
 from packages.contracts.core_contracts import ApprovalContract
@@ -209,6 +209,18 @@ class SalesCRMPOSService:
         item = self.inventory.get_item(tenant_id, item_id)
         return float(item["selling_price"]) if item else 0.0
 
+    def list_prices(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        """Every price-list entry with the price it gives, for forms and for a counter that is offline.
+
+        For a quantity, the entry with the highest min_qty that is not above it applies. Without one, the item's selling price does.
+        """
+        rules = self.db.fetchall(
+            "SELECT p.item_id, p.tier, p.min_qty FROM sales_price_lists p JOIN inv_items i ON i.tenant_id = p.tenant_id AND i.id = p.item_id "
+            "WHERE p.tenant_id = ? AND p.company_id = ? AND i.is_active = 1 ORDER BY p.item_id, p.tier, p.min_qty",
+            (tenant_id, company_id),
+        )
+        return [{**r, "min_qty": float(r["min_qty"]), "price": self.resolve_unit_price(tenant_id, company_id, r["item_id"], r["min_qty"], r["tier"])} for r in rules]
+
     def _price_lines(self, tenant_id: str, company_id: str, cust: Dict[str, Any], lines: List[Dict[str, Any]], keep: Decimal = Decimal("1")) -> Any:
         """Check the lines of a quote or order and work out their totals. `keep` is the share left after a discount."""
         if not lines:
@@ -287,6 +299,8 @@ class SalesCRMPOSService:
             quote = self.get_quotation(tenant_id, company_id, quotation_id)
             if quote["order_id"]:
                 raise ValueError(f"{quote['quote_no']} already has a sales order")
+            if quote["status"] == "project":
+                raise ValueError(f"{quote['quote_no']} is being done and billed as a project")
             if quote["approval_status"] in ("pending", "rejected"):
                 raise ValueError(f"The discount on {quote['quote_no']} is not approved")
             keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
@@ -369,9 +383,12 @@ class SalesCRMPOSService:
 
     def cancel_sales_order(self, tenant_id: str, company_id: str, order_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
         with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_orders", tenant_id, order_id)
             order = self.get_sales_order(tenant_id, order_id)
             if order["company_id"] != company_id:
                 raise KeyError("Sales order not found")
+            if order["status"] == "project":
+                raise ValueError(f"{order['order_no']} is being done as a project. Cancel the project first")
             if order["status"] == "cancelled":
                 raise ValueError(f"{order['order_no']} is already cancelled")
             if any(to_decimal(ln["delivered_qty"]) > 0 for ln in order["lines"]):
@@ -407,6 +424,64 @@ class SalesCRMPOSService:
                 self.db.execute("UPDATE sales_order_lines SET reservation_id = ? WHERE tenant_id = ? AND id = ?", (res["id"] if res else None, tenant_id, ln["id"]))
                 held[ln["id"]] = float(qty)
         return held
+
+    # ── Orders and quotes done as a project ────────────────────────────────
+    def project_source(self, tenant_id: str, company_id: str, kind: str, source_id: str) -> Dict[str, Any]:
+        """What a project takes over from a sales order or quote, and why it can't be started, if so."""
+        if kind == "order":
+            row = self.get_sales_order(tenant_id, source_id)
+            if row["company_id"] != company_id:
+                raise KeyError("Sales order not found")
+            number = row["order_no"]
+            if row["status"] == "cancelled":
+                blocked = f"{number} is cancelled"
+            elif row["status"] not in ("confirmed", "project") or any(to_decimal(ln["delivered_qty"]) > 0 for ln in row["lines"]):
+                blocked = f"{number} has goods delivered and billed on it, so it can't become a project"
+            else:
+                blocked = ""
+        elif kind == "quote":
+            row = self.get_quotation(tenant_id, company_id, source_id)
+            number, blocked = row["quote_no"], ""
+            if row["order_id"]:
+                blocked = f"{number} already has a sales order. Start the project from the order"
+            elif row["approval_status"] in ("pending", "rejected"):
+                blocked = f"The discount on {number} is not approved"
+            elif row["status"] == "rejected":
+                blocked = f"The customer declined {number}"
+        else:
+            raise ValueError("Choose a sales order or a quote")
+        rates = {float(ln["tax_rate"]) for ln in row["lines"]}
+        return {"kind": kind, "id": row["id"], "number": number, "customer_id": row["customer_id"], "customer_name": row["customer_name"], "subtotal": money_float(row["subtotal"]),
+                "tax_rate": rates.pop() if len(rates) == 1 else None, "customer_po_no": row.get("customer_po_no") or "", "items": [ln["description"] for ln in row["lines"]],
+                "taken": row["status"] == "project", "blocked": blocked}
+
+    def hand_to_project(self, tenant_id: str, company_id: str, kind: str, source_id: str, actor_id: str = "system") -> Dict[str, Any]:
+        """From here the project bills the customer, so the order can't be delivered or invoiced as well."""
+        with self.db.transaction(tenant_id):
+            table = "sales_orders" if kind == "order" else "sales_quotations"
+            self.db.lock_row(table, tenant_id, source_id)
+            source = self.project_source(tenant_id, company_id, kind, source_id)
+            if source["taken"]:
+                raise ValueError(f"{source['number']} is already being done as a project")
+            if source["blocked"]:
+                raise ValueError(source["blocked"])
+            if kind == "order":
+                for ln in self.get_sales_order(tenant_id, source_id)["lines"]:
+                    if ln["reservation_id"]:
+                        self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+                self.db.execute("UPDATE sales_order_lines SET reservation_id = NULL WHERE tenant_id = ? AND order_id = ?", (tenant_id, source_id))
+            self.db.execute(f"UPDATE {table} SET status = 'project' WHERE tenant_id = ? AND id = ?", (tenant_id, source_id))
+            self.audit.log(tenant_id, actor_id, "sales.became_project", table[:-1], source_id, new_values={"status": "project"})
+        return source
+
+    def release_from_project(self, tenant_id: str, company_id: str, kind: str, source_id: str, actor_id: str = "system") -> None:
+        """The project was cancelled without a bill, so the order or quote is open again. Stock is not set aside again."""
+        with self.db.transaction(tenant_id):
+            table = "sales_orders" if kind == "order" else "sales_quotations"
+            self.db.lock_row(table, tenant_id, source_id)
+            back = "'confirmed'" if kind == "order" else "CASE WHEN e_signed_by IS NULL THEN 'sent' ELSE 'accepted' END"
+            self.db.execute(f"UPDATE {table} SET status = {back} WHERE tenant_id = ? AND company_id = ? AND id = ? AND status = 'project'", (tenant_id, company_id, source_id))
+            self.audit.log(tenant_id, actor_id, "sales.project_cancelled", table[:-1], source_id, old_values={"status": "project"})
 
     def list_deliveries(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall(
@@ -511,6 +586,8 @@ class SalesCRMPOSService:
             so = self.get_sales_order(tenant_id, order_id)
             if so["status"] == "cancelled":
                 raise ValueError(f"{so['order_no']} is cancelled")
+            if so["status"] == "project":
+                raise ValueError(f"{so['order_no']} is being done and billed as a project")
             unknown = set(quantities or {}) - {ln["id"] for ln in so["lines"]}
             if unknown:
                 raise ValueError(f"Some lines are not on {so['order_no']}")
@@ -655,35 +732,96 @@ class SalesCRMPOSService:
 
     # ── Offline-First POS ──────────────────────────────────────────────────
     def open_pos_shift(self, tenant_id: str, company_id: str, terminal_id: str, cashier_id: str, opening_cash: float = 0.0) -> Dict[str, Any]:
-        sid = new_id("shf")
-        self.db.execute(
-            "INSERT INTO sales_pos_shifts (id, tenant_id, company_id, terminal_id, cashier_id, opening_cash, status, opened_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-            (sid, tenant_id, company_id, terminal_id, cashier_id, str(round_money(opening_cash)), utc_now_iso()),
+        """Start counting the cash of one till. A till has one open shift at a time."""
+        terminal_id = str(terminal_id).strip()
+        if not terminal_id:
+            raise ValueError("Give the till a name")
+        opening = self._cash_amount(opening_cash, "Opening cash")
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("core_companies", tenant_id, company_id)
+            if self.db.fetchone("SELECT id FROM sales_pos_shifts WHERE tenant_id = ? AND company_id = ? AND terminal_id = ? AND status = 'open'", (tenant_id, company_id, terminal_id)):
+                raise ValueError(f"{terminal_id} is already open. Count and close it first")
+            sid = new_id("shf")
+            self.db.execute(
+                "INSERT INTO sales_pos_shifts (id, tenant_id, company_id, terminal_id, cashier_id, opening_cash, status, opened_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+                (sid, tenant_id, company_id, terminal_id, cashier_id, str(opening), utc_now_iso()),
+            )
+            return self._shift(tenant_id, sid)
+
+    def close_pos_shift(self, tenant_id: str, shift_id: str, counted_cash: float, paid_out: float = 0.0, note: str = "") -> Dict[str, Any]:
+        """Compare the cash counted in the till with what should be there: opening cash, plus cash sales, less cash taken out."""
+        counted = self._cash_amount(counted_cash, "Counted cash")
+        out = self._cash_amount(paid_out, "Cash taken out")
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_pos_shifts", tenant_id, shift_id)
+            shift = self._shift(tenant_id, shift_id)
+            done = self.db.execute(
+                "UPDATE sales_pos_shifts SET closing_cash = ?, paid_out = ?, note = ?, status = 'closed', closed_at = ? WHERE tenant_id = ? AND id = ? AND status = 'open'",
+                (str(counted), str(out), str(note or "").strip(), utc_now_iso(), tenant_id, shift_id),
+            )
+            if done.rowcount != 1:
+                raise ValueError(f"{shift['terminal_id']} was already counted and closed")
+            self._settle_shift(tenant_id, shift_id)
+            return self._shift(tenant_id, shift_id)
+
+    def list_pos_shifts(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        """Open tills, then the latest closed ones, each with the money taken so far and the cash that should be in it."""
+        rows = self.db.fetchall(
+            "SELECT s.*, u.full_name AS cashier_name FROM sales_pos_shifts s LEFT JOIN core_users u ON u.tenant_id = s.tenant_id AND u.id = s.cashier_id "
+            "WHERE s.tenant_id = ? AND s.company_id = ? ORDER BY CASE WHEN s.status = 'open' THEN 0 ELSE 1 END, s.opened_at DESC LIMIT 60",
+            (tenant_id, company_id),
         )
-        row = self.db.fetchone("SELECT * FROM sales_pos_shifts WHERE id = ?", (sid,))
-        assert row is not None
+        for row in rows:
+            taken, bills = self._shift_takings(tenant_id, row["id"])
+            row["taken"] = {mode: money_float(amount) for mode, amount in taken.items()}
+            row["bills"] = bills
+            if row["status"] == "open":
+                row["expected_cash"] = str(round_money(to_decimal(row["opening_cash"]) + taken.get("cash", Decimal("0"))))
+        return rows
+
+    @staticmethod
+    def _cash_amount(value: Any, label: str) -> Decimal:
+        amount = round_money(value)
+        if not amount.is_finite() or amount < 0:
+            raise ValueError(f"{label} can't be below zero")
+        return amount
+
+    def _shift(self, tenant_id: str, shift_id: str) -> Dict[str, Any]:
+        row = self.db.fetchone("SELECT * FROM sales_pos_shifts WHERE tenant_id = ? AND id = ?", (tenant_id, shift_id))
+        if not row:
+            raise KeyError("That till can't be found")
         return row
 
-    def close_pos_shift(self, tenant_id: str, shift_id: str, counted_cash: float) -> Dict[str, Any]:
-        shift = self.db.fetchone("SELECT * FROM sales_pos_shifts WHERE tenant_id = ? AND id = ?", (tenant_id, shift_id))
-        if not shift:
-            raise KeyError(f"Shift not found: {shift_id}")
-        orders = self.db.fetchall("SELECT payments_json FROM sales_pos_orders WHERE tenant_id = ? AND shift_id = ?", (tenant_id, shift_id))
-        cash_sales = Decimal("0.00")
-        for o in orders:
-            for pay in json.loads(o["payments_json"]):
-                if pay.get("mode", "").lower() == "cash":
-                    cash_sales += to_decimal(pay.get("amount", 0))
-        expected = round_money(to_decimal(shift["opening_cash"]) + cash_sales)
-        variance = round_money(to_decimal(counted_cash) - expected)
+    def _shift_takings(self, tenant_id: str, shift_id: str) -> Tuple[Dict[str, Decimal], int]:
+        """Money kept from a shift's bills by way of paying, and the number of bills. Change given back is not counted."""
+        taken: Dict[str, Decimal] = {}
+        bills = self.db.fetchall("SELECT payments_json, grand_total FROM sales_pos_orders WHERE tenant_id = ? AND shift_id = ?", (tenant_id, shift_id))
+        for bill in bills:
+            for mode, amount in self._payments_kept(json.loads(bill["payments_json"]), to_decimal(bill["grand_total"])):
+                taken[mode] = taken.get(mode, Decimal("0")) + amount
+        return taken, len(bills)
+
+    @staticmethod
+    def _payments_kept(payments: List[Dict[str, Any]], total: Decimal) -> List[Tuple[str, Decimal]]:
+        """Each payment up to what the bill comes to: change given back is not income."""
+        kept = []
+        for pay in payments:
+            amount = min(round_money(pay.get("amount", 0)), total)
+            if amount > 0:
+                kept.append((str(pay.get("mode", "cash")).lower(), amount))
+                total -= amount
+        return kept
+
+    def _settle_shift(self, tenant_id: str, shift_id: str) -> None:
+        """Work out the expected cash and the difference of a closed shift, also when one of its bills arrives late."""
+        shift = self._shift(tenant_id, shift_id)
+        taken, _ = self._shift_takings(tenant_id, shift_id)
+        expected = round_money(to_decimal(shift["opening_cash"]) + taken.get("cash", Decimal("0")) - to_decimal(shift["paid_out"]))
         self.db.execute(
-            "UPDATE sales_pos_shifts SET closing_cash=?, expected_cash=?, variance_cash=?, status='closed', closed_at=? WHERE tenant_id = ? AND id = ?",
-            (str(round_money(counted_cash)), str(expected), str(variance), utc_now_iso(), tenant_id, shift_id),
+            "UPDATE sales_pos_shifts SET expected_cash = ?, variance_cash = ? WHERE tenant_id = ? AND id = ?",
+            (str(expected), str(round_money(to_decimal(shift["closing_cash"]) - expected)), tenant_id, shift_id),
         )
-        row = self.db.fetchone("SELECT * FROM sales_pos_shifts WHERE id = ?", (shift_id,))
-        assert row is not None
-        return row
 
     def sync_pos_batch(self, tenant_id: str, company_id: str, warehouse_id: str, orders: List[Dict[str, Any]], actor_id: str = "system") -> Dict[str, Any]:
         """Save counter bills. Each bill stands alone: one that is refused is listed in `failed` and the rest go through.
@@ -712,6 +850,12 @@ class SalesCRMPOSService:
             if self.db.fetchone("SELECT id FROM sales_pos_orders WHERE tenant_id = ? AND client_txn_id = ?", (tenant_id, txn_id)):
                 return None
             items = order["items"]
+            shift = None
+            if order.get("shift_id"):
+                self.db.lock_row("sales_pos_shifts", tenant_id, order["shift_id"])
+                shift = self._shift(tenant_id, order["shift_id"])
+            if shift and shift["company_id"] != company_id:
+                raise ValueError("That till belongs to another company")
             cust_id = order.get("customer_id") or None
             cust = self._active_customer(tenant_id, cust_id) if cust_id else None
             self._check_sellable(tenant_id, [it["item_id"] for it in items])
@@ -737,11 +881,7 @@ class SalesCRMPOSService:
             self._post_cost_of_sale(tenant_id, company_id, cost, f"Cost of goods sold on {rno}", "pos", pid, actor_id)
             payments = order.get("payments", [{"mode": "cash", "amount": grand}])  # none listed: paid in full, in cash
             left = grand
-            for pay in payments:
-                amount = min(round_money(pay.get("amount", 0)), left)  # change given back is not income
-                if amount <= 0:
-                    continue
-                mode = str(pay.get("mode", "cash")).lower()
+            for mode, amount in self._payments_kept(payments, grand):
                 self.finance.record_payment(  # type: ignore[attr-defined]
                     tenant_id, company_id, "inbound", "customer", cust_id or "walkin", float(amount), invoice_id=inv["id"],
                     payment_mode=mode, bank_account_code="1000" if mode == "cash" else "1010", reference=rno, actor_id=actor_id,
@@ -762,11 +902,13 @@ class SalesCRMPOSService:
                 "items_json, payments_json, subtotal, tax_total, grand_total, loyalty_earned, loyalty_redeemed, invoice_id, synced_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    pid, tenant_id, company_id, txn_id, rno, order.get("terminal_id"), order.get("shift_id"), cust_id,
+                    pid, tenant_id, company_id, txn_id, rno, order.get("terminal_id") or (shift["terminal_id"] if shift else None), order.get("shift_id"), cust_id,
                     json.dumps(items), json.dumps(payments, default=str), str(subtotal), str(tax_total), str(grand),
                     points if cust_id else 0, int(order.get("loyalty_redeemed", 0)), inv["id"], utc_now_iso(),
                 ),
             )
+            if shift and shift["status"] == "closed":
+                self._settle_shift(tenant_id, shift["id"])
             return self.db.fetchone("SELECT * FROM sales_pos_orders WHERE tenant_id = ? AND id = ?", (tenant_id, pid))
 
     def render_thermal_receipt_html(self, tenant_id: str, pos_order_id: str) -> str:

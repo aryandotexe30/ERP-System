@@ -107,7 +107,7 @@ async function invoiceForm(view, invoices) {
 async function billEntryForm(view) {
   const [{ vendors }, { accounts }] = await Promise.all([view.api("/api/v1/procurement/vendors"), view.get("/accounts")]);
   if (!vendors.length) throw new Error("Add a supplier in Purchases first.");
-  const costs = accounts.filter((a) => a.account_type === "expense");
+  const costs = accounts.filter((a) => a.account_type === "expense" || (hasBooks() && a.code === "1400"));
   const kinds = hasBooks() ? (await view.api(`${BOOKS}/tds/rates`)).rates : [];
   const names = [...new Map(kinds.map((r) => [r.kind, r.name]))];
   let why = "";
@@ -129,6 +129,7 @@ async function billEntryForm(view) {
   openForm({
     title: "Bill for an expense", submit: "Save bill", note: "For rent, electricity, transport and services. For goods, enter the bill from the goods receipt in Purchases.",
     fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, names.length > 0 && { name: "tds_kind", label: "TDS for", type: "select", blank: "No TDS", options: names }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0, help: names.length > 0 && "Filled in from the limits. You can change it" },
+      hasBooks() && { name: "reverse_rate", label: "GST you pay yourself, %", type: "number", value: 0, help: "Reverse charge, such as on goods transport, a lawyer or rent from an unregistered landlord. The bill then has no GST. Ask your accountant" },
       freeLines("unit_cost", [{ name: "account_code", label: "Kind of cost", type: "select", required: true, options: costs.map((a) => [a.code, a.name]) }])].filter(Boolean),
     onChange: (name, scope) => name !== "tds_rate" && suggest(scope.closest("form")),
     live: (d) => html`<b>${money(lineTotals(d.lines, "unit_cost").total)}</b> <span class="muted">with GST, before TDS${d.tds_kind && why && `. ${why}`}</span>`,
@@ -183,7 +184,7 @@ async function invoicesTab(view) {
   };
 }
 
-const MATCH = { "3way_matched": ["matched", "Matches order and receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
+const MATCH = { "3way_matched": ["matched", "Matches receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
 async function billsTab(view) {
   const { bills } = await view.get("/ap/bills");
   view.show(card("Bills from suppliers", table([
@@ -206,12 +207,12 @@ async function paymentsTab(view) {
 }
 
 // ── GST ─────────────────────────────────────────────────────────────────
-const HEADS = [["cgst", "2110", "CGST"], ["sgst", "2120", "SGST"], ["igst", "2130", "IGST"], ["tds", "2200", "TDS"]];
+const HEADS = [["cgst", "2110", "CGST"], ["sgst", "2120", "SGST"], ["igst", "2130", "IGST"], ["reverse", "2140", "GST on reverse charge"], ["tds", "2200", "TDS"]];
 
 /** What is still to be paid to the government, from the ledger, so payments already made count. Below zero is credit. */
 export function taxDue(trialBalance) {
   const balance = (code) => trialBalance.accounts.find((a) => a.account_code === code)?.balance || 0;
-  return { gst: balance("2100") + balance("2110") + balance("2120") + balance("2130") - balance("1300"), tds: balance("2200") };
+  return { gst: balance("2100") + balance("2110") + balance("2120") + balance("2130") + balance("2140") - balance("1300"), reverse: balance("2140"), tds: balance("2200") };
 }
 
 function taxForm(view, due) {
@@ -241,7 +242,7 @@ async function gstTab(view) {
     ${figures([["GST on your sales", rupees(out.total_output_tax)], ["GST on your purchases", rupees(g.gstr2b_itc.eligible_itc)], [net > 0 ? "GST to pay" : "Credit to carry forward", rupees(Math.abs(net))], ["TDS to deposit", rupees(due.tds)]])}
     <div class="grid-2">
       ${card("GST on sales", statement([["Taxable sales", out.taxable_value], ["CGST", out.cgst], ["SGST", out.sgst], ["IGST", out.igst], ["Total GST collected", out.total_output_tax, "total"]]), { note: "For GSTR-1" })}
-      ${card("What you pay", statement([["GST collected on sales", out.total_output_tax], ["Less credit on purchases", -g.gstr2b_itc.eligible_itc], Math.abs(paid) > 0.004 && ["Less paid already", -paid], [net > 0 ? "To pay" : "Credit to carry forward", Math.abs(net), "total"]]), { note: "For GSTR-3B", actions: write() && button("Record tax paid", "paid") })}
+      ${card("What you pay", statement([["GST collected on sales", out.total_output_tax], ["Less credit on purchases", -g.gstr2b_itc.eligible_itc], Math.abs(paid) > 0.004 && ["Less paid already", -paid], [net > 0 ? "To pay" : "Credit to carry forward", Math.abs(net), "total"]]), { note: due.reverse > 0.004 ? `For GSTR-3B. ${money(due.reverse)} of reverse charge also has to be paid in cash, even when credit is left` : "For GSTR-3B", actions: write() && button("Record tax paid", "paid") })}
     </div>
     <section class="card row between"><p>These totals cover everything recorded so far. For one month, with the lists your accountant files from, open the monthly report.</p><a class="btn btn-primary" href="#/module/reports/gst">GST for a month</a></section>`);
   view.actions = { paid: () => taxForm(view, due) };

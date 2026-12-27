@@ -43,6 +43,11 @@ def read_rows(name: str, content_base64: str) -> List[List[str]]:
 
 def _read_xlsx(raw: bytes) -> List[List[str]]:
     """The first sheet of an Excel workbook, as text."""
+    return next(iter(read_sheets(raw, only_first=True).values()))
+
+
+def read_sheets(raw: bytes, only_first: bool = False) -> Dict[str, List[List[str]]]:
+    """The sheets of an Excel workbook by name, as text."""
     try:
         book = zipfile.ZipFile(io.BytesIO(raw))
         if sum(i.file_size for i in book.infolist()) > 20 * MAX_BYTES:
@@ -51,28 +56,39 @@ def _read_xlsx(raw: bytes) -> List[List[str]]:
         if "xl/sharedStrings.xml" in book.namelist():
             shared = ["".join(t.text or "" for t in si.iter(f"{_NS}t")) for si in _xml(book, "xl/sharedStrings.xml").findall(f"{_NS}si")]
         sheets = sorted((n for n in book.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=lambda n: int(re.sub(r"\D", "", n.rsplit("/", 1)[1])))
-        rows = []
-        for row in _xml(book, sheets[0]).iter(f"{_NS}row"):
-            cells: Dict[int, str] = {}
-            for i, c in enumerate(row.findall(f"{_NS}c")):
-                letters = re.match(r"[A-Z]+", c.get("r") or "")
-                column = i
-                if letters:
-                    column = 0
-                    for ch in letters[0]:
-                        column = column * 26 + ord(ch) - 64
-                    column -= 1
-                value = c.find(f"{_NS}v")
-                if c.get("t") == "s" and value is not None:
-                    cells[column] = shared[int(value.text or 0)]
-                elif c.get("t") == "inlineStr":
-                    cells[column] = "".join(t.text or "" for t in c.iter(f"{_NS}t"))
-                elif value is not None:
-                    cells[column] = _tidy_number(value.text or "")
-            rows.append([cells.get(i, "").strip() for i in range(max(cells, default=-1) + 1)])
-        return rows
+        if only_first:
+            return {"": _rows(book, sheets[0], shared)}
+        names = {}
+        if "xl/workbook.xml" in book.namelist() and "xl/_rels/workbook.xml.rels" in book.namelist():
+            files = {r.get("Id"): (r.get("Target") or "").rsplit("/", 1)[-1] for r in _xml(book, "xl/_rels/workbook.xml.rels")}
+            link = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+            names = {files.get(s.get(link)): s.get("name") or "" for s in _xml(book, "xl/workbook.xml").iter(f"{_NS}sheet")}
+        return {names.get(n.rsplit("/", 1)[1]) or n: _rows(book, n, shared) for n in sheets}
     except (zipfile.BadZipFile, ElementTree.ParseError, IndexError, KeyError):
         raise ValueError("This Excel file can't be read. Save it as CSV and try that")
+
+
+def _rows(book: zipfile.ZipFile, sheet: str, shared: List[str]) -> List[List[str]]:
+    rows = []
+    for row in _xml(book, sheet).iter(f"{_NS}row"):
+        cells: Dict[int, str] = {}
+        for i, c in enumerate(row.findall(f"{_NS}c")):
+            letters = re.match(r"[A-Z]+", c.get("r") or "")
+            column = i
+            if letters:
+                column = 0
+                for ch in letters[0]:
+                    column = column * 26 + ord(ch) - 64
+                column -= 1
+            value = c.find(f"{_NS}v")
+            if c.get("t") == "s" and value is not None:
+                cells[column] = shared[int(value.text or 0)]
+            elif c.get("t") == "inlineStr":
+                cells[column] = "".join(t.text or "" for t in c.iter(f"{_NS}t"))
+            elif value is not None:
+                cells[column] = _tidy_number(value.text or "")
+        rows.append([cells.get(i, "").strip() for i in range(max(cells, default=-1) + 1)])
+    return rows
 
 
 def _xml(book: zipfile.ZipFile, name: str) -> ElementTree.Element:

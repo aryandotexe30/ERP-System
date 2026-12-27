@@ -1,12 +1,13 @@
 import { can, state } from "./api.js";
 import { GSTIN, STATES, stateName, whatsApp } from "./india.js";
-import { fillPrice, inUse, itemLines, lineTotals, nextCode, stockByStore, storeField, toLines } from "./order_lines.js";
+import { belowCost, inUse, itemLines, lineTotals, nextCode, priceList, sellingPrices, stockByStore, storeField, toLines } from "./order_lines.js";
 import { badge, button, card, changed, date, facts, figures, html, icon, money, notesLink, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
 
 const write = () => can("sales.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.delivered_qty));
-const canDeliver = (o) => o.status !== "cancelled" && o.lines.some((l) => left(l) > 0);
-const STATUS = { confirmed: ["pending", "To deliver"], partial_delivered: ["partial_delivered", "Part delivered"], invoiced: ["invoiced", "Delivered and billed"] };
+const canDeliver = (o) => !["cancelled", "project"].includes(o.status) && o.lines.some((l) => left(l) > 0);
+const STATUS = { confirmed: ["pending", "To deliver"], partial_delivered: ["partial_delivered", "Part delivered"], invoiced: ["invoiced", "Delivered and billed"], project: ["running", "Being done as a project"] };
+const asProject = (kind, id, taken) => write() && can("projects.write") && state.bootstrap.nav_items.some((n) => n.module_id === "projects") && html`<a class="btn sm" href="#/module/projects?${kind}=${id}">${taken ? "Open the project" : "Start a project"}</a>`;
 const soBadge = (o) => badge(...(STATUS[o.status] || [o.status]));
 
 // ── Orders ───────────────────────────────────────────────────
@@ -39,15 +40,16 @@ const totalNote = (d) => { const t = lineTotals(d.lines, "unit_price"); return h
 
 async function orderForm(view, customers) {
   const [items, { warehouses }] = [await itemsForSale(view, customers), await view.api("/api/v1/inventory/warehouses")];
+  const prices = await priceList(view);
   const stock = await stockByStore(view, warehouses);
   openForm({
     title: "New sales order", submit: "Confirm order",
     fields: [customerField(customers), storeField(warehouses, "warehouse_id", "Deliver from"),
       itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...customerPo],
-    onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
+    onChange: sellingPrices(items, customers, prices),
     live: (d) => {
       const short = d.reserve_stock ? d.lines.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
-      return html`${totalNote(d)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free there. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
+      return html`${totalNote(d)}${belowCost(d.lines, items)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free there. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
     },
     onSubmit: async (d) => {
       const order = await view.post("/sales/orders", { ...d, lines: toLines(d.lines, items, "unit_price") });
@@ -61,15 +63,16 @@ async function orderForm(view, customers) {
 const inDays = (n) => new Date(Date.now() + n * 86400000).toLocaleDateString("en-CA");
 function quoteBadge(q) {
   if (q.order_id) return badge("converted", "Became an order");
+  if (q.status === "project") return badge("running", "Being done as a project");
   if (q.approval_status === "pending") return badge("pending", "Discount needs approval");
   if (q.approval_status === "rejected") return badge("rejected", "Discount refused");
   return q.valid_until && q.valid_until < today() ? badge("expired", "Expired") : badge("sent", "Waiting for customer");
 }
-const canOrder = (q) => !q.order_id && !["pending", "rejected"].includes(q.approval_status);
+const canOrder = (q) => !q.order_id && q.status !== "project" && !["pending", "rejected"].includes(q.approval_status);
 
 async function quotesTab(view) {
   const { quotations } = await view.get("/sales/quotations");
-  const open = quotations.filter((q) => !q.order_id && q.approval_status !== "rejected");
+  const open = quotations.filter((q) => !q.order_id && q.status !== "project" && q.approval_status !== "rejected");
   view.show(html`
     ${figures([["Waiting for an answer", open.length], ["Worth", rupees(open.reduce((s, q) => s + Number(q.grand_total), 0))], ["Became orders", quotations.filter((q) => q.order_id).length]])}
     ${card("Quotes", table([
@@ -86,11 +89,12 @@ async function quotesTab(view) {
 async function quoteForm(view) {
   const { customers } = await view.get("/sales/customers");
   const items = await itemsForSale(view, customers);
+  const prices = await priceList(view);
   openForm({
     title: "New quote", submit: "Save quote", note: "You can print it, save it as a PDF or send it on WhatsApp next.",
     fields: [customerField(customers), { name: "valid_until", label: "Valid until", type: "date", value: inDays(15) }, { name: "discount_pct", label: "Discount %", type: "number", value: 0, help: "15% or more needs approval" }, itemLines(items, "unit_price", "Price ₹ each")],
-    onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
-    live: (d) => { const cut = 1 - Number(d.discount_pct || 0) / 100; const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total * cut)}</b> <span class="muted">with GST</span>`; },
+    onChange: sellingPrices(items, customers, prices),
+    live: (d) => { const cut = 1 - Number(d.discount_pct || 0) / 100; const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total * cut)}</b> <span class="muted">with GST</span>${belowCost(d.lines, items, cut)}`; },
     onSubmit: async (d) => {
       if (Number(d.discount_pct || 0) >= 100) throw new Error("The discount must be below 100%.");
       const quote = await view.post("/sales/quotations", { ...d, lines: toLines(d.lines, items, "unit_price") });
@@ -118,7 +122,7 @@ const priced = (lines) => table([["Item", (l) => l.description], ["Quantity", (l
 async function quoteScreen(view, id) {
   const [q, { customers }] = await Promise.all([view.get(`/sales/quotations/${id}`), view.get("/sales/customers")]);
   const share = canOrder(q) && whatsApp(customers.find((c) => c.id === q.customer_id)?.phone, `Hello, here is our quote ${q.quote_no} from ${state.bootstrap.company.name}.\n${q.lines.map((l) => `${qty(l.qty)} x ${l.description}`).join("\n")}\nTotal with GST: ${money(q.grand_total)}${q.valid_until ? `\nValid until ${date(q.valid_until)}` : ""}`);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}${notesLink("quotation", id)}
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}${notesLink("quotation", id)}${(q.status === "project" || (canOrder(q) && q.status !== "rejected")) && asProject("quote", id, q.status === "project")}
       ${share && html`<a class="btn sm" href="${share}" target="_blank" rel="noopener">${icon("chat")}WhatsApp</a>`}${write() && canOrder(q) && button("Make it an order", "order", {}, "primary")}${q.order_id && button("Open the order", "opened", {}, "primary")}</div></div>
     ${facts([["Status", quoteBadge(q)], ["Date", date(q.created_at)], ["Valid until", date(q.valid_until)], ["Discount", Number(q.discount_pct) ? `${qty(q.discount_pct)}%` : ""], ["Before GST", money(q.subtotal)], ["GST", money(q.tax_total)], ["Total", html`<b>${money(q.grand_total)}</b>`]])}
     ${q.approval_status === "pending" && html`<div class="note">Someone else must approve this discount before the quote can become an order.${can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
@@ -190,8 +194,8 @@ async function orderScreen(view, id) {
   const [{ orders }, { deliveries }] = await Promise.all([view.get("/sales/orders"), view.get("/sales/deliveries")]);
   const o = orders.find((x) => x.id === id);
   const sent = deliveries.filter((d) => d.order_id === id);
-  const canCancel = o.status !== "cancelled" && !o.lines.some((l) => Number(l.delivered_qty) > 0);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
+  const canCancel = !["cancelled", "project"].includes(o.status) && !o.lines.some((l) => Number(l.delivered_qty) > 0);
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${(canCancel || o.status === "project") && asProject("order", id, o.status === "project")}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
       ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Customer's PO", o.customer_po_no && `${o.customer_po_no}${o.customer_po_date && `, ${date(o.customer_po_date)}`}`], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
