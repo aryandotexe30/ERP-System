@@ -537,7 +537,7 @@ class ERPApplication:
         except HTTPError as exc:
             return json_response({"error": exc.message}, exc.status)
         except KeyError as exc:
-            return json_response({"error": str(exc)}, 404)
+            return json_response({"error": str(exc.args[0]) if exc.args else "Not found"}, 404)  # str(exc) would add quotes
         except PermissionError as exc:
             return json_response({"error": str(exc)}, 403)
         except ValueError as exc:

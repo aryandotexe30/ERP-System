@@ -180,6 +180,8 @@ class PeopleTest(HRCase):
         mine, other = self.employee("Mine"), self.employee("Other")
         got = self.hr.link_login(*self.ctx, mine, {"email": "mine@example.com"}, self.actor)
         self.assertTrue(got["temporary_password"])
+        self.assertEqual(self.call("mine@example.com", "GET", "/me")[0], 403)  # not before choosing a password
+        self.app.db.execute("UPDATE core_users SET must_change_password = 0 WHERE email = 'mine@example.com'")
         run = self.run_month(self.last_month)
         slips = {s["employee_id"]: s["id"] for s in run["slips"]}
         self.assertEqual(self.call("mine@example.com", "GET", "/me")[1]["employee"]["full_name"], "Mine")
