@@ -206,7 +206,11 @@ def actions(old: Optional[Facts], new: Facts, months: Decimal) -> List[Dict[str,
     if over / months >= SMALL:
         out.append(_action("production", "Bring production back to its planned cost", over / months, "Open Manufacturing and look at the work orders that used more material or time than planned.",
                            f"Production cost {rs(over)} more than planned.", "The plans (material lists and times) are right."))
-    for key in ("projects", "service", "transport"):
+    own = -new.part("transport")
+    if own / months >= SMALL:
+        out.append(_action("part_transport", "Cover more of what your vehicles cost", own / months, "Charge freight where the customer will pay it, join trips, and see which repairs were one-time.",
+                           f"Freight billed {rs(new.parts['transport'][0])}, vehicle costs {rs(new.parts['transport'][1])}.", "Freight covers the whole cost. Trips with your own goods and one-time repairs make that hard, so expect less."))
+    for key in ("projects", "service"):
         lost = -new.part(key)
         if lost / months >= SMALL and new.parts[key][0] > 0:
             out.append(_action(f"part_{key}", f"Stop the loss in {PARTS[key].lower()}", lost / months, "Compare what each job was billed with what it cost, and correct the rate for the next one.",

@@ -142,6 +142,16 @@ class TestInsights(FlowCase):
         self.assertEqual((stock["value"], stock["idle"]), (self.balance("1200"), self.balance("1200")))  # nothing used for 90 days
         self.assertIn("past its due date", r["areas"]["customers"]["points"][0])
 
+    def test_orders_waiting_show_what_they_will_earn(self) -> None:
+        bolt = self.inv.create_item(*self.k, "BOLT", "Bolt", selling_price=100)["id"]
+        self.inv.record_manual_movement(*self.k, self.item, self.wh, 50, unit_cost=100, movement_type="opening")
+        line = lambda item, qty, price: self.sales.create_sales_order(*self.k, self.cust, [{"item_id": item, "qty": qty, "unit_price": price}], warehouse_id=self.wh, reserve_stock=False)["id"]  # noqa: E731
+        good, bad, unknown = line(self.item, 5, 200), line(self.item, 10, 80), line(bolt, 1, 100)
+        self.app.db.execute("UPDATE sales_order_lines SET promised_date = ? WHERE order_id = ?", ((dt.date.today() - dt.timedelta(days=3)).isoformat(), good))
+        area = self.svc.review(*self.k, *self.MAY)["areas"]["orders"]
+        self.assertEqual({o["id"]: (o["value"], o["profit"], o["late_days"]) for o in area["rows"]}, {good: (1000, 500, 3), bad: (800, -200, 0), unknown: (100, None, 0)})
+        self.assertEqual(len(area["points"]), 3)  # late, at a loss, cost not known
+
     def test_an_empty_company_and_wrong_dates(self) -> None:
         r = self.svc.review(*self.k, *self.MAY)
         self.assertEqual((r["net"], r["headline"], r["actions"], r["plan"]), (0, "Nothing was entered in this period.", [], None))

@@ -34,6 +34,16 @@ class TestDemoCompany(unittest.TestCase):
             found = bank.reconciliation(*key, account, today)
             self.assertEqual((found["opening_gap"], found["agrees"]), (0, True))
             self.assertIn(-118, [ln["amount"] for ln in found["not_in_books"]])
+            # The reasons for the profit add up to the ledger, with every module's records in it
+            start = (dt.date.today() - dt.timedelta(days=30)).isoformat()
+            review, booked = app.services["insights"].review(*key, start, today), app.services["reports"].profit(*key, start, today)
+            parts = {p["key"]: p["earned"] for p in review["parts"]}
+            self.assertEqual(review["net"], booked["net"])
+            self.assertAlmostEqual(sum(parts.values()) - sum(c["amount"] for c in review["costs"]), booked["net"], places=2)
+            self.assertAlmostEqual(sum(b["amount"] for b in review["bridge"]), review["net"] - review["compared"]["net"], places=2)
+            self.assertTrue(review["areas"]["cash"]["agrees"])
+            self.assertAlmostEqual(sum(r["extra"] for r in review["areas"]["production"]["rows"]), -parts["production"], delta=1)
+            self.assertTrue(review["areas"]["projects"]["rows"] and review["areas"]["transport"]["rows"])
             app.db.close()
             db = sqlite3.connect(path)
             rows = [(no.rpartition("-"), day) for no, day in db.execute("SELECT invoice_no, issue_date FROM fin_ar_invoices ORDER BY invoice_no")]

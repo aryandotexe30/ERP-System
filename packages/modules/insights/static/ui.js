@@ -1,7 +1,8 @@
-import { badge, bindPeriod, button, card, columnChart, empty, figures, html, list, money, period, periodBar, qty, query, rupees, rupeesShort, screens, signed, statement, table } from "./kit.js";
+import { badge, bindPeriod, button, card, columnChart, date, empty, figures, html, list, money, period, periodBar, qty, query, rupees, rupeesShort, screens, signed, statement, table } from "./kit.js";
 
 const BASE = "/api/v1/insights";
 const monthName = (key) => new Date(`${key}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short" });
+const over = (v) => html`<span class="${v > 0 && "late"}">${money(v)}</span>`;
 const percent = (v) => (v === null ? "–" : `${v}%`);
 
 // ── The company ─────────────────────────────────────────────────────────
@@ -122,13 +123,38 @@ const AREAS = {
     ["Item", (i) => html`${i.name}<span class="sub">${i.sku}</span>`], ["Received", (i) => qty(i.qty), "num"], ["Spent", (i) => money(i.spent), "num"], ["Rate before", (i) => (i.rate_before === null ? "–" : money(i.rate_before)), "num"], ["Rate now", (i) => money(i.rate), "num"],
     ["Change", (i) => (i.rise === null ? "–" : html`<span class="${i.rise > 0 && "late"}">${i.rise > 0 ? "+" : ""}${i.rise}%</span>`), "num"], ["Cost you", (i) => (i.effect === null ? "–" : money(i.effect)), "num"],
   ], a.rows, { search: "Find an item", export: "Buying rates", empty: "Nothing was received." }), { note: "Average rate before GST. In the last column, a minus is a saving." }),
+  orders: (a) => card("Orders to deliver", table([
+    ["Order", (o) => html`${o.no}<span class="sub">${o.customer}</span>`], ["Promised", (o) => (o.promised ? html`${date(o.promised)}<span class="sub">${o.late_days > 0 ? html`<span class="late">${o.late_days} days late</span>` : ""}</span>` : "–")],
+    ["Still to deliver", (o) => money(o.value), "num"], ["Cost today", (o) => money(o.cost), "num"], ["Will earn", (o) => (o.profit === null ? "Cost not known" : signed(o.profit, money)), "num"], ["Margin", (o) => percent(o.margin), "num"],
+  ], a.rows, { search: "Find an order", export: "Orders to deliver", empty: "Every order is delivered." }), { note: "Before GST and running costs. Cost is the average cost of your stock today, or the item's standard cost." }),
+  production: (a) => table([
+    ["Product", (i) => html`${i.name}<span class="sub">${i.sku}</span>`], ["Work orders", (i) => i.orders, "num"], ["Made", (i) => qty(i.made), "num"], ["Rejected", (i) => `${i.rejected_pct}%`, "num"], ["Planned cost", (i) => money(i.planned), "num"], ["Real cost", (i) => money(i.actual), "num"], ["Over plan", (i) => over(i.extra), "num"],
+    ["Material", (i) => over(i.over.material), "num"], ["Wages", (i) => over(i.over.labour), "num"], ["Machine", (i) => over(i.over.machine), "num"],
+  ], a.rows, { export: "Production cost" }),
+  projects: (a) => table([
+    ["Project", (p) => html`${p.name}<span class="sub">${p.no}</span>`], ["Status", (p) => badge(p.status)], ["Income expected", (p) => money(p.income), "num"], ["Spent so far", (p) => money(p.cost), "num"], ["Should earn", (p) => (p.internal ? "Own project" : signed(p.expected, money)), "num"], ["To invoice now", (p) => money(p.ready), "num"], ["Watch", (p) => p.alerts.join(". ") || "–"],
+  ], a.rows, { export: "Project results" }),
+  transport: (a) => table([
+    ["Vehicle", (v) => html`${v.reg_no}<span class="sub">${v.model}</span>`], ["Trips", (v) => v.trips, "num"], ["Distance", (v) => `${qty(v.km)} km`, "num"], ["Cost", (v) => money(v.total), "num"], ["Freight", (v) => money(v.freight), "num"], ["Left over", (v) => signed(v.left_over, money), "num"], ["Cost per km", (v) => (v.cost_per_km === null ? "–" : money(v.cost_per_km)), "num"], ["Km a litre", (v) => v.mileage ?? "–", "num"],
+  ], a.rows, { export: "Vehicle results" }),
 };
+const WORK = [["production", "Production"], ["projects", "Projects, as they stand today"], ["transport", "Transport"]];
 
 const areaTab = (name) => async (view) => {
   const r = await view.get(`/review${query()}`);
   const a = r.areas[name];
-  view.show(html`${periodBar()}${card(a.headline, a.points.length ? list(a.points) : html`<p class="muted">Nothing stands out.</p>`, { note: r.compared ? `${r.words}, compared with ${r.compared.words}` : r.words })}${AREAS[name](a)}`);
+  view.show(html`${periodBar()}${card(a.headline, a.points.length ? list(a.points) : html`<p class="muted">Nothing stands out.</p>`, { note: name === "orders" || name === "stock" ? "As it stands today" : r.compared ? `${r.words}, compared with ${r.compared.words}` : r.words })}${AREAS[name](a)}`);
   bindPeriod(view);
 };
 
-export const render = screens({ base: BASE, tabs: [["company", "Whole company", companyTab], ["products", "Products", areaTab("products")], ["customers", "Customers", areaTab("customers")], ["cash", "Cash", areaTab("cash")], ["stock", "Stock", areaTab("stock")], ["buying", "Buying", areaTab("buying")]] });
+async function workTab(view) {
+  const r = await view.get(`/review${query()}`);
+  const shown = WORK.filter(([name]) => r.areas[name]);
+  view.show(html`${periodBar()}${shown.map(([name, title]) => {
+    const a = r.areas[name];
+    return card(title, html`<p><b>${a.headline}</b></p>${a.points.length > 0 && list(a.points)}${AREAS[name](a)}`);
+  })}${!shown.length && card("Production, projects and transport", html`<p class="muted">Nothing was finished, spent or billed here in this period.</p>`)}`);
+  bindPeriod(view);
+}
+
+export const render = screens({ base: BASE, tabs: [["company", "Whole company", companyTab], ["products", "Products", areaTab("products")], ["customers", "Customers", areaTab("customers")], ["cash", "Cash", areaTab("cash")], ["stock", "Stock", areaTab("stock")], ["buying", "Buying", areaTab("buying")], ["orders", "Orders", areaTab("orders")], ["work", "Production and jobs", workTab]] });

@@ -153,7 +153,7 @@ def stock(db: Any, key: Any, today: dt.date) -> Dict[str, Any]:
         idle = max(ZERO, it["value"] * (1 - it["used"] / it["qty"])) if known else ZERO
         idle_total += idle
         rows.append({"id": it["id"], "name": it["name"], "sku": it["sku"], "uom": it["uom"], "qty": qty_float(it["qty"]), "value": money_float(it["value"]), "last_used": it["last_used"],
-                     "days": int(it["qty"] / it["used"] * KEEP_DAYS) if it["used"] > 0 else None, "idle": money_float(idle), "new": not known})
+                     "days": int(it["qty"] / it["used"] * KEEP_DAYS) if known and it["used"] > 0 else None, "idle": money_float(idle), "new": not known})
     rows.sort(key=lambda r: (-r["idle"], -r["value"]))
     points = []
     dead = [r for r in rows if not r["new"] and r["days"] is None]

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from packages.core.utils import money_float, to_decimal
 from packages.modules.books.ledger import span
-from packages.modules.insights import areas, company
+from packages.modules.insights import areas, company, jobs
 from packages.modules.insights.explain import ExplainMixin
 from packages.modules.insights.facts import PARTS, PRODUCTS, Facts
 from packages.modules.insights.periods import ZERO, compared_with, months_in
@@ -66,8 +66,19 @@ class InsightsService(ExplainMixin):
             "areas": {
                 "products": areas.products(old, new, months), "customers": areas.customers(old, new, months, unpaid, today.isoformat()),
                 "cash": areas.cash(self.services["books"], key, new, unpaid, today.isoformat()), "stock": areas.stock(self.db, key, today), "buying": areas.buying(self.db, key, old, new),
+                "orders": jobs.orders(self.db, key, today), **self._other_work(key, old, new),
             },
         }
+
+    def _other_work(self, key: Any, old: Optional[Facts], new: Facts) -> Dict[str, Any]:
+        """Parts of the business not every company has. Those without records are left out."""
+        s = self.services
+        found = {
+            "production": jobs.production(s["manufacturing"], self.db, key, new) if s.get("manufacturing") else None,
+            "projects": jobs.projects(s["projects"], key) if s.get("projects") else None,
+            "transport": jobs.transport(s["fleet"], key, old, new) if s.get("fleet") else None,
+        }
+        return {name: area for name, area in found.items() if area}
 
     def what_if(self, tid: str, cid: str, start: str, end: str, changes: Dict[str, Any]) -> Dict[str, Any]:
         first, last, _ = self._dates(start, end)
