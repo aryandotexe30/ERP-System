@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import secrets
 from typing import Any, Dict
 
 from packages.modules.dms_portals.common import Actor, dt
+from packages.modules.dms_portals.portal_accounts import PortalAccount
 
 
 def _file(name: str, content: str) -> Dict[str, str]:
@@ -49,3 +51,47 @@ def load_sample_data(svc: Any, tid: str, cid: str, who: Actor) -> Dict[str, Any]
         if suppliers and items:
             svc.create_price_request(tid, cid, who, {"title": "Stock for next month", "reply_by": soon(7), "vendor_ids": [s["id"] for s in suppliers[:3]], "items": [{"item_id": i["id"], "qty": 50} for i in items[:2]]})
     return {"status": "loaded", "invites": invites}
+
+
+def load_portal_activity(svc: Any, tid: str, cid: str, who: Actor) -> None:
+    """What customers and suppliers sent through their portals, for a made-up company only: it answers in their name.
+
+    Run it after load_sample_data. The logins it makes get a random password that nobody knows.
+    """
+    soon = lambda days: (dt.date.today() + dt.timedelta(days=days)).isoformat()  # noqa: E731
+    proc, sales = svc.services["procurement"], svc.services["sales"]
+
+    def sign_in(kind: str, party: Dict[str, Any], name: str) -> PortalAccount:
+        login = svc.invite(tid, cid, who, {"kind": kind, "party_id": party["id"], "full_name": name, "email": f"portal.{party['email']}"})
+        svc.accept_invitation(tid, login["invite"], secrets.token_urlsafe(24))
+        return PortalAccount(svc._row("dms_portal_accounts", tid, id=login["id"]), party)
+
+    with svc.db.transaction(tid):
+        customers, suppliers = (svc._parties(tid, cid, k) for k in ("customer", "supplier"))
+        items = svc._rows("inv_items", tid, "created_at", company_id=cid)
+        prices = svc.list_price_requests(tid, cid)["requests"]
+        if prices:
+            usual = sum(float(next(i for i in items if i["id"] == ln["item_id"])["standard_cost"]) * ln["qty"] for ln in prices[0]["lines"])
+            answers = ((1.02, 1800, 6, "Ready stock. Price holds for 15 days."), (0.97, 3200, 12, "Made to order. Test certificate with the lot."))
+            for asked, name, (rate, freight, days, notes) in zip(prices[0]["asked"], ("Demo Seller One", "Demo Seller Two"), answers):
+                seller = sign_in("supplier", suppliers[asked["vendor_id"]], name)
+                svc.reply_to_request(seller, prices[0]["id"], {"unit_price_total": round(usual * rate, -1), "freight_cost": freight, "lead_time_days": days, "notes": notes})
+
+        buyer = next((c for c in reversed(list(customers.values())) if c["email"]), None)
+        goods = next((i for i in items if float(i["selling_price"]) > 0), None)
+        if buyer and goods:
+            quote = sales.create_quotation(tid, cid, buyer["id"], [{"item_id": goods["id"], "description": goods["name"], "qty": 15, "unit_price": float(goods["selling_price"])}], actor_id=who.id, valid_until=soon(15))
+            svc.reply_to_quote(sign_in("customer", buyer, "Demo Buyer One"), quote["id"], {"response": "accepted", "note": "Please send with the next lorry, before the weekend if you can."})
+
+        coming = next((p for p in proc.list_pos(tid, cid) if p["status"] == "approved" and suppliers[p["vendor_id"]]["email"]), None)
+        seller = next((v for v in suppliers.values() if v["email"]), None)
+        if not coming and seller and items:
+            lines = [{"item_id": i["id"], "description": i["name"], "qty": 20, "unit_cost": float(i["standard_cost"]), "tax_rate": float(i["tax_rate"])} for i in items[:2]]
+            coming = proc.create_po(tid, cid, seller["id"], lines, expected_date=soon(2), actor_id=who.id)
+        if coming:
+            vendor = suppliers[coming["vendor_id"]]
+            login = svc._row("dms_portal_accounts", tid, email=f"portal.{vendor['email']}".lower())
+            sender = PortalAccount(login, vendor) if login else sign_in("supplier", vendor, "Demo Dispatcher One")
+            svc.reply_to_order(sender, coming["id"], {"response": "accepted", "promised_date": soon(2)})
+            svc.send_shipment(sender, coming["id"], {"ship_date": soon(0), "arrival_date": soon(2), "carrier": "Sample Roadlines", "tracking_no": "LR-DEMO-4471",
+                                                     "lines": [{"line_id": ln["id"], "qty": ln["to_send"]} for ln in svc.supplier_order(sender, coming["id"])["lines"]]})

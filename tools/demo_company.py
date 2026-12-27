@@ -19,7 +19,7 @@ from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.documents.india import gstin_check_digit
 from packages.modules.ai_assistant.demo import load_sample_data as research_samples
-from packages.modules.dms_portals.demo import load_sample_data as document_samples
+from packages.modules.dms_portals.demo import load_portal_activity, load_sample_data as document_samples
 from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
@@ -375,6 +375,7 @@ class Demo:
         self.number_in_date_order()
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
+            load_portal_activity(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
             # Nine months of notices were read as they came. The last few are still new.
             fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, self.user["owner"]))]
             marks = ", ".join("?" for _ in fresh) or "''"
@@ -451,6 +452,9 @@ class Demo:
             if qty:
                 self.sales.create_sales_order(*k, cust["id"], [{"item_id": i[sku], "qty": qty, "unit_price": self.price[sku]}], warehouse_id=self.main, enforce_credit_limit=False, actor_id=self.user["sales"])
         self.proc.create_po(*k, self.vendors["motor"]["id"], [{"item_id": i["BO-MOTOR1"], "description": "Motor 1HP", "qty": 80, "unit_cost": 2350, "tax_rate": 18}], actor_id=self.user["buyer"])  # waits for the owner
+        self.proc.ask_for_items(*k, self.user["stores"], {"department": "Stores", "note": "Running low before the festival orders", "needed_by": until, "items": [{"item_id": i["TR-FOOT"], "qty": 60}, {"item_id": i["TR-BALL50"], "qty": 40}]})
+        asked = self.proc.ask_for_items(*k, self.user["stores"], {"department": "Pump assembly", "note": "For the next batch of pumps", "items": [{"item_id": i["BO-MOTOR1"], "qty": 25}]})
+        self.proc.decide_requisition(*k, asked["id"], self.user["owner"], "approved")
         work = self.mfg.create_work_order(t, c, {"item_id": i["SA-CASING"], "qty": 20, "due_date": (dt.date.today() + dt.timedelta(days=4)).isoformat()}, self.user["owner"])
         self.mfg.release_work_order(t, c, work["id"], {}, self.user["owner"])
         self.mfg.issue_materials(t, c, work["id"], {}, self.user["stores"])
