@@ -176,7 +176,7 @@ async function returnsTab(view) {
   const { returns } = await view.get("/returns");
   view.show(card("Sent back to suppliers", table([
     ["Return", (r) => html`<b>${r.return_no}</b>`], ["Date", (r) => date(r.created_at)], ["Supplier", (r) => r.vendor_name], ["Item", (r) => r.item_name], ["Quantity", (r) => `${qty(r.qty)} ${r.uom}`, "num"],
-    ["Reason", (r) => r.reason || "–"], ["Debit note", (r) => r.debit_note_no], ["Credit with GST", (r) => money(r.grand_total), "num"],
+    ["Reason", (r) => r.reason || "–"], ["Debit note", (r) => r.debit_note_id && printLink("debit_note", r.debit_note_id, r.debit_note_no, "")], ["Credit with GST", (r) => money(r.grand_total), "num"],
   ], returns, { search: "Find a return or supplier", export: "Returns to suppliers", empty: "Nothing sent back. To return goods, open Goods received and choose Send back." })));
 }
 

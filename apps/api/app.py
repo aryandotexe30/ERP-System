@@ -331,8 +331,9 @@ class ERPApplication:
         if len(password) < 8:
             raise ValueError("Use a password of at least 8 characters")
         details = {"name": business, "legal_name": business, "gstin": d.get("gstin", ""), "state_code": field("state_code", "your state")}
-        tid = self.tenancy.ensure_default_tenant()["id"]
-        with self.db.transaction(tid):
+        with self.db.transaction("default"):
+            tid = self.tenancy.ensure_default_tenant()["id"]
+            self.db.lock_row("core_tenants", tid, tid)  # two people setting up at once: the second one is refused
             if not self._needs_setup():
                 raise PermissionError("This installation is already set up. Sign in instead.")
             company = next(iter(self.tenancy.list_companies(tid)), None)

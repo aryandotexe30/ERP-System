@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
@@ -44,6 +45,15 @@ class FirstRunTests(unittest.TestCase):
         self.assertFalse(self.call("GET", "/api/v1/setup")["needed"])
         self.call("POST", "/api/v1/setup", {**OWNER, "email": "other@example.in"}, expect=403)
         self.call("POST", "/api/v1/auth/login", {"email": "MEERA@example.in", "password": "Own-Pass-1"})
+
+    def test_two_people_setting_up_at_once_make_one_company(self) -> None:
+        def attempt(n):
+            return self.app.handle_api("POST", "/api/v1/setup", {}, {}, {**OWNER, "email": f"owner{n}@example.in"})[0]
+        with ThreadPoolExecutor(6) as pool:
+            answers = sorted(pool.map(attempt, range(6)))
+        self.assertEqual(answers, [200] + [403] * 5)
+        self.assertEqual(self.app.db.fetchone("SELECT COUNT(*) AS c FROM core_users")["c"], 1)
+        self.assertEqual(self.app.db.fetchone("SELECT COUNT(*) AS c FROM core_companies")["c"], 1)
 
     def test_sample_sign_in_is_offered_until_its_password_changes(self) -> None:
         self.app.seed_demo_data()
