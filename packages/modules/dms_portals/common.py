@@ -34,6 +34,12 @@ def iso_date(value: Any, label: str) -> str:
         raise ValueError(f"{label} must be a date like 2026-12-31") from None
 
 
+def long_date(iso: str) -> str:
+    """8 January 2027, for text that people read."""
+    day = dt.date.fromisoformat(iso)
+    return f"{day.day} {day:%B %Y}"
+
+
 def number(value: Any, label: str, above_zero: bool = False) -> Decimal:
     try:
         result = to_decimal(value)
@@ -130,4 +136,4 @@ class DmsBase:
         return {r["id"]: r for r in self._rows(table, tid, "name", company_id=cid)} if self.has_table(table) else {}
 
 
-__all__ = ["Actor", "DmsBase", "choice", "dt", "iso_date", "json", "new_id", "number", "required", "text", "to_decimal", "utc_now_iso"]
+__all__ = ["Actor", "DmsBase", "choice", "dt", "iso_date", "json", "long_date", "new_id", "number", "required", "text", "to_decimal", "utc_now_iso"]

@@ -1,7 +1,7 @@
 import { can, state } from "./api.js";
 import { GSTIN, STATES, stateName, whatsApp } from "./india.js";
 import { fillPrice, inUse, itemLines, lineTotals, nextCode, storeField, toLines } from "./order_lines.js";
-import { badge, button, card, changed, date, facts, figures, html, icon, money, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
+import { badge, button, card, changed, date, facts, figures, html, icon, money, notesLink, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
 
 const write = () => can("sales.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.delivered_qty));
@@ -116,7 +116,7 @@ const priced = (lines) => table([["Item", (l) => l.description], ["Quantity", (l
 async function quoteScreen(view, id) {
   const [q, { customers }] = await Promise.all([view.get(`/sales/quotations/${id}`), view.get("/sales/customers")]);
   const share = canOrder(q) && whatsApp(customers.find((c) => c.id === q.customer_id)?.phone, `Hello, here is our quote ${q.quote_no} from ${state.bootstrap.company.name}.\n${q.lines.map((l) => `${qty(l.qty)} x ${l.description}`).join("\n")}\nTotal with GST: ${money(q.grand_total)}${q.valid_until ? `\nValid until ${date(q.valid_until)}` : ""}`);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}${notesLink("quotation", id)}
       ${share && html`<a class="btn sm" href="${share}" target="_blank" rel="noopener">${icon("chat")}WhatsApp</a>`}${write() && canOrder(q) && button("Make it an order", "order", {}, "primary")}${q.order_id && button("Open the order", "opened", {}, "primary")}</div></div>
     ${facts([["Status", quoteBadge(q)], ["Date", date(q.created_at)], ["Valid until", date(q.valid_until)], ["Discount", Number(q.discount_pct) ? `${qty(q.discount_pct)}%` : ""], ["Before GST", money(q.subtotal)], ["GST", money(q.tax_total)], ["Total", html`<b>${money(q.grand_total)}</b>`]])}
     ${q.approval_status === "pending" && html`<div class="note">Someone else must approve this discount before the quote can become an order.${can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
@@ -183,7 +183,7 @@ async function orderScreen(view, id) {
   const o = orders.find((x) => x.id === id);
   const sent = deliveries.filter((d) => d.order_id === id);
   const canCancel = o.status !== "cancelled" && !o.lines.some((l) => Number(l.delivered_qty) > 0);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
       ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
@@ -239,7 +239,7 @@ function customerForm(view, customers, customer) {
 async function customerScreen(view, id) {
   const [{ customers }, { orders }, ar] = await Promise.all([view.get("/sales/customers"), view.get("/sales/orders"), can("finance.read") ? view.maybe("/finance/ar/invoices") : null]);
   const c = customers.find((x) => x.id === id);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${c.name}</h3><p>${c.code}</p></div><div class="actions">${button("All customers", "back")}${write() && button("Change", "edit")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${c.name}</h3><p>${c.code}</p></div><div class="actions">${button("All customers", "back")}${notesLink("customer", id)}${write() && button("Change", "edit")}</div></div>
       ${facts([["Owes you", money(c.outstanding)], ["Credit limit", Number(c.credit_limit) ? money(c.credit_limit) : "None"], ["Phone", c.phone && html`<a href="tel:${c.phone}">${c.phone}</a>`], ["Email", c.email], ["GSTIN", c.gstin], ["State", stateName(c.state_code)], ["Days to pay", c.payment_terms_days], ["Billing address", c.billing_address], ["Status", !Number(c.is_active) && badge("inactive", "Not active")]])}</section>
     <div class="grid-2">${ar && card("Invoices", table([["Invoice", (i) => html`${printLink("invoice", i.id, i.invoice_no, "")}`], ["Date", (i) => date(i.issue_date)], ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "Credit" : money(i.balance_due)), "num"]], ar.invoices.filter((i) => i.customer_id === id), "No invoices yet."))}
       ${card("Orders", table([["Order", (o) => button(o.order_no, "order", { id: o.id })], ["Date", (o) => date(o.order_date)], ["Total", (o) => money(o.grand_total), "num"], ["Status", soBadge]], orders.filter((o) => o.customer_id === id), "No orders yet."))}</div>`);

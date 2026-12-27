@@ -4,7 +4,7 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from packages.modules.dms_portals import channels
-from packages.modules.dms_portals.common import Actor, choice, dt, json, new_id, required, text, to_decimal, utc_now_iso
+from packages.modules.dms_portals.common import Actor, choice, dt, json, long_date, new_id, required, text, to_decimal, utc_now_iso
 from packages.modules.dms_portals.documents import DocumentsMixin
 
 
@@ -283,5 +283,4 @@ class NotificationsMixin(DocumentsMixin):
             told = {r["user_id"] for r in self._rows("dms_notifications", tid, event="document_expiring", ref_id=ref)}
             ids = [u["id"] for u in managers if u["id"] not in told and self._may_read(self.actor(u), folders, doc, links)]
             if ids:
-                day = dt.date.fromisoformat(doc["expiry_date"])
-                self.notice(tid, cid, "document_expiring", {"title": doc["title"], "date": f"{day.day} {day:%B %Y}"}, user_ids=ids, link=f"#/module/documents/all?open={doc['id']}", ref_id=ref)
+                self.notice(tid, cid, "document_expiring", {"title": doc["title"], "date": long_date(doc["expiry_date"])}, user_ids=ids, link=f"#/module/documents/all?open={doc['id']}", ref_id=ref)

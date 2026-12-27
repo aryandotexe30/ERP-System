@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from packages.modules.dms_portals.common import choice, dt, iso_date, json, new_id, number, required, text, to_decimal, utc_now_iso
+from packages.modules.dms_portals.common import choice, dt, iso_date, json, long_date, new_id, number, required, text, to_decimal, utc_now_iso
 from packages.modules.dms_portals.documents import PRIVATE, decode_file
 from packages.modules.dms_portals.notifications import rupees
 from packages.modules.dms_portals.portal_accounts import PortalAccount, PortalAccountsMixin
@@ -64,10 +64,11 @@ class PortalViewsMixin(PortalAccountsMixin):
             invoices, orders = self.customer_invoices(me), self.customer_orders(me)
             due = [i for i in invoices if i["balance_due"] > 0 and i["kind"] != "credit_note"]
             statement = self.customer_statement(me)
+            still_open = [o for o in orders if o["state"] not in ("delivered", "cancelled")]
             return {**base, "balance": statement["closing"], "overdue": round(sum(i["balance_due"] for i in due if i["overdue"]), 2), "invoices_due": due[:5],
-                    "open_orders": [o for o in orders if o["state"] != "delivered"][:5], "quotes_waiting": sum(1 for q in self.customer_quotes(me) if q["can_reply"])}
+                    "open_orders": still_open[:5], "open_count": len(still_open), "quotes_waiting": sum(1 for q in self.customer_quotes(me) if q["can_reply"])}
         orders, payments = self.supplier_orders(me), self.supplier_payments(me)
-        return {**base, "to_answer": sum(1 for o in orders if not o["reply"] and o["status"] != "billed"), "price_requests": sum(1 for r in self.supplier_requests(me) if r["can_reply"]),
+        return {**base, "to_answer": sum(1 for o in orders if not o["reply"] and o["open"]), "price_requests": sum(1 for r in self.supplier_requests(me) if r["can_reply"] and not r["reply"] and r["state"] != "declined"),
                 "to_deliver": sum(1 for o in orders if o["open"]), "owed": round(sum(b["balance_due"] for b in payments["bills"]), 2)}
 
     def portal_documents(self, me: PortalAccount) -> List[Dict[str, Any]]:
@@ -386,7 +387,7 @@ class PortalViewsMixin(PortalAccountsMixin):
             self._insert("dms_po_replies", {"tenant_id": me.tenant_id, "company_id": me.company_id, "po_id": po["id"], "vendor_id": me.party_id, "response": response, "promised_date": promised, "note": note,
                                             "replied_by": me.name, "created_at": utc_now_iso()})
             self._log(me.tenant_id, me.actor, f"po_{response}", "purchase_order", po["id"], {"promised_date": promised, "note": note})
-            told = "Accepted" + (f", delivery on {promised}" if promised else "") if response == "accepted" else "Question"
+            told = "Accepted" + (f", delivery on {long_date(promised)}" if promised else "") if response == "accepted" else "Question"
             self._tell_staff(me, "portal_order", {"number": po["po_no"], "text": f"{told}. {note}".strip()}, po["id"])
         return self.supplier_order(me, po_id)
 
@@ -418,7 +419,7 @@ class PortalViewsMixin(PortalAccountsMixin):
                    "ship_date": ship, "arrival_date": arrive, "carrier": text(data.get("carrier"), 120), "tracking_no": text(data.get("tracking_no"), 120), "lines_json": lines, "created_by": me.actor, "created_at": utc_now_iso()}
             self._insert("dms_asns", row)
             self._log(me.tenant_id, me.actor, "shipment_sent", "purchase_order", order["id"], {"asn_no": row["asn_no"]})
-            self._tell_staff(me, "portal_shipment", {"number": order["po_no"], "date": arrive}, row["id"])
+            self._tell_staff(me, "portal_shipment", {"number": order["po_no"], "date": long_date(arrive)}, row["id"])
         return self.supplier_order(me, po_id)
 
     # ── Supplier: invoices and payments ────────────────────────────────────

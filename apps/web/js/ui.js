@@ -1,5 +1,5 @@
 // Shared interface kit for the core screens and every module. How to use it: apps/web/UI_GUIDE.md.
-import { escapeHtml, fmtMoney, toast } from "./api.js";
+import { escapeHtml, fmtMoney, state, toast } from "./api.js";
 import { iconMarkup } from "./icons.js";
 
 // ── Markup ──────────────────────────────────────────────────────────────
@@ -233,6 +233,10 @@ export const confirmAction = (title, note, submit, onSubmit) => openForm({ title
 export const printLink = (doc, id, label = "Print", look = "btn sm") =>
   html`<a class="${look}" href="/print.html?${new URLSearchParams({ doc, id })}" target="_blank" rel="noopener">${label}</a>`;
 
+/** Opens the notes and attached files of a record, when Documents is switched on. The types are in dms_portals/records.py. */
+export const notesLink = (type, id) => (state.bootstrap?.nav_items || []).some((n) => n.id === "inbox")
+  && html`<button type="button" class="btn sm" data-notes-type="${type}" data-notes-id="${id}">Notes and files</button>`;
+
 /** Show a printable sheet with a Print button. */
 export function openSheet(body) {
   const dialog = document.createElement("dialog");
@@ -373,6 +377,8 @@ export function startUi() {
   document.addEventListener("click", (e) => {
     const el = e.target.closest?.("[data-export]");
     if (el) exportTable(el);
+    const notes = e.target.closest?.("[data-notes-type]")?.dataset;
+    if (notes) import("/modules/dms_portals/record.js").then((m) => m.openRecord(notes.notesType, notes.notesId)).catch((err) => toast(err.message, "error"));
   });
   const tip = document.createElement("div");
   tip.className = "tip hidden";

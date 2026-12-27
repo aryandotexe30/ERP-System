@@ -62,6 +62,7 @@ For a single screen without tabs, use `screens({ base: BASE, screen: myScreen })
 - **Forms**: `openForm`. Field types are `text`, `number`, `date`, `select`, `checkbox`, `textarea`, and other HTML input types. Also `help`, `wide`, `placeholder`, `pattern` with `patternHelp`, and `rows` for repeating lines. `live(data)` shows a running total and `onChange(name, scope)` fills in fields.
 - **Before something hard to undo**: `confirmAction(title, note, button, run)`.
 - **Printing**: `openSheet(html)`.
+- **Notes and files of a record**: `notesLink("sales_order", id)` shows the button when Documents is switched on. A module adds its own kinds with `services["dms"].register_record_type(...)`.
 - **India**: `/js/india.js` has the states, GST rates, GSTIN pattern and amounts in words.
 
 `badge` knows the usual statuses. Add a new one to `TONES` in `ui.js` when it should not be blue.
