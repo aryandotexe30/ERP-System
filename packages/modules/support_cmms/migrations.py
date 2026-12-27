@@ -153,7 +153,7 @@ CMMS_MIGRATIONS: List[Tuple[str, str]] = [
             visits_per_year INTEGER NOT NULL DEFAULT 0,
             checklist TEXT NOT NULL DEFAULT '[]',
             policy_id TEXT,
-            status TEXT NOT NULL DEFAULT 'draft', -- draft|active|cancelled; expiry follows from end_on
+            status TEXT NOT NULL DEFAULT 'draft', -- draft|active|cancelled, and expiry follows from end_on
             renewed_from TEXT,
             cancel_reason TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
@@ -191,7 +191,7 @@ CMMS_MIGRATIONS: List[Tuple[str, str]] = [
             contract_id TEXT,
             every_n INTEGER NOT NULL DEFAULT 0, -- 0 when only a meter triggers it
             every_unit TEXT NOT NULL DEFAULT 'months', -- days|weeks|months
-            basis TEXT NOT NULL DEFAULT 'done', -- done: count from the day it was done; fixed: keep to the calendar
+            basis TEXT NOT NULL DEFAULT 'done', -- done: count from the day it was done, fixed: keep to the calendar
             next_due_on TEXT,
             end_on TEXT,
             point_id TEXT,               -- the meter, when hours or cycles trigger it
