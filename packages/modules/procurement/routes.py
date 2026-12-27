@@ -25,6 +25,16 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             d.get("msme_reg_no", ""), int(d.get("payment_terms_days", 30)),
         )
 
+    @router.get("/api/v1/procurement/requisitions", permission="procurement.read", tags=["Procurement"])
+    def list_prs(req: Request) -> Any:
+        return {"requisitions": svc.list_requisitions(req.tenant_id, _cid(req))}
+
+    @router.post("/api/v1/procurement/requisitions", permission="procurement.write", tags=["Procurement"])
+    def create_pr(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.create_requisition(req.tenant_id, _cid(req), d["items"], user["id"], d.get("department", "Procurement"), d.get("source", "manual"))
+
     @router.post("/api/v1/procurement/requisitions/auto-reorder", permission="procurement.write", tags=["Procurement"])
     def auto_pr(req: Request) -> Any:
         user = req.require_user()
@@ -53,20 +63,38 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def create_po(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
+        tenant = services["tenancy"].get_tenant(req.tenant_id) or {}
+        settings = tenant.get("settings") or {}
+        threshold = float(settings.get("po_approval_threshold", 100000.0))
+        rule_row = svc.db.fetchone(
+            "SELECT MIN(min_amount) AS min_amt FROM core_approval_rules "
+            "WHERE tenant_id = ? AND entity_type = 'purchase_order' AND is_active = 1",
+            (req.tenant_id,),
+        )
+        if rule_row and rule_row.get("min_amt") is not None:
+            threshold = min(threshold, float(rule_row["min_amt"]))
+        if "approval_threshold" in d and "procurement.override_approval_threshold" in (user.get("permissions") or []):
+            threshold = float(d["approval_threshold"])
         return svc.create_po(
             req.tenant_id, _cid(req), d["vendor_id"], d["lines"],
             expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"),
-            approval_threshold=float(d.get("approval_threshold", 100000)), actor_id=user["id"],
+            approval_threshold=threshold, actor_id=user["id"],
+            requisition_id=d.get("requisition_id"),
         )
 
     @router.post("/api/v1/procurement/grns", permission="procurement.write", tags=["Procurement"])
     def receive_grn(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
+        tenant = services["tenancy"].get_tenant(req.tenant_id) or {}
+        settings = tenant.get("settings") or {}
+        tolerance = float(settings.get("grn_tolerance_pct", 5.0))
+        if "tolerance_pct" in d and "procurement.override_tolerance" in (user.get("permissions") or []):
+            tolerance = float(d["tolerance_pct"])
         try:
             return svc.receive_grn(
                 req.tenant_id, _cid(req), d["po_id"], d["warehouse_id"], d["lines"],
-                qc_hold=bool(d.get("qc_hold", False)), tolerance_pct=float(d.get("tolerance_pct", 5.0)),
+                qc_hold=bool(d.get("qc_hold", False)), tolerance_pct=tolerance,
                 actor_id=user["id"],
             )
         except ValueError as exc:

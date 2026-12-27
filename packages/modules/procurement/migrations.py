@@ -164,5 +164,12 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
             created_at TEXT NOT NULL
         );
         """,
-    )
+    ),
+    (
+        "proc_002_requisition_and_grn_links",
+        """
+        ALTER TABLE proc_po_lines ADD COLUMN requisition_id TEXT;
+        ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
+        """,
+    ),
 ]
