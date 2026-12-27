@@ -611,6 +611,8 @@ class SalesCRMPOSService:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rid, tenant_id, company_id, rno, sale["order_id"], sale["invoice_id"], customer_id, cname, item_id, warehouse_id, str(amount), str(price), reason, cn["id"], utc_now_iso()),
             )
+            if sale["invoice_id"] and self.finance.get_ar_invoice(tenant_id, sale["invoice_id"])["balance_due"] > 0:
+                self.finance.use_credit(tenant_id, company_id, cn["id"], sale["invoice_id"], actor_id=actor_id)
             row = self.db.fetchone("SELECT * FROM sales_rmas WHERE tenant_id = ? AND id = ?", (tenant_id, rid))
             assert row is not None
         self.events.publish(events_schema.SALES_RMA_PROCESSED, row, tenant_id=tenant_id)

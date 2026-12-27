@@ -109,6 +109,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             actor_id=user["id"],
         )
 
+    @router.post("/api/v1/finance/credits/use", permission="finance.write", tags=["Finance"])
+    def use_credit(req: Request) -> Any:
+        d = req.json_dict()
+        amount = float(d["amount"]) if d.get("amount") not in (None, "") else None
+        return svc.use_credit(req.tenant_id, _cid(req), d["note_id"], d["target_id"], amount, req.require_user()["id"])
+
     @router.get("/api/v1/finance/payments", permission="finance.read", tags=["Finance"])
     def list_payments(req: Request) -> Any:
         rows = svc.db.fetchall("SELECT * FROM fin_payments WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT 100", (req.tenant_id, _cid(req)))
