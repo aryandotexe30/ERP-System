@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Document</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/print.css">
+</head>
+<body>
+  <nav id="bar" class="bar" hidden>
+    <button type="button" id="print" class="main">Print or save as PDF</button>
+    <a id="whatsapp" target="_blank" rel="noopener" hidden>Message on WhatsApp</a>
+    <label id="copy-box" hidden>Copy <select id="copy">
+      <option>Original for recipient</option><option>Duplicate for transporter</option><option>Triplicate for supplier</option></select></label>
+    <button type="button" id="close">Close</button>
+  </nav>
+  <aside id="hints" class="hints" hidden></aside>
+  <main id="page" class="page" aria-busy="true"><p class="loading">Preparing the document…</p></main>
+  <script type="module" src="/js/print.js"></script>
+</body>
+</html>

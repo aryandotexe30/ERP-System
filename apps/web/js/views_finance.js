@@ -1,7 +1,7 @@
 import { can, state } from "./api.js";
-import { lineTotals } from "./order_lines.js";
-import { badge, button, card, date, daysUntil, dueNote, figures, html, icon, money, openForm, openSheet, qty, rupees, screens, statement, table, today, words } from "./ui.js";
-import { GST_RATES, amountInWords } from "./india.js";
+import { inUse, lineTotals } from "./order_lines.js";
+import { badge, button, card, date, daysUntil, dueNote, figures, html, icon, money, openForm, openSheet, printLink, rupees, screens, sentence, statement, table, today, words } from "./ui.js";
+import { GST_RATES, whatsApp } from "./india.js";
 
 const MODES = [["bank_transfer", "Bank transfer"], ["upi", "UPI"], ["cash", "Cash"], ["cheque", "Cheque"], ["card", "Card"]];
 const write = () => can("finance.write");
@@ -10,12 +10,12 @@ const STATUS = { open: "Unpaid", partial: "Part paid", paid: "Paid" };
 const payBadge = (x) => (isDue(x) && daysUntil(x.due_date) < 0 ? badge("overdue", "Late") : badge(x.status, STATUS[x.status]));
 const dueCell = (x) => html`${date(x.due_date)}${isDue(x) && html`<span class="sub">${dueNote(x.due_date)}</span>`}`;
 
-/** A WhatsApp message to a customer about a late invoice. Opens WhatsApp for the user to send. */
+/** A WhatsApp message to a customer about an unpaid invoice. Opens WhatsApp for the user to send. */
 export function remindLink(inv, customer, company) {
-  const digits = String(customer?.phone || "").replace(/\D/g, "");
-  if (digits.length < 10) return "";
-  const text = `Hello, this is a reminder from ${company.name}. Invoice ${inv.invoice_no} for ${rupees(inv.balance_due)} was due on ${date(inv.due_date)}. Please let us know when we can expect the payment. Thank you.`;
-  return `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${encodeURIComponent(text)}`;
+  const late = daysUntil(inv.due_date) < 0;
+  return whatsApp(customer?.phone, late
+    ? `Hello, this is a reminder from ${company.name}. Invoice ${inv.invoice_no} for ${rupees(inv.balance_due)} was due on ${date(inv.due_date)}. Please let us know when we can expect the payment. Thank you.`
+    : `Hello from ${company.name}. Your invoice ${inv.invoice_no} is ready. ${rupees(inv.balance_due)} is due by ${date(inv.due_date)}. Thank you for your business.`);
 }
 
 function paymentForm(view, { title, balance, fixed, submit }) {
@@ -78,7 +78,7 @@ async function invoiceForm(view) {
   if (!customers.length) throw new Error("Add a customer in Sales first.");
   openForm({
     title: "Invoice for a service", submit: "Create invoice", note: "For repairs, installation, rent and other work. To sell stock, make a sales order so that stock goes down too.",
-    fields: [{ name: "customer_id", label: "Customer", type: "select", required: true, options: customers.map((c) => [c.id, c.name]) }, { name: "issue_date", label: "Invoice date", type: "date", required: true, value: today() }, { name: "due_date", label: "Payment due", type: "date", help: "30 days if left empty" },
+    fields: [{ name: "customer_id", label: "Customer", type: "select", required: true, options: inUse(customers).map((c) => [c.id, c.name]) }, { name: "issue_date", label: "Invoice date", type: "date", required: true, value: today() }, { name: "due_date", label: "Payment due", type: "date", help: "30 days if left empty" },
       freeLines("unit_price", [{ name: "hsn_sac", label: "SAC code", placeholder: "9987" }])],
     live: (d) => html`<b>${money(lineTotals(d.lines, "unit_price").total)}</b> <span class="muted">with GST</span>`,
     onSubmit: async (d) => {
@@ -97,7 +97,7 @@ async function billEntryForm(view) {
   const costs = accounts.filter((a) => a.account_type === "expense");
   openForm({
     title: "Bill for an expense", submit: "Save bill", note: "For rent, electricity, transport and services. For goods, enter the bill from the goods receipt in Purchases.",
-    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: vendors.map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0 },
+    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0 },
       freeLines("unit_cost", [{ name: "account_code", label: "Kind of cost", type: "select", required: true, options: costs.map((a) => [a.code, a.name]) }])],
     live: (d) => html`<b>${money(lineTotals(d.lines, "unit_cost").total)}</b> <span class="muted">with GST, before TDS</span>`,
     onSubmit: async (d) => {
@@ -114,43 +114,21 @@ async function invoicesTab(view) {
   const [{ invoices }, buyers] = await Promise.all([view.get("/ar/invoices"), can("sales.read") ? view.api("/api/v1/sales/customers").catch(() => null) : null]);
   const customer = (inv) => buyers?.customers.find((c) => c.id === inv.customer_id);
   view.show(card("Invoices", table([
-    ["Invoice", (i) => button(i.invoice_no, "print", { id: i.id })],
-    ["Customer", (i) => html`${i.customer_name}${i.invoice_type !== "tax_invoice" && html`<span class="sub">${words(i.invoice_type)}</span>`}`],
-    ["Date", (i) => date(i.issue_date)], ["Due", dueCell],
+    ["Invoice", (i) => printLink("invoice", i.id, i.invoice_no, "")],
+    ["Customer", (i) => html`${i.customer_name}${i.invoice_type !== "tax_invoice" && html`<span class="sub">${sentence(i.invoice_type)}</span>`}`],
+    ["Date", (i) => date(i.issue_date)], ["Due", (i) => (i.invoice_type === "credit_note" ? "–" : dueCell(i))],
     ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "–" : money(i.balance_due)), "num"],
     ["Status", (i) => (i.invoice_type === "credit_note" ? badge("credit", "Credit note") : payBadge(i))],
     ["", (i) => {
-      const remind = isDue(i) && i.invoice_type !== "credit_note" && daysUntil(i.due_date) < 0 && remindLink(i, customer(i), state.bootstrap.company);
-      return html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}Remind</a>`}${write() && isDue(i) && i.invoice_type !== "credit_note" && button("Record payment", "pay", { id: i.id })}`;
+      const remind = isDue(i) && i.invoice_type !== "credit_note" && remindLink(i, customer(i), state.bootstrap.company);
+      return html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}${daysUntil(i.due_date) < 0 ? "Remind" : "WhatsApp"}</a>`}${write() && isDue(i) && i.invoice_type !== "credit_note" && button("Record payment", "pay", { id: i.id })}`;
     }, "do"],
   ], invoices, { search: "Find an invoice or customer", export: "Invoices", empty: "No invoices yet. Delivering a sales order or billing at the counter creates one." }),
-    { note: "Click an invoice number to see and print it", actions: write() && html`${can("sales.read") && button("Invoice for a service", "create")}${can("sales.write") && html`<a class="btn sm btn-primary" href="#/sales/orders?do=create">Sell stock</a>`}` }));
+    { note: "Click an invoice number to print it or save it as a PDF", actions: write() && html`${can("sales.read") && button("Invoice for a service", "create")}${can("sales.write") && html`<a class="btn sm btn-primary" href="#/sales/orders?do=create">Sell stock</a>`}` }));
   view.actions = {
     pay: ({ id }) => payInvoice(view, invoices.find((i) => i.id === id)),
     create: () => invoiceForm(view),
-    print: ({ id }) => printInvoice(view, invoices.find((i) => i.id === id)),
   };
-}
-
-async function printInvoice(view, inv) {
-  const [doc, stock] = await Promise.all([view.get(`/ar/invoices/${inv.id}/einvoice-payload`), can("inventory.read") ? view.api("/api/v1/inventory/items").catch(() => null) : null]);
-  const { company } = state.bootstrap;
-  const place = company.address || {};
-  const hsn = (line) => line.HsnCd || stock?.items.find((i) => i.name === line.PrdDesc)?.hsn_sac || "";
-  const titles = { credit_note: "Credit note", debit_note: "Debit note", proforma: "Proforma invoice" };
-  const v = doc.ValDtls;
-  openSheet(html`
-    <header><div><h2>${company.legal_name || company.name}</h2><div>${[place.line1, place.city, place.state, place.pincode].filter(Boolean).join(", ")}</div><div>GSTIN ${company.tax_id}</div></div>
-      <div class="num"><h2>${titles[inv.invoice_type] || "Tax invoice"}</h2><div>${inv.invoice_no}</div><div>${date(inv.issue_date)}</div></div></header>
-    <div class="parties"><div>Billed to<br><b>${inv.customer_name}</b>${inv.customer_gstin && html`<br>GSTIN ${inv.customer_gstin}`}<br>Place of supply: state code ${inv.place_of_supply}</div><div class="num">Payment due<br><b>${date(inv.due_date)}</b></div></div>
-    <div class="table-wrap"><table><thead><tr><th>Item</th><th>HSN</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>
-      <tbody>${doc.ItemList.map((l) => html`<tr><td>${l.PrdDesc}</td><td>${hsn(l)}</td><td class="num">${qty(l.Qty)}</td><td class="num">${money(l.UnitPrice)}</td><td class="num">${money(l.AssAmt)}</td><td class="num">${qty(l.GstRt)}%</td><td class="num">${money(l.TotItemVal)}</td></tr>`)}</tbody></table></div>
-    <table class="sums"><tbody><tr><td>Taxable value</td><td class="num">${money(v.AssVal)}</td></tr>
-      ${v.IgstVal > 0 ? html`<tr><td>IGST</td><td class="num">${money(v.IgstVal)}</td></tr>` : html`<tr><td>CGST</td><td class="num">${money(v.CgstVal)}</td></tr><tr><td>SGST</td><td class="num">${money(v.SgstVal)}</td></tr>`}
-      <tr class="total"><td>Total</td><td class="num">${money(v.TotInvVal)}</td></tr>${Number(inv.paid_amount) > 0 && html`<tr><td>Received</td><td class="num">${money(inv.paid_amount)}</td></tr><tr><td><b>Balance due</b></td><td class="num"><b>${money(inv.balance_due)}</b></td></tr>`}</tbody></table>
-    <p class="mt-16">${amountInWords(v.TotInvVal)}</p>
-    ${inv.irn && html`<p class="small mt-12">IRN ${inv.irn}<br>Acknowledgement ${inv.irp_ack_no}, ${inv.irp_ack_date}</p>`}
-    <p class="num" style="margin-top:56px">For ${company.legal_name || company.name}<br><br><br>Authorised signatory</p>`);
 }
 
 const MATCH = { "3way_matched": ["matched", "Matches order and receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
@@ -169,10 +147,10 @@ async function paymentsTab(view) {
   const [{ payments }, { invoices }, { bills }] = await Promise.all([view.get("/payments"), view.get("/ar/invoices"), view.get("/ap/bills")]);
   const against = (p) => invoices.find((i) => i.id === p.invoice_id) || bills.find((b) => b.id === p.bill_id) || {};
   view.show(card("Payments", table([
-    ["Payment", (p) => html`<b>${p.payment_no}</b>`], ["Date", (p) => date(p.payment_date)], ["Party", (p) => against(p).customer_name || against(p).vendor_name || words(p.party_type)],
-    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${words(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
+    ["Payment", (p) => printLink("receipt", p.id, p.payment_no, "")], ["Date", (p) => date(p.payment_date)], ["Party", (p) => against(p).customer_name || against(p).vendor_name || words(p.party_type)],
+    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${MODES.find(([m]) => m === p.payment_mode)?.[1] || sentence(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
     ["Received", (p) => p.direction === "inbound" && money(p.amount), "num"], ["Paid out", (p) => p.direction === "outbound" && money(p.amount), "num"],
-  ], payments, { search: "Find a payment", export: "Payments", empty: "No payments recorded yet." }), { note: "The latest 100" }));
+  ], payments, { search: "Find a payment", export: "Payments", empty: "No payments recorded yet." }), { note: "The latest 100. Click a number to print the receipt" }));
 }
 
 // ── GST ─────────────────────────────────────────────────────────────────
@@ -194,7 +172,7 @@ async function ledgerTab(view) {
   const [{ journals }, tb] = await Promise.all([view.get("/journals"), view.get("/reports/trial-balance")]);
   view.show(html`
     ${card("Account balances", html`${table([
-      ["Account", (a) => html`${a.account_name}<span class="sub">${a.account_code}</span>`], ["Type", (a) => words(a.account_type)],
+      ["Account", (a) => html`${a.account_name}<span class="sub">${a.account_code}</span>`], ["Type", (a) => sentence(a.account_type)],
       ["Debit", (a) => money(a.debit), "num"], ["Credit", (a) => money(a.credit), "num"], ["Balance", (a) => html`<b>${money(a.balance)}</b>`, "num"],
     ], tb.accounts, { search: "Find an account", export: "Trial balance" })}
       <div class="mt-12">${statement([["Total debits", tb.total_debit], ["Total credits", tb.total_credit, "total"]])}</div>`, { actions: tb.balanced ? badge("matched", "Debits equal credits") : badge("variance", "Debits and credits differ") })}

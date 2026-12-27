@@ -1,10 +1,13 @@
 // Billing counter. A bill is saved in this browser first and then sent, so billing carries on when the connection drops.
 import { api, can, state, toast } from "./api.js";
-import { button, card, dateTime, empty, html, icon, money, openSheet, qty, screens, sentence, table } from "./ui.js";
+import { stores } from "./order_lines.js";
+import { returnForm } from "./views_sales.js";
+import { button, card, dateTime, empty, html, icon, money, openSheet, printLink, qty, screens, sentence, table } from "./ui.js";
 
 const QUEUE_KEY = "erp_offline_pos_queue";
 const SHELF_KEY = "erp_counter_shelf";
-const MODES = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card"]];
+const STORE_KEY = "erp_counter_store";
+const MODES = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card"], ["credit", "On credit"]];
 
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
 const queue = () => load(QUEUE_KEY, []);
@@ -58,7 +61,7 @@ function receipt(title, when, items, mode) {
   const t = totals(items);
   openSheet(html`<header><div><h2>${company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
     <table class="mt-12"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${items.map((l) => html`<tr><td>${l.name}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.qty * l.unit_price)}</td></tr>`)}</tbody></table>
-    <table class="sums"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr><tr><td>Paid by</td><td class="num">${mode === "upi" ? "UPI" : sentence(mode)}</td></tr></tbody></table><p class="mt-16">Thank you. Please come again.</p>`);
+    <table class="sums"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr><tr><td>Paid by</td><td class="num">${MODES.find(([id]) => id === mode)?.[1] || sentence(mode)}</td></tr></tbody></table><p class="mt-16">Thank you. Please come again.</p>`);
 }
 
 const cart = new Map(); // item id → quantity, kept while the page is open
@@ -67,11 +70,15 @@ async function counter(view) {
   let shelf;
   let offline = false;
   try {
-    const [{ items }, { warehouses }, { customers }] = await Promise.all([view.get("/inventory/items"), view.get("/inventory/warehouses"), view.get("/sales/customers")]);
+    // The counter sells from one shop, so it shows only the stock that is there.
+    const shops = stores((await view.get("/inventory/warehouses")).warehouses);
+    if (!shops.length) throw new Error("Add a warehouse in Stock first.");
+    const shop = shops.find((w) => w.id === localStorage.getItem(STORE_KEY)) || shops[0];
+    const [{ items }, { customers }] = await Promise.all([view.get(`/inventory/items?warehouse_id=${encodeURIComponent(shop.id)}`), view.get("/sales/customers")]);
     shelf = {
-      warehouse: (warehouses.find((w) => w.warehouse_type === "standard") || warehouses[0] || {}).id || "",
-      customers: customers.map((c) => ({ id: c.id, name: c.name })),
-      items: items.filter((i) => Number(i.selling_price) > 0).map((i) => ({ id: i.id, name: i.name, sku: i.sku, barcode: i.barcode, uom: i.uom, price: Number(i.selling_price), tax_rate: Number(i.tax_rate), available: i.available })),
+      warehouse: shop.id, shops: shops.map((w) => [w.id, w.name]),
+      customers: customers.filter((c) => Number(c.is_active)).map((c) => ({ id: c.id, name: c.name })),
+      items: items.filter((i) => Number(i.selling_price) > 0 && Number(i.is_active) && Number(i.can_be_sold)).map((i) => ({ id: i.id, name: i.name, sku: i.sku, barcode: i.barcode, uom: i.uom, price: Number(i.selling_price), tax_rate: Number(i.tax_rate), available: i.available })),
     };
     localStorage.setItem(SHELF_KEY, JSON.stringify(shelf));
   } catch (err) {
@@ -86,11 +93,12 @@ async function counter(view) {
     ${waiting.length > 0 && html`<div class="card"><div class="card-head"><div><h3>${waiting.length} ${waiting.length === 1 ? "bill" : "bills"} not sent yet</h3><p>Saved on this device</p></div>${button("Send now", "send", {}, "primary")}</div>
       ${table([["Bill", (b) => b.items.map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (b) => money(totals(b.items).total), "num"], ["Why", (b) => (b.error ? html`<span class="late">${b.error}</span>` : "Waiting for the connection")], ["", (b) => b.error && button("Discard", "discard", { id: b.client_txn_id }), "do"]], waiting)}</div>`}
     <div class="counter">
-      <section class="card">${shelf.items.length ? html`<label class="search" style="max-width:none">${icon("search")}<span class="sr-only">Find or scan an item</span><input id="scan" type="search" placeholder="Scan a barcode or type a name" autocomplete="off"></label><div class="shelf"></div>`
+      <section class="card">${shelf.shops?.length > 1 && !offline && html`<label>Selling from<select id="shop">${shelf.shops.map(([id, name]) => html`<option value="${id}" ${id === shelf.warehouse && "selected"}>${name}</option>`)}</select></label>`}${shelf.items.length ? html`<label class="search" style="max-width:none">${icon("search")}<span class="sr-only">Find or scan an item</span><input id="scan" type="search" placeholder="Scan a barcode or type a name" autocomplete="off"></label><div class="shelf"></div>`
         : empty("Items with a selling price show up here.", html`<a class="btn" href="#/inventory/items?do=create">Add an item</a>`, "boxes")}</section>
       <section class="card bill" aria-label="Current bill"></section>
     </div>
-    ${past?.orders.length > 0 && card("Recent bills", table([["Receipt", (o) => button(o.receipt_no, "receipt", { id: o.id })], ["When", (o) => dateTime(o.synced_at)], ["Items", (o) => JSON.parse(o.items_json).map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (o) => money(o.grand_total), "num"]], past.orders.slice(0, 10)))}`);
+    ${past?.orders.length > 0 && card("Recent bills", table([["Receipt", (o) => button(o.receipt_no, "receipt", { id: o.id })], ["When", (o) => dateTime(o.synced_at)], ["Items", (o) => JSON.parse(o.items_json).map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (o) => money(o.grand_total), "num"],
+      ["", (o) => html`${o.invoice_id && printLink("invoice", o.invoice_id, "GST invoice")} ${can("sales.write") && o.invoice_id && button("Return", "giveBack", { id: o.id })}`, "do"]], past.orders.slice(0, 10)))}`);
 
   const shelfBox = view.root.querySelector(".shelf");
   const billBox = view.root.querySelector(".bill");
@@ -124,6 +132,8 @@ async function counter(view) {
     if (next > 0) cart.set(id, next); else cart.delete(id);
     drawBill();
   };
+  const shopPicker = view.root.querySelector("#shop");
+  if (shopPicker) shopPicker.onchange = () => { localStorage.setItem(STORE_KEY, shopPicker.value); cart.clear(); view.reload(); };
   if (scan) {
     drawShelf();
     scan.oninput = drawShelf;
@@ -159,7 +169,8 @@ async function counter(view) {
     charge: async () => {
       const items = lines();
       const named = shelf.customers.find((c) => c.id === customer);
-      const bill = { client_txn_id: `BILL-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, items, payments: [{ mode, amount: totals(items).total }], ...(named && { customer_id: named.id, customer_name: named.name }) };
+      if (mode === "credit" && !named) throw new Error("Choose the customer who will pay later.");
+      const bill = { client_txn_id: `BILL-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, items, payments: mode === "credit" ? [] : [{ mode, amount: totals(items).total }], ...(named && { customer_id: named.id, customer_name: named.name }) };
       saveQueue([...queue(), bill]);
       cart.clear();
       const { offline: down } = await sendQueue(shelf.warehouse);
@@ -177,9 +188,13 @@ async function counter(view) {
       view.reload();
     },
     discard: ({ id }) => { saveQueue(queue().filter((b) => b.client_txn_id !== id)); view.reload(); },
+    giveBack: ({ id }) => {
+      const o = past.orders.find((x) => x.id === id);
+      return returnForm(view, { title: `Return from ${o.receipt_no}`, customer_id: o.customer_id || "walkin", invoice_id: o.invoice_id, lines: JSON.parse(o.items_json).map((i) => [i.item_id, `${i.name}, ${qty(i.qty)} sold`]) });
+    },
     receipt: ({ id }) => {
       const o = past.orders.find((x) => x.id === id);
-      receipt(o.receipt_no, dateTime(o.synced_at), JSON.parse(o.items_json), JSON.parse(o.payments_json)[0]?.mode || "cash");
+      receipt(o.receipt_no, dateTime(o.synced_at), JSON.parse(o.items_json), JSON.parse(o.payments_json)[0]?.mode || "credit");
     },
   };
 }

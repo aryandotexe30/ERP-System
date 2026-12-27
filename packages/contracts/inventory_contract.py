@@ -74,6 +74,49 @@ class InventoryContract(ABC):
         """Mark a batch as quarantined (used by QMS on failed inspection)."""
 
     @abstractmethod
+    def release_batch(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        batch_no: str,
+        reason: str,
+        actor_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Release a quarantined batch back to active status and record audit trail."""
+
+    @abstractmethod
+    def get_batch_balances(
+        self,
+        tenant_id: str,
+        company_id: str,
+        item_id: str,
+        warehouse_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return on-hand quantity and status per batch for an item and optional warehouse."""
+
+    @abstractmethod
+    def list_warehouses(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        """Return all warehouses for a tenant and company."""
+
+    @abstractmethod
+    def create_warehouse(
+        self,
+        tenant_id: str,
+        company_id: str,
+        code: str,
+        name: str,
+        warehouse_type: str = "standard",
+        city: str = "",
+        branch_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a warehouse record."""
+
+    @abstractmethod
+    def convert_uom(self, tenant_id: str, qty: float, from_uom: str, to_uom: str) -> float:
+        """Convert quantity between two configured units of measure."""
+
+    @abstractmethod
     def get_item(self, tenant_id: str, item_id: str) -> Optional[Dict[str, Any]]:
         """Fetch item master record by id or SKU."""
 

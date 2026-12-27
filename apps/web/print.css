@@ -1,0 +1,76 @@
+/* Printable documents (print.html). Black on white, A4, and readable on a phone. */
+@font-face { font-family: "Anek Latin"; src: url("/fonts/anek-latin.woff2") format("woff2"); font-weight: 100 800; unicode-range: U+0-FF, U+131, U+152-153, U+2C6, U+2DA, U+2DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+@font-face { font-family: "Anek Latin"; src: url("/fonts/anek-latin-ext.woff2") format("woff2"); font-weight: 100 800; unicode-range: U+100-130, U+132-151, U+154-24F, U+1E00-1EFF, U+20A0-20AB, U+20AD-20CF; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #e6e8f0; color: #14172b; font: 13px/1.4 "Anek Latin", system-ui, sans-serif; }
+h1, h2, h3, p { margin: 0; }
+
+.bar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px; background: #191e49; color: #fff; font-size: 14px; }
+.bar button, .bar a, .bar select { min-height: 38px; padding: 7px 14px; border: 1px solid #6d74a8; border-radius: 8px; background: transparent; color: #fff; font: inherit; text-decoration: none; cursor: pointer; }
+.bar select { background: #2a3170; }
+.bar .main { border-color: #f5a800; background: #f5a800; color: #14172b; font-weight: 600; }
+.bar :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+#close { margin-left: auto; }
+.hints { max-width: 210mm; margin: 14px auto 0; padding: 10px 16px; border: 1px solid #e2b75c; border-radius: 8px; background: #fdf3dc; font-size: 14px; }
+.hints p + p { margin-top: 4px; }
+
+.page { width: 210mm; min-height: 297mm; margin: 14px auto 30px; padding: 12mm; background: #fff; box-shadow: 0 2px 14px rgba(20, 23, 43, .16); display: flex; flex-direction: column; }
+.loading, .failed { margin: auto; font-size: 16px; text-align: center; }
+.notice { margin-bottom: 10px; padding: 6px 10px; border: 1.5px solid #b32630; color: #b32630; font-weight: 600; text-align: center; }
+
+.head { display: flex; justify-content: space-between; gap: 20px; padding-bottom: 12px; border-bottom: 2px solid #14172b; }
+.seller { display: flex; gap: 14px; }
+.seller img { max-width: 110px; max-height: 70px; object-fit: contain; }
+.seller h1 { font-size: 20px; line-height: 1.2; }
+.title { flex: none; text-align: right; }
+.title h2 { font-size: 20px; line-height: 1.2; }
+.title .number { font-size: 15px; font-weight: 600; }
+.title .copy { font-size: 11px; }
+
+.who { display: grid; grid-template-columns: 1fr 1fr 1.1fr; gap: 18px; padding: 12px 0; }
+.who h3, .foot h3 { font-size: 11.5px; font-weight: 500; color: #565b78; }
+.who b { font-size: 14px; }
+.lines-text { white-space: pre-line; }
+dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; align-content: start; }
+dt { color: #565b78; }
+dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+
+table { width: 100%; border-collapse: collapse; }
+th { padding: 6px; border-block: 1px solid #14172b; background: #f1f2f7; font-weight: 600; text-align: left; vertical-align: bottom; }
+td { padding: 6px; border-bottom: 1px solid #d5d8e4; vertical-align: top; }
+tr { break-inside: avoid; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td small { display: block; color: #565b78; font-size: 11.5px; }
+
+.sum { display: grid; grid-template-columns: 1fr 78mm; gap: 20px; padding-top: 10px; break-inside: avoid; }
+.sum td { padding: 3px 6px; border: 0; }
+.sum .grand td { padding-block: 6px; border-block: 1.5px solid #14172b; font-size: 16px; font-weight: 700; }
+.words { font-weight: 600; font-size: 14px; }
+.hsn { margin-top: 14px; font-size: 12px; break-inside: avoid; }
+.hsn th, .hsn td { padding: 3px 6px; }
+
+.foot { display: grid; grid-template-columns: 1fr 1fr 62mm; gap: 18px; margin-top: auto; padding-top: 18px; break-inside: avoid; }
+.sign { display: flex; flex-direction: column; justify-content: space-between; min-height: 30mm; text-align: right; }
+.einvoice { margin-top: 12px; padding: 8px; border: 1px solid #14172b; overflow-wrap: anywhere; font-size: 12px; }
+.amount { margin: 22px 0; padding: 14px; border: 1.5px solid #14172b; font-size: 26px; font-weight: 700; }
+
+@media screen and (max-width: 820px) {
+  .page { width: auto; min-height: 0; margin: 10px; padding: 16px; }
+  .hints { margin: 10px 10px 0; }
+  .head, .seller { flex-wrap: wrap; }
+  .title { text-align: left; }
+  .who, .sum, .foot { grid-template-columns: 1fr; }
+  .scroll { overflow-x: auto; }
+  .scroll table { min-width: 640px; }
+  .sign { text-align: left; }
+}
+@page { size: A4; margin: 10mm; }
+@media print {
+  body { background: #fff; }
+  .bar, .hints { display: none !important; }
+  .page { width: auto; min-height: 276mm; margin: 0; padding: 0; box-shadow: none; }
+  .scroll { overflow: visible; }
+  thead { display: table-header-group; }
+  th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
