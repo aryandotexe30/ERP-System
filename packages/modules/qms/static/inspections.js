@@ -135,6 +135,7 @@ export async function inspectionScreen(view, id) {
     },
     decide: async () => {
       const checks = readings();
+      const places = i.held_qty ? stores(await view.get("/options")) : [];
       const saved = checks.length ? await view.post(`/inspections/${id}/results`, { checks }) : i;
       const missing = saved.checks.filter((c) => !c.result);
       if (missing.length) throw new Error(`Record a result first for: ${missing.map((c) => c.name).join(", ")}`);
@@ -144,6 +145,7 @@ export async function inspectionScreen(view, id) {
         note: `${failed.length ? `${failed.map((c) => c.name).join(", ")} failed. ` : ""}Accepted units ${i.held_qty ? "go back to usable stock" : "carry on"}. Rejected units go to quarantine with a non-conformance report. This cannot be changed afterwards.`,
         fields: [
           { name: "qty_accepted", label: `Accepted, out of ${qty(i.qty)} ${i.uom}`, type: "number", required: true, value: failed.length ? 0 : i.qty },
+          ...(places.length > 1 ? [{ name: "warehouse_id", label: "Put accepted units in", type: "select", required: true, value: i.warehouse_id, options: places }] : []),
           ...(!i.batch_no && i.gate === "pre_dispatch" ? [{ name: "batch_no", label: "Batch checked" }] : []),
           ...(i.serial_nos.length ? [{ name: "rejected_serials", label: "Rejected serials, if only some" }] : []),
           { name: "defect", label: "Defect, if any are rejected", placeholder: failed.map((c) => c.name).join(", ") },

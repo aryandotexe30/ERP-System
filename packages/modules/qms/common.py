@@ -166,6 +166,9 @@ class QualityBase:
                 return str(wh["id"])
         raise KeyError(f"Warehouse not found: {warehouse_id or default_code}")
 
+    def _quarantine_warehouses(self, tid: str, cid: str) -> List[str]:
+        return [w["id"] for w in self.inventory.list_warehouses(tid, cid) if w["warehouse_type"] == "quarantine"]
+
     def _parties(self, tid: str, cid: str, kind: str) -> List[Dict[str, Any]]:
         """Vendors or customers, or nothing when the module that owns them is not installed."""
         if kind == "vendor":

@@ -40,6 +40,7 @@ class InspectionsMixin(PlansMixin):
                         "ref_type": "grn", "ref_id": grn["id"], "ref_line_id": line["id"], "ref_no": grn["grn_no"],
                         "party_type": "vendor", "party_id": grn["vendor_id"], "party_name": vendor, "batch_no": line["batch_no"],
                         "warehouse_id": grn["warehouse_id"], "unit_cost": line["unit_cost"],
+                        "batch_blocked": bool(grn["qc_hold"] and line["batch_no"]),  # Procurement blocks the batch on a QC hold
                     }, hold=bool(grn["qc_hold"] or template["hold_stock"]), actor=grn["created_by"] or "system")
             except Exception:
                 logger.exception("Could not open the incoming inspection for %s line %s", grn["grn_no"], line["id"])
@@ -233,8 +234,9 @@ class InspectionsMixin(PlansMixin):
             ref = ("qms_inspection", inspection_id)
             parent = self._get("qms_ncrs", tid, inspection["ref_id"], "NCR") if inspection["ref_type"] == "qms_ncr" else None
             if parent and accepted:
-                self._unblock_batch(tid, cid, parent, actor)
+                self._unblock_batch(tid, cid, parent, parent["ncr_no"], actor)
             if accepted:
+                self._unblock_batch(tid, cid, inspection, inspection["insp_no"], actor)
                 self._release(tid, cid, inspection, max(ZERO, held - rejected), good_serials, ref, actor)
             ncr_id = None
             if rejected:
@@ -256,6 +258,7 @@ class InspectionsMixin(PlansMixin):
                 "status": "waived", "remarks": text(data["reason"]), "qty_accepted": inspection["qty"], "held_qty": ZERO,
                 "inspected_by": actor, "inspected_at": self.now(),
             })
+            self._unblock_batch(tid, cid, inspection, inspection["insp_no"], actor)
             self._release(tid, cid, inspection, to_decimal(inspection["held_qty"]), json.loads(inspection["serial_nos"]), ("qms_inspection", inspection_id), actor)
             self._log(tid, actor, "inspection_waived", "qms_inspection", inspection_id, {"reason": text(data["reason"])})
         self._announce(tid, inspection_id, passed=True)
@@ -296,7 +299,8 @@ class InspectionsMixin(PlansMixin):
         """Move the units into quarantine. Units that have already left the warehouse cannot be held."""
         row = self._get("qms_inspections", tid, inspection_id, "Inspection")
         quarantine = self._warehouse(tid, cid, None, "QUAR")
-        if row["warehouse_id"] == quarantine:  # received straight into quarantine
+        if row["warehouse_id"] in self._quarantine_warehouses(tid, cid):  # received straight into quarantine
+            self._transfer(tid, cid, row["item_id"], row["warehouse_id"], quarantine, qty, row["batch_no"], serials, ("qms_inspection", inspection_id), actor)
             self._update("qms_inspections", tid, inspection_id, {"held_qty": to_decimal(row["held_qty"]) + qty, "warehouse_id": self._warehouse(tid, cid, None)})
             return
         found = min(qty, self._on_hand(tid, cid, row["item_id"], row["warehouse_id"], row["batch_no"]))
@@ -326,8 +330,11 @@ class InspectionsMixin(PlansMixin):
             self._update("qms_inspection_checks", tid, check["id"], values)
         if text(data.get("batch_no")) and not inspection["batch_no"]:
             self._update("qms_inspections", tid, inspection["id"], {"batch_no": text(data["batch_no"])})
-        if data.get("warehouse_id") and to_decimal(inspection["held_qty"]) == 0 and inspection["warehouse_id"]:
-            self._update("qms_inspections", tid, inspection["id"], {"warehouse_id": self._warehouse(tid, cid, data["warehouse_id"])})
+        if data.get("warehouse_id") and inspection["warehouse_id"] and to_decimal(inspection["held_qty"]) in (ZERO, to_decimal(inspection["qty"])):
+            target = self._warehouse(tid, cid, data["warehouse_id"])
+            if target in self._quarantine_warehouses(tid, cid):
+                raise ValueError("Choose the warehouse the stock belongs in, not quarantine")
+            self._update("qms_inspections", tid, inspection["id"], {"warehouse_id": target})
 
     def _reject(self, tid: str, cid: str, inspection: Dict[str, Any], failed: List[Dict[str, Any]], rejected: Decimal, held: Decimal,
                 serials: List[str], whole_lot: bool, data: Dict[str, Any], actor: str) -> str:
