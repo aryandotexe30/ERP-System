@@ -56,10 +56,9 @@ function totals(items) {
   return { net: round(net), tax: round(tax), total: round(net + tax) };
 }
 
-function receipt(title, when, items, mode) {
+function receipt(title, when, items, mode, t = totals(items)) {
   const { company } = state.bootstrap;
-  const t = totals(items);
-  openSheet(html`<header><div><h2>${company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
+  openSheet(html`<header><div><h2>${company.name}</h2><div>${company.tax_id && `GSTIN ${company.tax_id}`}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
     <table class="mt-12"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${items.map((l) => html`<tr><td>${l.name}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.qty * l.unit_price)}</td></tr>`)}</tbody></table>
     <table class="sums"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr><tr><td>Paid by</td><td class="num">${MODES.find(([id]) => id === mode)?.[1] || sentence(mode)}</td></tr></tbody></table><p class="mt-16">Thank you. Please come again.</p>`);
 }
@@ -88,6 +87,8 @@ async function counter(view) {
   }
   const past = offline ? null : await view.maybe("/pos/orders");
   const waiting = queue();
+  // A bill sent by another program may carry only item ids
+  const sold = (o) => JSON.parse(o.items_json).map((i) => ({ ...i, name: i.name || shelf.items.find((x) => x.id === i.item_id)?.name || "Item" }));
   view.show(html`
     ${offline && html`<div class="note">The server can't be reached. You can keep billing. Bills are saved on this device and sent when the connection is back.</div>`}
     ${waiting.length > 0 && html`<div class="card"><div class="card-head"><div><h3>${waiting.length} ${waiting.length === 1 ? "bill" : "bills"} not sent yet</h3><p>Saved on this device</p></div>${button("Send now", "send", {}, "primary")}</div>
@@ -97,7 +98,7 @@ async function counter(view) {
         : empty("Items with a selling price show up here.", html`<a class="btn" href="#/inventory/items?do=create">Add an item</a>`, "boxes")}</section>
       <section class="card bill" aria-label="Current bill"></section>
     </div>
-    ${past?.orders.length > 0 && card("Recent bills", table([["Receipt", (o) => button(o.receipt_no, "receipt", { id: o.id })], ["When", (o) => dateTime(o.synced_at)], ["Items", (o) => JSON.parse(o.items_json).map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (o) => money(o.grand_total), "num"],
+    ${past?.orders.length > 0 && card("Recent bills", table([["Receipt", (o) => button(o.receipt_no, "receipt", { id: o.id })], ["When", (o) => dateTime(o.synced_at)], ["Items", (o) => sold(o).map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (o) => money(o.grand_total), "num"],
       ["", (o) => html`${o.invoice_id && printLink("invoice", o.invoice_id, "GST invoice")} ${can("sales.write") && o.invoice_id && button("Return", "giveBack", { id: o.id })}`, "do"]], past.orders.slice(0, 10)))}`);
 
   const shelfBox = view.root.querySelector(".shelf");
@@ -190,11 +191,11 @@ async function counter(view) {
     discard: ({ id }) => { saveQueue(queue().filter((b) => b.client_txn_id !== id)); view.reload(); },
     giveBack: ({ id }) => {
       const o = past.orders.find((x) => x.id === id);
-      return returnForm(view, { title: `Return from ${o.receipt_no}`, customer_id: o.customer_id || "walkin", invoice_id: o.invoice_id, lines: JSON.parse(o.items_json).map((i) => [i.item_id, `${i.name}, ${qty(i.qty)} sold`]) });
+      return returnForm(view, { title: `Return from ${o.receipt_no}`, customer_id: o.customer_id || "walkin", invoice_id: o.invoice_id, lines: sold(o).map((i) => [i.item_id, `${i.name}, ${qty(i.qty)} sold`]) });
     },
     receipt: ({ id }) => {
       const o = past.orders.find((x) => x.id === id);
-      receipt(o.receipt_no, dateTime(o.synced_at), JSON.parse(o.items_json), JSON.parse(o.payments_json)[0]?.mode || "credit");
+      receipt(o.receipt_no, dateTime(o.synced_at), sold(o), JSON.parse(o.payments_json)[0]?.mode || "credit", { tax: o.tax_total, total: o.grand_total });
     },
   };
 }

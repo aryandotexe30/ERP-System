@@ -38,6 +38,7 @@ const CREATE = [
   ["Item", "boxes", "#/inventory/items?do=create", "inventory.write"],
   ["Customer", "users", "#/sales/customers?do=create", "sales.write"],
   ["Supplier", "factory", "#/procurement/suppliers?do=create", "procurement.write"],
+  ["Ticket", "chat", "#/module/support_cmms/tickets?do=create", "cmms.write"],
 ];
 
 const DEMO = { email: "admin@msme-erp.local", password: "Admin@1234" };
@@ -94,6 +95,14 @@ async function show() {
 }
 
 // ── Navigation ──────────────────────────────────────────────────────────
+// Pages about the person who signed in. An owner may see them all, but has no use for one that isn't about them.
+const PERSONAL = { "#/module/my-hr": "/api/v1/hrms/me", "#/module/fleet_driver": "/api/v1/fleet/my/trips" };
+async function forThisPerson(items) {
+  if (!can("core.admin")) return items;
+  const keep = await Promise.all(items.map((it) => !PERSONAL[it.route] || api(PERSONAL[it.route]).then(() => true, (err) => ![403, 404].includes(err.status))));
+  return items.filter((_, i) => keep[i]);
+}
+
 function buildNav(items) {
   nav = [];
   for (const it of items) {
@@ -105,8 +114,9 @@ function buildNav(items) {
   const groups = [...new Set(nav.map((n) => n.group))];
   $("sidebar-nav").innerHTML = html`${groups.map((g) => html`${g && html`<div class="nav-group">${g}</div>`}${nav.filter((n) => n.group === g).map((n) =>
     html`<button class="nav-item" data-route="${n.route}">${icon(n.icon)}${n.name}</button>`)}`)}`;
-  const quick = ["dashboard", "sales", "pos", "inventory", "finance", "manufacturing_kiosk", "manufacturing", "procurement", "qms"]
-    .map((id) => nav.find((n) => n.id === id)).filter(Boolean).slice(0, 4);
+  const usual = ["dashboard", "sales", "pos", "inventory", "finance", "manufacturing_kiosk", "manufacturing", "procurement", "qms"]
+    .map((id) => nav.find((n) => n.id === id)).filter(Boolean);
+  const quick = [...usual, ...nav.filter((n) => !usual.includes(n))].slice(0, 4);
   $("bottom-nav").innerHTML = html`${quick.map((n) => html`<button data-route="${n.route}">${icon(n.icon)}${n.name.replace("Billing counter", "Counter")}</button>`)}
     <button data-menu>${icon("menu")}More</button>`;
   const create = CREATE.filter(([, , route, permission]) => can(permission) && parse(route).item);
@@ -254,7 +264,7 @@ async function bootApp() {
   $("login-screen").classList.add("hidden");
   $("app-shell").classList.remove("hidden");
   $("user-info").innerHTML = html`<b>${user.full_name}</b><span class="small">${company.name}</span>`;
-  buildNav(state.bootstrap.nav_items || []);
+  buildNav(await forThisPerson(state.bootstrap.nav_items || []));
   showQueue();
   await show();
 }
