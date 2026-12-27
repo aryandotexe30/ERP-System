@@ -124,4 +124,45 @@ MIGRATIONS = [
         );
         """,
     ),
+    (
+        "books_006_regular_and_budgets",
+        """
+        CREATE TABLE IF NOT EXISTS books_regular (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            debit_code TEXT NOT NULL,
+            credit_code TEXT NOT NULL,
+            amount TEXT NOT NULL,
+            every_months INTEGER NOT NULL,
+            first_on TEXT NOT NULL,
+            ends_on TEXT,
+            cost_center_id TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS books_regular_runs (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            regular_id TEXT NOT NULL,
+            due_on TEXT NOT NULL,
+            journal_id TEXT, -- empty when it was skipped
+            UNIQUE (tenant_id, regular_id, due_on)
+        );
+        CREATE TABLE IF NOT EXISTS books_budgets (
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            year TEXT NOT NULL, -- 2026 for April 2026 to March 2027
+            account_code TEXT NOT NULL,
+            cost_center_id TEXT NOT NULL DEFAULT '', -- empty for the whole business
+            amount TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id, year, account_code, cost_center_id)
+        );
+        """,
+    ),
 ]

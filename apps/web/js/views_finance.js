@@ -107,6 +107,7 @@ async function billEntryForm(view) {
   if (!vendors.length) throw new Error("Add a supplier in Purchases first.");
   const costs = accounts.filter((a) => a.account_type === "expense" || (hasBooks() && a.code === "1400"));
   const kinds = hasBooks() ? (await view.api(`${BOOKS}/tds/rates`)).rates : [];
+  const centres = hasBooks() ? (await view.api(`${BOOKS}/cost-centres?start=${today()}&end=${today()}`)).centres : [];
   const names = [...new Map(kinds.map((r) => [r.kind, r.name]))];
   let why = "";
   let asked = "";
@@ -128,6 +129,7 @@ async function billEntryForm(view) {
     title: "Bill for an expense", submit: "Save bill", note: "For rent, electricity, transport and services. For goods, enter the bill from the goods receipt in Purchases.",
     fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "vendor_invoice_no", label: "Their invoice number", required: true }, { name: "bill_date", label: "Bill date", type: "date", required: true, value: today() }, { name: "due_date", label: "Pay by", type: "date", help: "30 days if left empty" }, names.length > 0 && { name: "tds_kind", label: "TDS for", type: "select", blank: "No TDS", options: names }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0, help: names.length > 0 && "Filled in from the limits. You can change it" },
       hasBooks() && { name: "reverse_rate", label: "GST you pay yourself, %", type: "number", value: 0, help: "Reverse charge, such as on goods transport, a lawyer or rent from an unregistered landlord. The bill then has no GST. Ask your accountant" },
+      centres.length > 0 && { name: "cost_center_id", label: "Cost centre", type: "select", options: centres.map((c) => [c.id, c.name]) },
       freeLines("unit_cost", [{ name: "account_code", label: "Kind of cost", type: "select", required: true, options: costs.map((a) => [a.code, a.name]) }])].filter(Boolean),
     onChange: (name, scope) => name !== "tds_rate" && suggest(scope.closest("form")),
     live: (d) => html`<b>${money(lineTotals(d.lines, "unit_cost").total)}</b> <span class="muted">with GST, before TDS${d.tds_kind && why && `. ${why}`}</span>`,

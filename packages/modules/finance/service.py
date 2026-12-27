@@ -577,6 +577,7 @@ class FinanceService(FinanceContract):
         tds_rate: float = 0.0,
         auto_post: bool = True,
         bill_type: str = "bill",
+        cost_center_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         self.ensure_default_coa(tenant_id, company_id)
         bdate = bill_date or today_iso()
@@ -647,7 +648,7 @@ class FinanceService(FinanceContract):
             if auto_post and (subtotal + tax_total) > 0:
                 j_lines: List[Dict[str, Any]] = []
                 for acode, amt in debit_buckets.items():
-                    j_lines.append({"account_code": acode, "debit": 0 if is_dn else float(amt), "credit": float(amt) if is_dn else 0})
+                    j_lines.append({"account_code": acode, "debit": 0 if is_dn else float(amt), "credit": float(amt) if is_dn else 0, "cost_center_id": cost_center_id})
                 if tax_total > 0:
                     j_lines.append({"account_code": "1300", "debit": 0 if is_dn else float(tax_total), "credit": float(tax_total) if is_dn else 0})
                 if tds_amt > 0:
