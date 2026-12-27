@@ -7,6 +7,8 @@ from packages.core.http_router import Request, Router
 
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
+    gstr2b = services["gstr2b"]
+    assets = services["assets"]
     tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
 
@@ -34,6 +36,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _read("/gstr3b/{period}", lambda r: gst.gstr3b(*_key(r), r.path_params["period"]))
     _write("/gstr3b/{period}/credit", lambda r: gst.save_credit(*_key(r), r.path_params["period"], r.json_dict(), r.require_user()["id"]))
 
+    _read("/gstr2b/{period}", lambda r: gstr2b.compare(*_key(r), r.path_params["period"]))
+    _write("/gstr2b/{period}", lambda r: gstr2b.add_file(*_key(r), r.path_params["period"], str(r.json_dict().get("name", "")), str(r.json_dict().get("content", "")), r.require_user()["id"]))
+
     _read("/banks", lambda r: {"accounts": bank.accounts(*_key(r))})
     _write("/banks", lambda r: bank.add_account(*_key(r), r.json_dict(), r.require_user()["id"]))
     _read("/banks/{bank_id}/reconciliation", lambda r: bank.reconciliation(*_key(r), r.path_params["bank_id"], r.query.get("on", "")))
@@ -50,6 +55,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _read("/tds/suggest", lambda r: tds.suggest(*_key(r), r.query.get("vendor_id", ""), r.query.get("kind", ""), r.query.get("amount", "0"), r.query.get("on", "")))
     _write("/bills", lambda r: tds.save_bill(*_key(r), r.json_dict(), r.require_user()["id"]))
     _write("/receipts", lambda r: tds.receive(*_key(r), r.json_dict(), r.require_user()["id"]))
+
+    _read("/assets", lambda r: assets.register(*_key(r), r.query.get("on", "")))
+    _write("/assets", lambda r: assets.add(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _write("/assets/depreciation", lambda r: assets.depreciate(*_key(r), str(r.json_dict().get("on", "")), r.require_user()["id"]))
+    _write("/assets/{asset_id}/sold", lambda r: assets.dispose(*_key(r), r.path_params["asset_id"], r.json_dict(), r.require_user()["id"]))
 
     _read("/expenses", lambda r: closing.expenses(*_key(r), *_span(r)))
     _write("/expenses", lambda r: closing.add_expense(*_key(r), r.json_dict(), r.require_user()["id"]))

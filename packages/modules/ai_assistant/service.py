@@ -4,6 +4,7 @@ import base64
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from packages.modules.ai_assistant.advice import AdviceMixin
 from packages.modules.ai_assistant.provider import DEFAULT_MODEL, MODELS, Anthropic, ProviderError, cost_of, searches_in
 from packages.modules.ai_assistant.research import ResearchMixin
 from packages.modules.ai_assistant.sealing import seal, unseal
@@ -14,7 +15,7 @@ MAX_FILES = 20 * 1024 * 1024
 FIRST_ROLES = ("CFO", "Accountant")  # and every manager, until the administrator chooses
 
 
-class AssistantService(ResearchMixin):
+class AssistantService(AdviceMixin, ResearchMixin):
     """The company's own AI account: who may use it, what may be sent, and what it costs."""
 
     def __init__(self, services: Dict[str, Any]) -> None:
@@ -36,7 +37,7 @@ class AssistantService(ResearchMixin):
 
     def _key(self, tid: str, settings: Dict[str, Any]) -> str:
         if not settings["key_sealed"]:
-            raise ValueError("AI isn't connected yet. An administrator can connect it under AI and research, Settings.")
+            raise ValueError("AI isn't connected yet. An administrator can connect it under Advice and AI, Settings.")
         try:
             return unseal(self.config.jwt_secret, tid, settings["key_sealed"])
         except ValueError:

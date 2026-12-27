@@ -57,12 +57,19 @@ function challanLines(d) {
     ${d.lines.map((l, i) => html`<tr><td>${i + 1}</td><td>${l.description}<small>${l.sku}</small></td><td>${l.hsn}</td>${batches && html`<td>${l.batch}</td>`}<td class="num">${qty(l.qty)} ${l.uom}</td></tr>`)}</tbody></table></div>`;
 }
 
+/** The UPI code, drawn as one path so that it prints sharp. The viewBox leaves the white border that scanners need. */
+function payCode(d) {
+  const { rows } = d.upi_qr;
+  const path = rows.flatMap((row, y) => [...row.matchAll(/1+/g)].map((run) => `M${run.index} ${y}h${run[0].length}v1h-${run[0].length}z`)).join("");
+  return html`<figure class="upi"><svg viewBox="-4 -4 ${rows.length + 8} ${rows.length + 8}" shape-rendering="crispEdges" role="img" aria-label="UPI code to pay ${rupees(d.balance)}"><path d="${path}"/></svg><figcaption>Scan with any UPI app<br><b>${rupees(d.balance)}</b></figcaption></figure>`;
+}
+
 function foot(d) {
   const c = d.company;
   const bank = [["Bank", [c.bank_name, c.bank_branch].filter(Boolean).join(", ")], ["Account name", c.bank_account_name], ["Account no.", c.bank_account_no], ["IFSC", c.bank_ifsc], ["UPI", c.upi_id]].filter(([, v]) => v);
   const terms = d.terms_key && c[d.terms_key];
   return html`<footer class="foot"><div>${terms && html`<h3>Terms</h3><div class="lines-text">${terms}</div>`}${d.received_by && html`<h3>Received in good condition</h3><br><br>Name, signature and date`}</div>
-    <div>${d.show_bank && bank.length > 0 && html`<h3>Pay to</h3><dl>${bank.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>`}</div>
+    <div class="pay">${d.show_bank && bank.length > 0 && html`<div><h3>Pay to</h3><dl>${bank.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></div>`}${d.upi_qr && payCode(d)}</div>
     <div class="sign"><b>For ${c.legal_name || c.name}</b><div>${c.signatory_name && html`${c.signatory_name}<br>`}Authorised signatory</div></div></footer>`;
 }
 
@@ -84,6 +91,8 @@ function hints(d) {
   const notes = [];
   if (d.company.missing.length) notes.push(`Your ${d.company.missing.join(", ")} will be missing on this document. Add it in Settings, under Company details.`);
   if (d.doc_type === "invoice" && d.lines.some((l) => !l.hsn)) notes.push("Some lines have no HSN or SAC code. Add the code to the item, or to the line when billing a service.");
+  if (d.upi_qr && d.balance > 100000) notes.push("Many banks stop UPI payments above ₹1 lakh. The customer may need to pay this one by bank transfer.");
+  if (d.payable && d.balance > 0 && !d.company.upi_id) notes.push("Add your UPI ID in Settings, under Company details, and customers can scan a code here to pay.");
   if (d.einvoice_pending) notes.push("This is a normal GST invoice. If e-invoicing applies to your business, register it on the government e-invoice portal and record its IRN before sending it.");
   $("hints").innerHTML = html`${notes.map((n) => html`<p>${n}</p>`)}`;
   $("hints").hidden = !notes.length;

@@ -32,4 +32,11 @@ export function save(name, text, type) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+/** A chosen file, ready to send. */
+export const base64 = (file) => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result.split(",")[1] || "");
+  reader.onerror = () => fail(new Error("Couldn't read the file."));
+  reader.readAsDataURL(file);
+});
 export { bindPeriod, query, sentence };

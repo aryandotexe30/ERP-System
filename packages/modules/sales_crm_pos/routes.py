@@ -56,6 +56,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def update_opportunity(req: Request) -> Any:
         return svc.update_opportunity(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
 
+    @router.get("/api/v1/sales/prices", permission="sales.read", tags=["Sales"])
+    def list_prices(req: Request) -> Any:
+        return {"prices": svc.list_prices(req.tenant_id, _cid(req))}
+
     # Quotations & Sales Orders
     @router.get("/api/v1/sales/quotations", permission="sales.read", tags=["Sales"])
     def list_quotes(req: Request) -> Any:
@@ -68,7 +72,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     @router.post("/api/v1/sales/quotations/{quotation_id}/convert", permission="sales.write", tags=["Sales"])
     def convert_quote(req: Request) -> Any:
         d = req.json_dict()
-        return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"])
+        return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"],
+                                     d.get("customer_po_no", ""), d.get("customer_po_date", ""))
 
     @router.post("/api/v1/sales/quotations", permission="sales.write", tags=["Sales"])
     def create_quote(req: Request) -> Any:
@@ -90,7 +95,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
                 warehouse_id=d.get("warehouse_id"), reserve_stock=bool(d.get("reserve_stock", True)),
                 # Only someone who may approve orders can go over a customer's limit
                 enforce_credit_limit=bool(d.get("enforce_credit_limit", True)) or not services["auth"].has_permission(req.tenant_id, user["id"], "approvals.write"),
-                actor_id=user["id"],
+                actor_id=user["id"], customer_po_no=d.get("customer_po_no", ""), customer_po_date=d.get("customer_po_date", ""),
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))
@@ -132,7 +137,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     @router.post("/api/v1/pos/shifts/{shift_id}/close", permission="sales.write", tags=["POS"])
     def close_shift(req: Request) -> Any:
         d = req.json_dict()
-        return svc.close_pos_shift(req.tenant_id, req.path_params["shift_id"], float(d["counted_cash"]))
+        return svc.close_pos_shift(req.tenant_id, req.path_params["shift_id"], float(d["counted_cash"]), float(d.get("paid_out") or 0), d.get("note", ""))
+
+    @router.get("/api/v1/pos/shifts", permission="sales.read", tags=["POS"])
+    def list_shifts(req: Request) -> Any:
+        return {"shifts": svc.list_pos_shifts(req.tenant_id, _cid(req))}
 
     @router.post("/api/v1/pos/sync-batch", permission="sales.write", tags=["POS"])
     def sync_batch(req: Request) -> Any:

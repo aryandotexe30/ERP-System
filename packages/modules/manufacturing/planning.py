@@ -127,7 +127,7 @@ class PlanningMixin(ManufacturingBase):
     def _sales_lines(self, tid: str, cid: str) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
         sales = self.services.get("sales")
         orders = sales.list_sales_orders(tid, cid) if sales else []
-        return [(o, line) for o in orders if o["status"] != "cancelled" for line in o["lines"]]
+        return [(o, line) for o in orders if o["status"] not in ("cancelled", "project") for line in o["lines"]]
 
     def _independent_demand(self, tid: str, cid: str, end: str) -> Dict[str, List[Demand]]:
         """Open sales orders, plus whatever part of the forecast they have not already used up."""
@@ -221,7 +221,7 @@ class PlanningMixin(ManufacturingBase):
             while level < 0 and incoming:
                 late = incoming.pop(0)
                 level += late[1]
-                orders.append({"expedite": True, "due_date": day, "qty": late[1], "pegging": [{"source": f"{late[2]}, due {late[0]}", "qty": float(late[1])}]})
+                orders.append({"expedite": True, "due_date": day, "qty": late[1], "pegging": [{"source": f"{late[2]}, due {dt.date.fromisoformat(late[0]):%d %b %Y}", "qty": float(late[1])}]})
             if level < 0:
                 qty = round_qty(self._lot(params, -level))
                 level += qty

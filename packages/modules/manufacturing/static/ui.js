@@ -319,5 +319,5 @@ async function reportsTab(view) {
     <div class="card"><h3>Equipment effectiveness, last 30 days</h3>${table([["Work center", (r) => r.name], ["Minutes run", (r) => qty(r.run_minutes), "num"], ["Availability", (r) => pct(r.availability_pct), "num"],
       ["Performance", (r) => pct(r.performance_pct), "num"], ["Quality", (r) => pct(r.quality_pct), "num"], ["OEE", (r) => pct(r.oee_pct), "num"]], rows)}</div>
     <div class="card"><h3>Stoppages</h3>${table([["Work center", (d) => names[d.work_center_id]], ["Reason", (d) => d.reason], ["Kind", (d) => d.category], ["Started", (d) => dateTime(d.started_at)],
-      ["Minutes", (d) => (d.ended_at ? qty(d.minutes) : "still stopped"), "num"]], downtime, "No stoppages recorded.")}</div>`);
+      ["Minutes", (d) => (d.ended_at ? qty(Math.round(d.minutes)) : "still stopped"), "num"]], downtime, "No stoppages recorded.")}</div>`);
 }

@@ -217,4 +217,13 @@ PROJECTS_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_proj_allocations ON proj_allocations (tenant_id, project_id);
         """,
     ),
+    (
+        "proj_003_sales_source",
+        """
+        ALTER TABLE proj_projects ADD COLUMN source_kind TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proj_projects ADD COLUMN source_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proj_projects ADD COLUMN source_no TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_proj_source ON proj_projects (tenant_id, source_id);
+        """,
+    ),
 ]

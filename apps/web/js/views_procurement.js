@@ -1,6 +1,7 @@
 import { can } from "./api.js";
 import { GSTIN, STATES } from "./india.js";
 import { badge, button, card, changed, date, dueNote, facts, figures, html, money, notesLink, openForm, printLink, qty, rupees, screens, table, today } from "./ui.js";
+import { requestsTab, setOrderScreens } from "./purchase_requests.js";
 import { fillPrice, inUse, itemLines, lineTotals, nextCode, storeField, stores, toLines } from "./order_lines.js";
 
 const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
@@ -22,34 +23,57 @@ async function ordersTab(view) {
       ["", (p) => write() && canReceive(p) && button("Receive goods", "receive", { id: p.id }), "do"],
     ], orders, { search: "Find an order or supplier", export: "Purchase orders", empty: "No purchase orders yet." }), { actions: write() && html`${button("Reorder low stock", "reorder")}${button("New purchase order", "create", {}, "primary")}` })}`);
   const find = (id) => orders.find((p) => p.id === id);
+  const { rfq } = view.query;
   view.actions = {
+    fromPrices: () => orderFromPrices(view, rfq),
     open: ({ id }) => view.go(orderScreen, id), receive: ({ id }) => receiveForm(view, find(id)),
     create: () => orderForm(view, vendors),
     // Start an order with everything that is low, enough to bring it back to twice the reorder level.
     reorder: async () => {
       const { items } = await view.api("/api/v1/inventory/low-stock");
       if (!items.length) { view.toast("Nothing is low. Every item is above its reorder level."); return; }
-      await orderForm(view, vendors, items.map((i) => ({ item_id: i.id, qty: Math.max(1, i.reorder_level * 2 - i.available), unit_cost: Number(i.standard_cost), tax_rate: Number(i.tax_rate) })));
+      await orderForm(view, vendors, {
+        title: "Reorder low stock", note: "Quantities bring each item to twice its reorder level. Change anything you like.",
+        lines: items.map((i) => ({ item_id: i.id, qty: Math.max(1, i.reorder_level * 2 - i.available), unit_cost: Number(i.standard_cost), tax_rate: Number(i.tax_rate) })),
+      });
     },
   };
 }
 
-async function orderForm(view, vendors, initial) {
+/** The order for a price request, from the supplier chosen there. They gave one price for everything, so it is shared over the items by their usual cost. */
+async function orderFromPrices(view, id) {
+  const [{ vendors }, { requests }, { items }] = await Promise.all([view.get("/vendors"), view.api("/api/v1/dms/portals/prices"), view.api("/api/v1/inventory/items")]);
+  const r = requests.find((x) => x.id === id);
+  const price = r?.prices.find((p) => p.vendor_id === r.awarded_vendor_id);
+  if (!price) throw new Error("Choose a supplier in the price request first.");
+  const lines = r.lines.map((l) => ({ ...l, item: items.find((i) => i.id === l.item_id) || {} }));
+  const known = lines.every((l) => Number(l.item.standard_cost) > 0);
+  const weight = (l) => l.qty * (known ? Number(l.item.standard_cost) : 1);
+  const all = lines.reduce((sum, l) => sum + weight(l), 0);
+  await orderForm(view, vendors, {
+    title: `Order from ${price.vendor_name}`, vendor_id: price.vendor_id, days: price.lead_time_days, link: { rfq_id: r.id, requisition_id: r.requisition?.id },
+    note: `They asked ${money(price.price)} before GST for ${r.rfq_no}.${lines.length > 1 ? " It was one price for everything, so check the split between the items." : ""}${price.freight ? ` Freight of ${money(price.freight)} is extra. Add it when the goods come.` : ""}`,
+    lines: lines.map((l) => ({ item_id: l.item_id, qty: l.qty, unit_cost: (price.price * weight(l) / all / l.qty).toFixed(2), tax_rate: Number(l.item.tax_rate) })),
+  });
+}
+
+/** A new order. `start` can hold the title, a note, lines, vendor_id, days until delivery, and link: the request it comes from. */
+async function orderForm(view, vendors, start = {}) {
   if (!vendors.length) return supplierForm(view, vendors);
   const { items } = await view.api("/api/v1/inventory/items");
   if (!items.length) throw new Error("Add an item in Stock first.");
   const buyable = inUse(items);
-  const week = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-CA");
+  const week = new Date(Date.now() + (start.days ?? 7) * 86400000).toLocaleDateString("en-CA");
   return openForm({
-    title: initial ? "Reorder low stock" : "New purchase order", submit: "Place order", note: initial && "Quantities bring each item to twice its reorder level. Change anything you like.",
-    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: vendors.length === 1 ? vendors[0].id : "", options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
-      itemLines(buyable, "unit_cost", "Cost ₹ each", initial)],
+    title: start.title || "New purchase order", submit: "Place order", note: start.note,
+    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: start.vendor_id || (vendors.length === 1 ? vendors[0].id : ""), options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
+      itemLines(buyable, "unit_cost", "Cost ₹ each", start.lines)],
     onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_cost", "standard_cost"),
     live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && !can("approvals.write") && html`<span class="sub">Orders of ${rupees(APPROVAL_LIMIT)} or more go to the owner for approval</span>`}`; },
     onSubmit: async (d) => {
-      const po = await view.post("/purchase-orders", { ...d, lines: toLines(d.lines, items, "unit_cost") });
+      const po = await view.post("/purchase-orders", { ...d, ...start.link, lines: toLines(d.lines, items, "unit_cost") });
       view.toast(`${po.po_no} ${po.status === "pending_approval" ? "sent for approval" : "placed"}`);
-      view.go(orderScreen, po.id);
+      view.jump("orders", orderScreen, po.id);
     },
   });
 }
@@ -208,7 +232,9 @@ async function suppliersTab(view) {
   view.actions = { create: () => supplierForm(view, vendors), edit: ({ id }) => supplierForm(view, vendors, vendors.find((v) => v.id === id)) };
 }
 
+setOrderScreens({ orderForm, orderScreen, poBadge });
+
 export const renderProcurement = screens({
   base: "/api/v1/procurement",
-  tabs: [["orders", "Orders", ordersTab], ["receipts", "Goods received", receiptsTab], ["returns", "Returns", returnsTab], ["suppliers", "Suppliers", suppliersTab]],
+  tabs: [["orders", "Orders", ordersTab], ["requests", "Requests", requestsTab], ["receipts", "Goods received", receiptsTab], ["returns", "Returns", returnsTab], ["suppliers", "Suppliers", suppliersTab]],
 });

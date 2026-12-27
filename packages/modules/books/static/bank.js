@@ -1,12 +1,6 @@
-import { amount, badge, button, can, card, date, empty, facts, figures, html, money, openEntry, openForm, rupees, statement, table, today } from "./kit.js";
+import { amount, badge, base64, button, can, card, date, empty, facts, figures, html, money, openEntry, openForm, rupees, statement, table, today } from "./kit.js";
 
 const write = () => can("finance.write");
-const base64 = (file) => new Promise((done, fail) => {
-  const reader = new FileReader();
-  reader.onload = () => done(reader.result.split(",")[1] || "");
-  reader.onerror = () => fail(new Error("Couldn't read the file."));
-  reader.readAsDataURL(file);
-});
 
 export async function bankTab(view) {
   const { accounts } = await view.get("/banks");

@@ -44,6 +44,10 @@ class TestDemoCompany(unittest.TestCase):
             self.assertTrue(review["areas"]["cash"]["agrees"])
             self.assertAlmostEqual(sum(r["extra"] for r in review["areas"]["production"]["rows"]), -parts["production"], delta=1)
             self.assertTrue(review["areas"]["projects"]["rows"] and review["areas"]["transport"]["rows"])
+            with open(made["gstr2b"]["path"], "rb") as f:
+                got = app.services["gstr2b"].add_file(*key, made["gstr2b"]["period"], "2b.json", base64.b64encode(f.read()).decode(), "t")
+            found_as = [r["how"] for r in got["rows"]]
+            self.assertEqual((found_as.count("missing"), found_as.count("amount"), [b["their_no"] for b in got["waiting"] if not b["late"] and b["kind"] == "invoice"]), (1, 1, [made["gstr2b"]["left_out"]]))
             app.db.close()
             db = sqlite3.connect(path)
             rows = [(no.rpartition("-"), day) for no, day in db.execute("SELECT invoice_no, issue_date FROM fin_ar_invoices ORDER BY invoice_no")]

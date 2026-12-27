@@ -117,6 +117,8 @@ class PortalViewsMixin(PortalAccountsMixin):
         reply = self._row("dms_quote_replies", me.tenant_id, quote_id=row["id"], customer_id=me.party_id)
         lines = [only(l, "description", "qty", "unit_price", "tax_rate", "line_total") for l in json.loads(row["lines_json"])]
         status = reply["response"] if reply and row["status"] in ("sent", "accepted", "rejected") else row["status"]
+        if status == "project":  # agreed, and being done as a project
+            status = "converted"
         if status == "sent" and row.get("valid_until") and row["valid_until"] < dt.date.today().isoformat():
             status = "expired"
         return {**only(row, "id", "quote_no", "created_at", "subtotal", "discount_pct", "tax_total", "grand_total"), "valid_until": row.get("valid_until"), "status": status, "lines": lines, "can_reply": status == "sent",

@@ -32,13 +32,25 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     @router.get("/api/v1/procurement/requisitions", permission="procurement.read", tags=["Procurement"])
     def list_requisitions(req: Request) -> Any:
-        return {"requisitions": svc.list_requisitions(req.tenant_id, _cid(req))}
+        return {"requisitions": svc.purchase_requests(req.tenant_id, _cid(req))}
 
-    @router.post("/api/v1/procurement/requisitions", permission="procurement.write", tags=["Procurement"])
+    # The service checks who may ask: also the store, which can't place orders.
+    @router.post("/api/v1/procurement/requisitions", permission="procurement.read", tags=["Procurement"])
     def create_pr(req: Request) -> Any:
+        return svc.ask_for_items(req.tenant_id, _cid(req), req.require_user()["id"], req.json_dict())
+
+    @router.post("/api/v1/procurement/requisitions/{req_id}/decide", permission="approvals.write", tags=["Procurement"])
+    def decide_pr(req: Request) -> Any:
         d = req.json_dict()
-        user = req.require_user()
-        return svc.create_requisition(req.tenant_id, _cid(req), d["items"], user["id"], d.get("department", "Procurement"), d.get("source", "manual"))
+        return svc.decide_requisition(req.tenant_id, _cid(req), req.path_params["req_id"], req.require_user()["id"], d.get("decision", ""), d.get("reason", ""))
+
+    @router.post("/api/v1/procurement/requisitions/{req_id}/withdraw", permission="procurement.read", tags=["Procurement"])
+    def withdraw_pr(req: Request) -> Any:
+        return svc.withdraw_requisition(req.tenant_id, _cid(req), req.path_params["req_id"], req.require_user()["id"])
+
+    @router.post("/api/v1/procurement/requisitions/{req_id}/finish", permission="procurement.write", tags=["Procurement"])
+    def finish_pr(req: Request) -> Any:
+        return svc.finish_requisition(req.tenant_id, _cid(req), req.path_params["req_id"], req.require_user()["id"])
 
     @router.post("/api/v1/procurement/requisitions/auto-reorder", permission="procurement.write", tags=["Procurement"])
     def auto_pr(req: Request) -> Any:
@@ -68,10 +80,14 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def create_po(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
+        for req_id in {d.get("requisition_id"), *(ln.get("requisition_id") for ln in d["lines"])} - {None, ""}:
+            svc.approved_requisition(req.tenant_id, _cid(req), req_id)
+        if d.get("rfq_id"):
+            svc.check_chosen_supplier(req.tenant_id, _cid(req), d["rfq_id"], d["vendor_id"])
         return svc.create_po(
             req.tenant_id, _cid(req), d["vendor_id"], d["lines"],
             expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"), actor_id=user["id"],
-            requisition_id=d.get("requisition_id"),
+            requisition_id=d.get("requisition_id") or None, rfq_id=d.get("rfq_id") or None,
         )
 
     @router.post("/api/v1/procurement/purchase-orders/{po_id}/cancel", permission="procurement.write", tags=["Procurement"])
