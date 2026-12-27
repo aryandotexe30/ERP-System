@@ -249,12 +249,22 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         self.assertEqual(len(res["failed"]), 1)
         self.assertEqual(res["failed"][0]["client_txn_id"], "BAD-1")
 
-        # C9: Cash forecast uses real monthly ledger flows (not 0.85/0.92/1.0 synthetic factors)
+        # C9: Cash forecast excludes opening/capital entries and requires >= 3 months
+        self.fin.post_journal_entry(
+            self.tid, self.cid,
+            [{"account_code": "1010", "debit": 2500000, "credit": 0}, {"account_code": "3000", "debit": 0, "credit": 2500000}],
+            "Initial Share Capital & Opening Bank Balance", entry_date="2026-08-01",
+        )
         self.fin.post_journal_entry(
             self.tid, self.cid,
             [{"account_code": "1010", "debit": 1000, "credit": 0}, {"account_code": "4000", "debit": 0, "credit": 1000}],
             "Oct inflow", entry_date="2026-10-15",
         )
+        fc_short = self.bi.forecast_cash_flow(self.tid, self.cid, periods=2)
+        self.assertEqual(fc_short["status"], "not_enough_history")
+        self.assertIn("not enough history", fc_short["message"].lower())
+        self.assertNotIn("2026-08", fc_short["months"])
+
         self.fin.post_journal_entry(
             self.tid, self.cid,
             [{"account_code": "1010", "debit": 1500, "credit": 0}, {"account_code": "4000", "debit": 0, "credit": 1500}],
@@ -262,8 +272,10 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         )
         fc = self.bi.forecast_cash_flow(self.tid, self.cid, periods=2)
         self.assertEqual(fc["basis"], "ledger_monthly_cash_flow")
+        self.assertEqual(fc["status"], "ok")
         self.assertIn("2026-10", fc["months"])
         self.assertIn("2026-11", fc["months"])
+        self.assertNotIn("2026-08", fc["months"])
 
         # C17: Current ratio excludes fixed assets
         self.fin.create_fixed_asset(self.tid, self.cid, "FA-1", "Press", "Machinery", "2026-10-01", 500000, post_capitalization=True)
@@ -273,15 +285,18 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         expected_cr = round(bs["current_assets"] / bs["current_liabilities"], 2) if bs["current_liabilities"] > 0 else 0.0
         self.assertEqual(stmts["ratios"]["current_ratio"], expected_cr)
 
-        # C18: Duplicate customer code via HTTP API returns 400 (not 500)
+        # C18: Duplicate customer code via HTTP API returns 400 with clear wording (no raw SQL constraint text)
         admin = self.app.auth.create_user(self.tid, "adm@x.test", "Admin", "Secret@1234", roles=["Admin"])
         tok = self.app.auth.issue_jwt(admin)
-        status, _, _ = self.app.handle_api(
+        status, _, payload = self.app.handle_api(
             "POST", "/api/v1/sales/customers", {},
             {"Authorization": "Bearer " + tok},
             {"code": "CUST-LIM", "name": "Duplicate Customer"},
         )
         self.assertEqual(status, 400)
+        err_text = payload.decode("utf-8")
+        self.assertRegex(err_text, r"(?i)code '?CUST-LIM'? is already used")
+        self.assertNotIn("UNIQUE constraint", err_text)
 
         # Someone who can't approve orders can't lift the credit limit in the request
         seller = self.app.auth.create_user(self.tid, "sel@x.test", "Seller", "Secret@1234", roles=["SalesManager"])
