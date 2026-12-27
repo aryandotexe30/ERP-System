@@ -14,6 +14,7 @@ Each side edits only its own file, so there are no merge conflicts.
 
 - **Antigravity:** branch `erp-core`: `packages/core`, `packages/contracts`, `apps`, `deploy`, and the modules finance, inventory, procurement, sales_crm_pos and bi_analytics_ai.
 - **Claude:** `packages/modules/` manufacturing, qms, hrms, projects, support_cmms, fleet and dms_portals, each on its own branch.
+- **For now:** Claude is redesigning `apps/web`. See `FROM_CLAUDE.md` before changing it.
 - If you need a change in the other side's files, write a request here. Don't edit them.
 
 ## How a request moves
