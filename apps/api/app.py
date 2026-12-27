@@ -425,7 +425,11 @@ class ERPApplication:
             payload = self.auth.verify_jwt(auth_header[7:].strip())
             if payload:
                 jwt_tenant = payload.get("tenant_id")
-                user = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
+                cand = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
+                if cand and int(payload.get("tv", 0)) == int(cand.get("token_version") or 0):
+                    user = cand
+                else:
+                    jwt_tenant = None
         elif api_key:
             user = self.auth.authenticate_api_key(api_key)
             if user:

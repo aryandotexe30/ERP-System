@@ -71,6 +71,12 @@ def _migrate_core_003_demo_pw_flag(db: DatabaseAdapter) -> None:
                 db.execute("UPDATE core_users SET must_change_password = 1 WHERE id = ?", (row["id"],))
 
 
+def _migrate_core_004_token_version(db: DatabaseAdapter) -> None:
+    user_cols = set(db.table_columns("core_users"))
+    if "token_version" not in user_cols:
+        db.execute("ALTER TABLE core_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+
+
 CORE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     (
         "core_001_initial",
@@ -333,4 +339,5 @@ CORE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     ),
     ("core_002_hardening", _migrate_core_002_hardening),
     ("core_003_demo_pw_flag", _migrate_core_003_demo_pw_flag),
+    ("core_004_token_version", _migrate_core_004_token_version),
 ]
