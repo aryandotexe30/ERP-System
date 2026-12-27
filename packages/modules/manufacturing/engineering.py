@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from packages.modules.manufacturing.common import (
     ZERO, ManufacturingBase, choice, iso_date, new_id, number, positive, positive_qty, present, required,
-    round_money, round_qty, to_decimal, today_iso,
+    round_cost, round_money, round_qty, to_decimal, today_iso,
 )
 
 HUNDRED = Decimal("100")
@@ -407,8 +407,8 @@ class EngineeringMixin(ManufacturingBase):
                 share = net * to_decimal(out["cost_share_pct"]) / HUNDRED
                 shared += share
                 unit_value = share / out_qty
-            outputs.append({"item_id": out["item_id"], "output_type": out["output_type"], "qty": out_qty, "unit_value": round_money(unit_value)})
-        return {**buckets, "total": total, "recovery": recovery, "outputs": outputs, "unit_cost": round_money((net - shared) / qty)}
+            outputs.append({"item_id": out["item_id"], "output_type": out["output_type"], "qty": out_qty, "unit_value": round_cost(unit_value)})
+        return {**buckets, "total": total, "recovery": recovery, "outputs": outputs, "unit_cost": round_cost((net - shared) / qty)}
 
     def _conversion_cost(self, tid: str, work_center_id: str, hours: Decimal) -> Dict[str, Decimal]:
         wc = self._get("mfg_work_centers", tid, work_center_id, "Work center")
@@ -420,7 +420,7 @@ class EngineeringMixin(ManufacturingBase):
         cost = self._bom_cost(tid, cid, bom, lot)
         return {
             "bom_id": bom_id, "qty": float(lot),
-            **{k: float(round_money(cost[k])) for k in (*COST_BUCKETS, "total", "recovery", "unit_cost")},
+            **{k: float(round_money(cost[k])) for k in (*COST_BUCKETS, "total", "recovery")}, "unit_cost": float(cost["unit_cost"]),
             "outputs": self._label_items(tid, [{**o, "qty": float(o["qty"]), "unit_value": float(o["unit_value"])} for o in cost["outputs"]]),
         }
 

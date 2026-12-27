@@ -73,6 +73,7 @@ async function orderScreen(view, id) {
   const [o, cost] = await Promise.all([view.get(`/work-orders/${id}`), view.get(`/work-orders/${id}/cost`)]);
   const live = ["released", "in_progress"].includes(o.status);
   const short = o.materials.filter((m) => m.shortage > 0);
+  const waiting = o.materials.filter((m) => m.issue_method === "manual" && m.qty_required > m.qty_issued);
   view.show(html`
     <div class="card">
       <div class="row between wrap gap-12 mb-12"><div><h3>${o.wo_no} · ${o.item_name}</h3>
@@ -80,7 +81,7 @@ async function orderScreen(view, id) {
       <div class="actions">
         ${button("← All orders", "back")}
         ${o.status === "draft" && button("Release to shop floor", "release", {}, "primary")}
-        ${live && button("Issue materials", "issue", {}, "primary")}
+        ${(live || (o.status === "completed" && waiting.length > 0)) && button("Issue materials", "issue", {}, "primary")}
         ${live && button("Receive finished goods", "receive", {}, "ok")}
         ${live && button("Complete", "complete")}
         ${o.status === "completed" && button("Close and post variance", "close", {}, "primary")}
@@ -113,7 +114,6 @@ async function orderScreen(view, id) {
         ["Item", itemCell], ["Type", (t) => words(t.txn_type)], ["Qty", (t) => qty(t.qty), "num"], ["Value", (t) => money(t.value), "num"]], o.stock_txns, "None yet.")}</div></div>`}`);
 
   const act = (path, body) => view.post(`/work-orders/${id}/${path}`, body).then(view.reload);
-  const waiting = o.materials.filter((m) => m.issue_method === "manual" && m.qty_required > m.qty_issued);
   view.actions = {
     back: () => view.go(ordersTab),
     release: () => (short.length ? openForm({
@@ -158,6 +158,7 @@ async function orderScreen(view, id) {
           ...(last ? [] : [{ name: "qty_rejected", label: "Rejected units", type: "number" }, { name: "reject_reason", label: "Reason for rejects" }]),
           { name: "batch_no", label: "Batch number", value: o.batch_no }, { name: "expiry_date", label: "Expiry", type: "date" },
           { name: "serial_nos", label: "Serials, comma-separated" },
+          ...(waiting.length ? [{ name: "allow_unissued", label: "Receive even if materials were not issued", type: "checkbox" }] : []),
         ],
         onSubmit: (d) => act("receive", splitSerials(d)),
       });

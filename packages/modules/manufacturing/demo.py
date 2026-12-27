@@ -32,13 +32,13 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
             ids[sku] = item["id"]
             opening += svc._move(tid, cid, item, main, to_decimal(stock), "opening", ref, actor, to_decimal(cost))
         svc._journal(tid, cid, [("1200", opening), ("3000", -opening)], "Opening stock for manufacturing sample data", ref, actor)
-        for sku, name, category, uom in (
-            ("MFG-PUMP", "Monoblock Pump 1HP", "Finished Goods", "PCS"),
-            ("MFG-CASING", "Pump Casing", "Sub-assembly", "PCS"),
-            ("MFG-FASTKIT", "Fastener Kit", "Phantom Kit", "SET"),
-            ("MFG-SCRAP", "MS Scrap", "Scrap", "KG"),
+        for sku, name, category, uom, price in (
+            ("MFG-PUMP", "Monoblock Pump 1HP", "Finished Goods", "PCS", 6200),
+            ("MFG-CASING", "Pump Casing", "Sub-assembly", "PCS", 950),
+            ("MFG-FASTKIT", "Fastener Kit", "Phantom Kit", "SET", 45),
+            ("MFG-SCRAP", "MS Scrap", "Scrap", "KG", 28),
         ):
-            ids[sku] = inventory.create_item(tid, cid, sku, name, category=category, uom=uom)["id"]
+            ids[sku] = inventory.create_item(tid, cid, sku, name, category=category, uom=uom, selling_price=price)["id"]
 
         shift = svc.create_shift(tid, cid, {"code": "GEN", "name": "General shift", "start_time": "09:00", "end_time": "17:30", "break_minutes": 30}, actor)
         centers = {}
