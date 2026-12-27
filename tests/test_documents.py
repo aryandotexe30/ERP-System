@@ -14,6 +14,7 @@ class DocumentTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.app = ERPApplication(AppConfig.from_env(db_path=os.path.join(self.tmp.name, "t.db"), storage_dir=os.path.join(self.tmp.name, "s")))
         self.app.seed_demo_data()
+        self.app.db.execute("UPDATE core_users SET must_change_password = 0")  # the demo sign-ins ask for a new password first
         self.token = self.login("admin@msme-erp.local", "Admin@1234")
 
     def tearDown(self) -> None:

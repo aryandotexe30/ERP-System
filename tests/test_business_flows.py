@@ -41,6 +41,19 @@ class FlowCase(unittest.TestCase):
         return {"client_txn_id": txn, "items": [{"item_id": self.item, "qty": qty, "unit_price": 200}], **kw}
 
 
+class TestStock(FlowCase):
+    def test_stock_in_one_warehouse_and_clear_shortage(self) -> None:
+        shop = self.inv.create_warehouse(*self.k, "SHOP", "Station Road Shop")["id"]
+        self.buy(5, 100)
+        stock = lambda wh: next(i["available"] for i in self.inv.list_items(*self.k, wh) if i["id"] == self.item)
+        self.assertEqual((stock(None), stock(self.wh), stock(shop)), (5, 5, 0))
+        with self.assertRaisesRegex(ValueError, "^Only 0 PCS of Gear Wheel in Station Road Shop, 2 needed$"):
+            self.inv.record_stock_movement(*self.k, self.item, shop, -2, movement_type="sale")
+        self.order(4, reserve_stock=True)
+        with self.assertRaisesRegex(ValueError, r"^Only 1 PCS of Gear Wheel free in .*\(4 set aside for orders\), 2\.5 needed$"):
+            self.inv.reserve_stock(*self.k, self.item, self.wh, 2.5, "test", "t1")
+
+
 class TestPurchases(FlowCase):
     def test_approval_releases_or_refuses_the_order(self) -> None:
         owner = self.app.auth.create_user(self.tid, "o@t.t", "Owner", "Owner@12345", roles=["Admin"])["id"]
@@ -54,6 +67,18 @@ class TestPurchases(FlowCase):
             self.proc.receive_grn(*self.k, po["id"], self.wh, [{"item_id": self.item, "qty_received": 1}])
         own = self.proc.create_po(*self.k, self.vendor, [{"item_id": self.item, "qty": 1000, "unit_cost": 100}], actor_id=owner)
         self.assertEqual(own["status"], "approved")
+
+    def test_goods_sent_back_reverse_stock_gst_and_debt(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.proc.create_3way_matched_bill(*self.k, grn["id"], "R-1")
+        back = {"warehouse_id": self.wh, "vendor_id": self.vendor, "item_id": self.item, "grn_id": grn["id"], "reason": "Bent"}
+        self.assertEqual((self.balance("1300"), self.balance("2000")), (50, 1050))
+        self.proc.create_purchase_return(*self.k, qty=2, **back)
+        self.assertEqual((self.balance("1200"), self.balance("1300"), self.balance("2000")), (800, 40, 840))
+        with self.assertRaisesRegex(ValueError, "Only 8 PCS of Gear Wheel"):
+            self.proc.create_purchase_return(*self.k, qty=9, **back)
+        listed = self.proc.list_purchase_returns(*self.k)[0]
+        self.assertEqual((listed["vendor_name"], listed["item_name"], listed["grand_total"]), ("Vendor", "Gear Wheel", "210.00"))
 
     def test_part_receipts_and_bills(self) -> None:
         po = self.proc.create_po(*self.k, self.vendor, [{"item_id": self.item, "qty": 10, "unit_cost": 100, "tax_rate": 5}])
