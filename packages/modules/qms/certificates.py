@@ -37,9 +37,10 @@ class CertificatesMixin(CalibrationMixin):
                 raise ValueError(f"Batch {insp['batch_no']} is blocked by an open non-conformance report")
             company = self.services["tenancy"].get_company(tid, cid) or {}
             certificate_id, number = new_id("coa"), self.numbering.next_number(tid, cid, "COA")
-            customer = text(data.get("customer_name")) or (insp["party_name"] if insp["party_type"] == "customer" else "")
+            sold = insp["party_type"] == "customer"  # a receipt or work order number means nothing to the customer
+            customer = text(data.get("customer_name")) or (insp["party_name"] if sold else "")
             content = {
-                "coa_no": number, "issued_on": today_iso(), "company": company.get("name", ""), "customer": customer, "reference": text(data.get("reference")) or insp["ref_no"],
+                "coa_no": number, "issued_on": today_iso(), "company": company.get("name", ""), "customer": customer, "reference": text(data.get("reference")) or (insp["ref_no"] if sold else ""),
                 "sku": insp["sku"], "item_name": insp["item_name"], "uom": insp["uom"], "batch_no": insp["batch_no"] or "", "serial_nos": insp["serial_nos"] if insp["status"] == "passed" else [],
                 "qty": insp["qty_accepted"], "insp_no": insp["insp_no"], "inspected_at": insp["inspected_at"], "inspected_by": insp["inspected_by_name"],
                 "issued_by": self._user_name(tid, actor), "notes": text(data.get("notes")),

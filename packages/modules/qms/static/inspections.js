@@ -8,8 +8,8 @@ export async function inspectionsTab(view) {
   const waiting = inspections.filter((i) => i.status === "pending");
   const done = inspections.filter((i) => i.status !== "pending");
   const a = summary.attention;
-  const attention = [[a.complaints_overdue, "complaints past their answer date"], [a.capas_overdue, "corrective actions overdue"], [a.equipment_unusable, "instruments not fit for use"], [a.equipment_due_soon, "instruments due for calibration within 30 days"]]
-    .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
+  const attention = [[a.complaints_overdue, "Complaints past their answer date"], [a.capas_overdue, "Corrective actions overdue"], [a.equipment_unusable, "Instruments not fit for use"], [a.equipment_due_soon, "Instruments due for calibration within 30 days"]]
+    .filter(([n]) => n > 0).map(([n, label]) => `${label}: ${n}`);
   const columns = (last) => [
     ["Inspection", (i) => button(i.insp_no, "view", { id: i.id })],
     ["Gate", (i) => gateName(i.gate)],
