@@ -209,10 +209,10 @@ class DocumentsService:
         meta = [["Date", inv["issue_date"], "date"], ["Due date", inv["due_date"], "date"], ["Place of supply", state_label(inv["place_of_supply"]), ""]]
         ref_type, ref_id = inv.get("ref_type"), inv.get("ref_id")
         if ref_type == "sales_order":
-            order = self.db.fetchone("SELECT order_no FROM sales_orders WHERE tenant_id = ? AND id = ?", (tenant_id, ref_id))
+            order = self.db.fetchone("SELECT * FROM sales_orders WHERE tenant_id = ? AND id = ?", (tenant_id, ref_id))
             dispatch = self.db.fetchone("SELECT challan_no, carrier, tracking_no FROM sales_deliveries WHERE tenant_id = ? AND invoice_id = ?", (tenant_id, record_id))
             if order:
-                meta.append(["Order no.", order["order_no"], ""])
+                meta += [["Order no.", order["order_no"], ""], *self._customer_po(order)]
             if dispatch:
                 meta.append(["Challan no.", dispatch["challan_no"], ""])
                 transport = " ".join(x for x in (dispatch["carrier"], dispatch["tracking_no"]) if x)
@@ -244,6 +244,12 @@ class DocumentsService:
             "einvoice_pending": bool(customer["gstin"]) and inv.get("irn_status") == "pending_irp",
             **body,
         }
+
+    @staticmethod
+    def _customer_po(order: Dict[str, Any]) -> List[List[str]]:
+        """The customer's own order number, which their accounts department looks for on a bill."""
+        rows = [["Your PO no.", order["customer_po_no"], ""], ["Your PO date", order["customer_po_date"], "date"]]
+        return [r for r in rows if r[1]]
 
     def _original_invoice(self, tenant_id: str, ref_type: Optional[str], ref_id: Optional[str]) -> Optional[Dict[str, Any]]:
         if ref_type != "rma":
@@ -279,7 +285,7 @@ class DocumentsService:
         return {
             "title": "Sales Order", "number": order["order_no"], "party_label": "Customer",
             "party": self._customer(tenant_id, order["customer_id"], order["customer_name"]),
-            "meta": [["Date", order["order_date"], "date"]], "terms_key": "quotation_terms", "show_bank": True,
+            "meta": [["Date", order["order_date"], "date"], *self._customer_po(order)], "terms_key": "quotation_terms", "show_bank": True,
             **self._lines(tenant_id, rows, "unit_price", self._inter_state(tenant_id, company_id, state.get("state_code"))),
         }
 
@@ -298,7 +304,7 @@ class DocumentsService:
             }
             for m in moved if m["item_id"] in items
         ]
-        meta = [["Date", dispatch["dispatch_date"], "date"], ["Order no.", order["order_no"], ""]]
+        meta = [["Date", dispatch["dispatch_date"], "date"], ["Order no.", order["order_no"], ""], *self._customer_po(order)]
         if dispatch["invoice_id"]:
             invoice = self.db.fetchone("SELECT invoice_no FROM fin_ar_invoices WHERE tenant_id = ? AND id = ?", (tenant_id, dispatch["invoice_id"]))
             if invoice:
