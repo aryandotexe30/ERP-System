@@ -42,7 +42,7 @@ export async function gstr1Tab(view) {
 }
 
 export async function gstr3bTab(view) {
-  const g = await view.get(`/gstr3b/${gstMonth.value}`);
+  const [g, listed] = await Promise.all([view.get(`/gstr3b/${gstMonth.value}`), view.get(`/gstr2b/${gstMonth.value}`)]);
   const sum = (x) => HEADS.reduce((s, [h]) => s + x[h], 0);
   const brought = sum(g.brought);
   const held = g.held.reduce((s, r) => s + r.amount, 0);
@@ -50,10 +50,12 @@ export async function gstr3bTab(view) {
     ${figures([["GST on sales", rupees(sum(g.outward))], ["GST on purchases", rupees(sum(g.credit))], ["Credit from earlier months", rupees(brought), g.brought_saved ? "" : "Not entered yet"], g.cash_total > 0 ? ["To pay in cash", rupees(g.cash_total)] : ["Credit left over", rupees(g.left_total)]])}
     <div class="grid-2">
       ${card("Sales", statement([["Taxable sales, less returns", g.outward.taxable], ...HEADS.map(([h, label]) => [label, g.outward[h]]), ["Total GST", sum(g.outward), "total"]]), { note: "Table 3.1 (a)", actions: agree(g.agrees.sales) })}
-      ${card("Credit on purchases", table([["", (r) => r[0]], ...HEADS.map(([h, label]) => [label, (r) => money(r[1][h]), "num"])], [["From bills of this month", g.credit], ["From earlier months", g.brought]]),
-        { note: "Table 4. Claim only what GSTR-2B also shows", actions: html`${agree(g.agrees.purchases)}${can("finance.write") && button("Credit from earlier months", "credit")}` })}
+      ${card("Credit on purchases", table([["", (r) => r[0]], ...HEADS.map(([h, label]) => [label, (r) => money(r[1][h]), "num"])], [["From bills of this month", g.credit], sum(g.reverse) > 0 && ["GST you pay yourself", g.reverse], ["From earlier months", g.brought]].filter(Boolean)),
+        { note: !listed.file ? "Table 4. Claim only what GSTR-2B also shows: add its file under GSTR-2B" : listed.month_waiting ? `Table 4. ${money(listed.month_waiting)} of this month's bills is not in GSTR-2B yet, so it can't be claimed yet` : "Table 4. All of this month's bills are in GSTR-2B", actions: html`${agree(g.agrees.purchases)}${can("finance.write") && button("Credit from earlier months", "credit")}` })}
     </div>
-    ${card("What to pay", table([["", ([, label]) => label], ["GST on sales", ([h]) => money(g.outward[h]), "num"], ["Paid with credit", ([h]) => money(g.uses.filter((u) => u.against === h).reduce((s, u) => s + u.amount, 0)), "num"], ["To pay in cash", ([h]) => html`<b>${money(g.cash[h])}</b>`, "num"], ["Credit left", ([h]) => money(g.left[h]), "num"]], HEADS),
+    ${g.reverse_bills.length > 0 && card("Purchases on which you pay the GST (reverse charge)", table([["Bill", (r) => html`${r.no}<span class="sub">Their no. ${r.their_no}</span>`], ["Date", (r) => date(r.date)], ["Supplier", (r) => r.supplier], ["Rate", (r) => `${r.rate}%`, "num"], ...taxes], g.reverse_bills),
+      { note: `Tables 3.1 (d) and 4. ${money(sum(g.reverse))} has to be paid in cash, and the same amount is in the credit above`, actions: agree(g.agrees.reverse) })}
+    ${card("What to pay", table([["", ([, label]) => label], ["GST on sales", ([h]) => money(g.outward[h]), "num"], ["Paid with credit", ([h]) => money(g.uses.filter((u) => u.against === h).reduce((s, u) => s + u.amount, 0)), "num"], sum(g.reverse) > 0 && ["Reverse charge", ([h]) => money(g.reverse[h]), "num"], ["To pay in cash", ([h]) => html`<b>${money(g.cash[h] + g.reverse[h])}</b>`, "num"], ["Credit left", ([h]) => money(g.left[h]), "num"]].filter(Boolean), HEADS),
       { note: "IGST credit is used first. CGST and SGST credit can't pay for one another" })}
     ${g.uses.length > 0 && card("How the credit is used", table([["Credit", (u) => name[u.credit]], ["Against", (u) => name[u.against]], ["Amount", (u) => money(u.amount), "num"]], g.uses))}
     ${g.held.length > 0 && card("GST on purchases that is left out", table([["Entry", (r) => r.no], ["Date", (r) => date(r.date)], ["Why", (r) => r.what], ["GST", (r) => money(r.amount), "num"]], g.held), { note: `${money(held)} is in your books but not in the credit above. It can be claimed only with a tax invoice from a supplier with a GSTIN` })}
@@ -61,7 +63,7 @@ export async function gstr3bTab(view) {
       ${card("Sales to consumers in other states", table([["Place of supply", (r) => r.place], ["Taxable", (r) => money(r.taxable), "num"], ["IGST", (r) => money(r.igst), "num"]], g.consumers, "None this month."), { note: "Table 3.2, included in the sales above" })}
       ${card("Sales at 0%", statement([["Nil-rated and exempt sales", g.nil]]), { note: "Table 3.1 (c)" })}
     </div>
-    <p class="muted small">Working figures for your accountant. Nothing is filed or paid from here. Not included: GST you must pay yourself on some purchases (reverse charge), credit that must be given back, interest and late fees, exports and the composition scheme.</p>`);
+    <p class="muted small">Working figures for your accountant. Nothing is filed or paid from here. Reverse charge is counted in the month of the bill, and only on bills where you entered it: ask your accountant which purchases need it. Not included: credit that must be given back, interest and late fees, exports and the composition scheme.</p>`);
   bindMonth(view);
   view.actions = {
     credit: () => openForm({

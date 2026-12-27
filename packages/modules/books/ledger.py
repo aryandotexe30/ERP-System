@@ -18,7 +18,7 @@ INCOME = ("revenue", "cogs", "expense")
 
 SOURCES = {
     "ar_invoice": "Sales invoice", "ap_bill": "Purchase bill", "payment": "Payment", "expense": "Expense", "delivery": "Goods sent", "grn": "Goods received", "pos": "Counter sale",
-    "rma": "Sales return", "tax_payment": "Tax paid", "deposit": "Cash deposit", "opening": "Opening entry", "stock_movement": "Stock change", "depreciation": "Depreciation",
+    "rma": "Sales return", "tax_payment": "Tax paid", "reverse_charge": "Reverse charge", "deposit": "Cash deposit", "opening": "Opening entry", "stock_movement": "Stock change", "depreciation": "Depreciation",
     "fixed_asset": "Asset bought", "hrms_pay_run": "Salaries", "hrms_loan": "Staff loan", "mfg_job_card": "Production", "mfg_work_order": "Production", "bank_match": "From the bank statement",
 }
 

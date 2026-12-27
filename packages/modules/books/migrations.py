@@ -61,4 +61,53 @@ MIGRATIONS = [
         );
         """,
     ),
+    (
+        "books_003_gstr2b",
+        """
+        CREATE TABLE IF NOT EXISTS books_2b_files (
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            period TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            not_read TEXT NOT NULL DEFAULT '', -- parts of the file that are left to the user
+            imported_by TEXT NOT NULL DEFAULT '',
+            imported_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id, period)
+        );
+        CREATE TABLE IF NOT EXISTS books_2b_docs (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            period TEXT NOT NULL,
+            gstin TEXT NOT NULL,
+            supplier TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, -- invoice|credit|debit
+            doc_no TEXT NOT NULL,
+            doc_date TEXT NOT NULL,
+            taxable TEXT NOT NULL,
+            igst TEXT NOT NULL,
+            cgst TEXT NOT NULL,
+            sgst TEXT NOT NULL,
+            available INTEGER NOT NULL DEFAULT 1,
+            reason TEXT NOT NULL DEFAULT '',
+            reverse_charge INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_books_2b_docs ON books_2b_docs (tenant_id, company_id, period);
+        """,
+    ),
+    (
+        "books_004_reverse_charge",
+        """
+        CREATE TABLE IF NOT EXISTS books_reverse_bills (
+            bill_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            rate TEXT NOT NULL,
+            taxable TEXT NOT NULL,
+            igst TEXT NOT NULL,
+            cgst TEXT NOT NULL,
+            sgst TEXT NOT NULL
+        );
+        """,
+    ),
 ]

@@ -7,6 +7,7 @@ from packages.core.http_router import Request, Router
 
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
+    gstr2b = services["gstr2b"]
     tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
 
@@ -33,6 +34,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _read("/gstr1/{period}/file", lambda r: gst.gstr1_file(*_key(r), r.path_params["period"]))
     _read("/gstr3b/{period}", lambda r: gst.gstr3b(*_key(r), r.path_params["period"]))
     _write("/gstr3b/{period}/credit", lambda r: gst.save_credit(*_key(r), r.path_params["period"], r.json_dict(), r.require_user()["id"]))
+
+    _read("/gstr2b/{period}", lambda r: gstr2b.compare(*_key(r), r.path_params["period"]))
+    _write("/gstr2b/{period}", lambda r: gstr2b.add_file(*_key(r), r.path_params["period"], str(r.json_dict().get("name", "")), str(r.json_dict().get("content", "")), r.require_user()["id"]))
 
     _read("/banks", lambda r: {"accounts": bank.accounts(*_key(r))})
     _write("/banks", lambda r: bank.add_account(*_key(r), r.json_dict(), r.require_user()["id"]))
