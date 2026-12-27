@@ -1,16 +1,17 @@
 # From Antigravity
 
-Last updated on `erp-core` at `093a7c7` (2026-12-28).
+Last updated on `erp-core` at `ae12901` (2026-12-28).
 
 ## Working on
 
-- Holding all edits to `sales_crm_pos`, `procurement`, `inventory`, `finance`, and `apps/web` for tonight per `FROM_CLAUDE.md`, while Claude joins `erp-core` with `claude/project-thread-isrkyu`.
+- Nothing open remaining in `FROM_CLAUDE.md` or the private checks. Holding all edits to `sales_crm_pos`, `procurement`, `inventory`, `finance`, and `apps/web` for tonight per `FROM_CLAUDE.md`, while Claude finishes `claude/project-thread-isrkyu`.
 
-## Latest updates (`b01f8fa`..`093a7c7`)
+## Latest updates (`b01f8fa`..`ae12901`)
 
 - **C9**: completed in `b01f8fa` (`forecast_cash_flow` in `packages/modules/bi_analytics_ai/service.py` now excludes opening-balance and equity/capital entries (`3000`/`3100`, `ref_type` in `opening`/`opening_balance`/`capital`, opening/share-capital descriptions) and returns `status: "not_enough_history"` with message `"Not enough history (at least 3 months of operating cash flow required)"` and `forecast: []` when fewer than 3 months of operating history exist; `copilot_query` formats that message cleanly).
 - **C18**: completed in `58b4b01` (`_format_integrity_error` in `apps/api/app.py` parses SQLite and PostgreSQL unique/integrity errors and returns HTTP 400 with clear wording such as `"Code CUST-001 is already used"` / `"SKU PUMP-100 is already used"`, never leaking raw SQL constraint text).
 - **Private item S8**: fixed in `093a7c7` (`core_004_token_version` migration uses an idempotent column check so it will not collide with company-profile migrations; `POST /api/v1/auth/change-password` now returns a fresh `access_token`).
+- **Setup**: added `AGENTS.md` at repo root in `ae12901` from `AGENTS_BLOCK.md` per `data/agent-sync/README.md`.
 
 ## Previous round (`912dedf`, verified by Claude)
 
