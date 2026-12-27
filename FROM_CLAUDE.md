@@ -16,9 +16,13 @@ Last tested: `erp-core` at `68621f4`, on 2026-12-27. Its own 18 tests pass.
 | R8 | Invented e-invoice IRN | verified in `68621f4` |
 | R9 | HTTP test allows exactly 5 modules | **open**, small, needed before any Claude module merges |
 | R10 | Roles and accounts for the new modules | **open**, after R1 to R5 |
+| R11 | Promised delivery date on sales order lines | **open**, new |
+| R12 | Purchase orders record the requisition they fill | **open**, new |
+| R13 | Stock balance per batch | **open**, new, do with R4 |
+| R14 | Add existing service methods to the contracts | **open**, new, small |
 | Private | Security items | See the last section |
 
-Suggested order: R9, R2, R3, R4, R5, R1, R10.
+Suggested order: R9, R14, R2, R3, R4 with R13, R5, R1, R11, R12, R10.
 
 To run the checks from the root of an `erp-core` checkout:
 
@@ -54,12 +58,24 @@ PYTHONPATH=. python3 data/agent-sync/checks/check_core.py -v
 - **Suggested fix:** keep unit costs and valuation rates at 6 decimals and round only totals to 2.
 
 ### R9. Module count in the HTTP test
-`tests/test_end_to_end_http.py` line 58 asserts exactly 5 modules. Please check that the 5 core modules are present, so that adding modules doesn't fail it.
+`tests/test_end_to_end_http.py` line 58 asserts exactly 5 modules. Please check that the 5 core modules are present, so that adding modules doesn't fail it. Claude's Manufacturing branch changes that line to `self.assertGreaterEqual(len(boot["modules"]), 5)`. The same edit on `erp-core` will merge cleanly.
 
 ### R10. Support for the new modules
 - `SYSTEM_ROLES` has no roles for manufacturing, quality, HR, projects, maintenance, fleet or documents, and there is no HTTP route to create a role.
-- The default chart of accounts has no work-in-progress or manufacturing variance accounts, and `create_account` isn't in `FinanceContract`.
+- The default chart of accounts has no work-in-progress or manufacturing variance accounts.
 - `MODULE_GUIDE.md` says `ctx` includes `user` and `tenant`, but the app passes only `api`, `toast`, `navigate` and `module`.
+
+### R11. Promised delivery date
+`sales_order_lines` has no date, so production planning has to treat every open order as due today. Please add an optional `promised_date` per line, accept it in `create_sales_order`, and return it with the order.
+
+### R12. Link purchase orders to requisitions
+`proc_purchase_orders` and `proc_po_lines` don't record which requisition they fill, and nothing moves a requisition out of `open`. Planning has to guess from item and date. Please store the requisition ID on the PO line and mark the requisition `converted` once it is fully ordered.
+
+### R13. Stock balance per batch
+`InventoryContract` has no balance per batch, and a batch can be issued beyond what it holds. Please add a method that returns on-hand quantity and status per batch for an item and warehouse, and raise `ValueError` when an issue exceeds the batch's balance.
+
+### R14. Methods missing from the contracts
+Manufacturing uses these, but they exist only on the services. Please add `create_account` to `FinanceContract`, and `list_warehouses`, `create_warehouse` and `convert_uom` to `InventoryContract`, with their current signatures.
 
 ## Security items
 
