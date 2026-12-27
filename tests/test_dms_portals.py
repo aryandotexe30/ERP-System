@@ -223,9 +223,14 @@ class NoticeTests(DmsCase):
 
 class PortalCase(DmsCase):
     """Two customers and two suppliers with the same kinds of records, so every test can reach for the other one's."""
+    support = False  # tickets are kept by this module, as when Support is not installed
 
     def setUp(self) -> None:
         super().setUp()
+        if not self.support:
+            self.app.services.pop("cmms", None)
+        elif not hasattr(self.app.services.get("cmms"), "portal_create_ticket"):
+            self.skipTest("Support is not installed")
         self.svc.save_portal_settings(*self.ctx, self.owner, {"customer_on": True, "supplier_on": True})
         self.a, self.b = self.customer("ALPHA"), self.customer("BRAVO")
         self.x, self.y = self.supplier("XRAY"), self.supplier("YANKEE")
@@ -305,7 +310,8 @@ class PortalIsolationTests(PortalCase):
     def test_ids_in_the_body_or_query_change_nothing(self) -> None:
         body = {"party_id": self.b["party"], "customer_id": self.b["party"], "company_id": "other", "tenant_id": "other", "subject": "Mine", "description": "x"}
         ticket = self.portal(self.a, "POST", f"/tickets?customer_id={self.b['party']}", body)["id"]
-        self.assertEqual(self.app.db.fetchone("SELECT customer_id FROM dms_portal_requests WHERE id = ?", (ticket,))["customer_id"], self.a["party"])
+        self.assertIn(ticket, json.dumps(self.portal(self.a, "GET", "/tickets")))
+        self.assertNotIn(ticket, json.dumps(self.portal(self.b, "GET", "/tickets")))
         for path in (f"/invoices?customer_id={self.b['party']}", f"/statement?party_id={self.b['party']}"):
             self.assertNotIn("BRAVO", json.dumps(self.portal(self.a, "GET", path)))
         self.portal(self.x, "POST", "/supplier-invoices", {"po_id": self.y["po"], "invoice_no": "Z", "invoice_date": "2026-12-01", "amount": 1}, 404)
@@ -405,6 +411,10 @@ class PortalSignInTests(PortalCase):
     def test_portals_start_switched_off(self) -> None:
         self.app.db.execute("DELETE FROM dms_portal_settings")
         self.assertEqual(self.sign_in()[0], 401)
+
+
+class PortalIsolationWithSupportTests(PortalIsolationTests):
+    support = True
 
 
 class PortalWorkTests(PortalCase):
