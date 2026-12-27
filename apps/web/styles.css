@@ -338,7 +338,7 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
 .stepper button { width: 34px; height: 34px; border: 0; background: none; color: var(--text); font-size: 1.2rem; cursor: pointer; }
 .stepper input { width: 46px; min-height: 34px; margin: 0; padding: 0; border: 0; background: none; text-align: center; appearance: textfield; -moz-appearance: textfield; }
 .stepper input::-webkit-inner-spin-button { appearance: none; }
-.pay-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 10px; border: 0; }
+.pay-modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 10px; border: 0; }
 .pay-modes label { display: grid; place-items: center; min-height: 44px; margin: 0; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 1rem; }
 .pay-modes input { position: absolute; opacity: 0; width: 0; height: 0; min-height: 0; }
 .pay-modes label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
@@ -351,6 +351,9 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
 .board h4 { display: flex; justify-content: space-between; font-size: 0.97rem; margin-bottom: 9px; }
 .board h4 span { color: var(--muted); font-weight: 500; }
 .board article { padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.board article[data-act] { cursor: pointer; }
+.board article[data-act]:hover { border-color: var(--accent); }
+.fields h4.span { margin: 14px 0 10px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 1.02rem; }
 
 /* ── Manufacturing ──────────────────────────────────────────────────── */
 .tree { list-style: none; padding-left: 18px; border-left: 1px solid var(--border-strong); }
@@ -425,6 +428,8 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
   .dialog-foot { padding: 12px 16px; }
   dialog, dialog.wide { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 16px 16px 0 0; }
   .fields { grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .line { grid-template-columns: repeat(3, minmax(0, 1fr)) 40px; }
+  .line label.lead { grid-column: 1 / -1; }
   .shelf { grid-template-columns: 1fr 1fr; }
   .sheet { padding: 20px 16px; }
 
@@ -433,11 +438,11 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
   .stack, .stack tbody, .stack tr, .stack td { display: block; }
   .stack tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
   .stack tr:last-child { border-bottom: 0; }
-  .stack td, .stack td.num, .stack td.do { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; border: 0; text-align: right; white-space: normal; }
-  .stack td::before { content: attr(data-label); color: var(--muted); text-align: left; flex: none; }
+  .stack td, .stack td.num, .stack td.do { display: flow-root; padding: 3px 0; border: 0; text-align: right; white-space: normal; overflow-wrap: anywhere; }
+  .stack td::before { content: attr(data-label); float: left; margin-right: 16px; color: var(--muted); }
   .stack td:first-child { font-weight: 600; text-align: left; }
   .stack td:first-child::before, .stack td.do::before { content: none; }
-  .stack td.do { justify-content: flex-start; padding-top: 8px; }
+  .stack td.do { text-align: left; padding-top: 8px; }
   .stack td:empty { display: none; }
 }
 

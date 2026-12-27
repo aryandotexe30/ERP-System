@@ -46,7 +46,7 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
         procurement = services.get("procurement")
         if procurement:
             vendor = procurement.create_vendor(tid, cid, "QC-VND", "Shree Forge & Castings")["id"]
-            lines = [{"item_id": shaft, "qty": 200, "unit_cost": 340}, {"item_id": casting, "qty": 40, "unit_cost": 890}, {"item_id": resin, "qty": 60, "unit_cost": 410}]
+            lines = [{"item_id": shaft, "description": "Ground Shaft 20mm", "qty": 200, "unit_cost": 340}, {"item_id": casting, "description": "Pump Body Casting", "qty": 40, "unit_cost": 890}, {"item_id": resin, "description": "Epoxy Resin", "qty": 60, "unit_cost": 410}]
             po = procurement.create_po(tid, cid, vendor, lines, approval_threshold=9999999, actor_id=actor)
 
             def receive(*rows: Any) -> Dict[str, Dict[str, Any]]:
