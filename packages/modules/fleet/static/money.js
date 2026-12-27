@@ -61,7 +61,7 @@ export async function expensesTab(view) {
   view.show(html`
     ${figures([["Spent this month", rupees(month.reduce((sum, e) => sum + e.amount, 0)), "All vehicles, with fuel"], ["FASTag balance", money(tag.balance), tag.balance < 0 ? "Recharges are missing here" : "As recorded here. The bank isn't connected", tag.balance < 0]])}
     ${card("Costs", table([
-      ["Number", (e) => html`${e.expense_no}<span class="sub">${date(e.spent_on)}</span>`], ["Vehicle", (e) => e.reg_no], ["What for", (e) => html`${e.label}${(e.note || e.vendor_name) && html`<span class="sub">${[e.vendor_name, e.note].filter(Boolean).join(" · ")}</span>`}`],
+      ["Number", (e) => html`<span style="white-space:nowrap">${e.expense_no}</span><span class="sub">${date(e.spent_on)}</span>`], ["Vehicle", (e) => e.reg_no], ["What for", (e) => html`${e.label}${(e.note || e.vendor_name) && html`<span class="sub">${[e.vendor_name, e.note].filter(Boolean).join(" · ")}</span>`}`],
       ["Trip", (e) => e.trip_id && button(e.trip_no, "trip", { id: e.trip_id })], ["Paid from", (e) => PAID[e.paid_from]], ["GST back", (e) => (e.tax_amount ? money(e.tax_amount) : ""), "num"], ["Cost", (e) => money(e.amount), "num"],
       ["", (e) => (e.status === "voided" ? badge("cancelled", "Taken back") : approves() && e.paid_from !== "supplier" && button("Take back", "void", { id: e.id, no: e.expense_no })), "do"],
     ], expenses, { empty: "No costs yet. Tolls, repairs and driver costs you add here also go to your accounts.", search: "Find a cost", export: "Vehicle costs" }),
