@@ -156,6 +156,35 @@ class TestIncoming(QualityCase):
         self.assertEqual((status("B2"), self.stock(self.main, self.lot)), ("active", 160))
         self.assert_books_match()
 
+    def test_qc_hold_on_the_receipt_is_held_once_and_released_by_the_inspection(self) -> None:
+        self.template()
+        state = lambda b: self.app.db.fetchone("SELECT status FROM inv_batches WHERE batch_no = ?", (b,))["status"]  # noqa: E731
+        both = lambda: (self.stock(self.main, self.lot), self.stock(self.quar, self.lot))  # noqa: E731
+        insp = self.receive(self.lot, batch="B1", qc_hold=True)
+        self.assertEqual((both(), insp["held_qty"], state("B1")), ((0, 100), 100, "quarantined"))
+        self.decide(insp, "10", "pass")
+        self.assertEqual((both(), state("B1")), ((100, 0), "active"))
+        self.assertEqual(self.inv.get_stock_balance(*self.ctx, self.lot, self.main)["available"], 100)
+        self.decide(self.receive(self.lot, batch="B2", qc_hold=True), "10, 12", "pass", qty_accepted=60)
+        self.assertEqual((both(), state("B2")), ((160, 40), "active"))
+        waived = self.receive(self.lot, batch="B3", qc_hold=True)
+        self.svc.waive_inspection(*self.ctx, waived["id"], {"reason": "Urgent"}, self.user)
+        self.assertEqual((both(), state("B3")), ((260, 40), "active"))
+        ncr = self.decide(self.receive(self.lot, batch="B4", qc_hold=True), "12", "pass")["ncrs"][0]
+        self.assertEqual((both(), state("B4")), ((260, 140), "quarantined"))
+        self.settle(ncr["id"], "use_as_is")
+        self.assertEqual((both(), state("B4")), ((360, 40), "active"))
+        self.assert_books_match()
+
+    def test_accepted_stock_can_go_to_another_warehouse(self) -> None:
+        self.template()
+        second = self.inv.create_warehouse(*self.ctx, "W2", "Second store")["id"]
+        insp = self.receive(self.item, qc_hold=True)
+        with self.assertRaisesRegex(ValueError, "not quarantine"):
+            self.decide(insp, "10", "pass", warehouse_id=self.quar)
+        self.decide(insp, "10", "pass", warehouse_id=second)
+        self.assertEqual((self.stock(second), self.stock(self.main), self.stock(self.quar)), (100, 0, 0))
+
     def test_rework_is_inspected_again(self) -> None:
         self.template()
         first = self.decide(self.receive(self.item), "12", "pass")["ncrs"][0]

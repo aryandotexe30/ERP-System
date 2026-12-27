@@ -263,4 +263,11 @@ QMS_MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "qms_003_receipt_batch_block",
+        """
+        -- 1 when the goods receipt itself blocked the batch in Inventory (QC hold)
+        ALTER TABLE qms_inspections ADD COLUMN batch_blocked INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]
