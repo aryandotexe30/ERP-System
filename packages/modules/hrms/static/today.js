@@ -21,13 +21,15 @@ export async function todayTab(view) {
     ${waiting?.corrections.length > 0 && card("Attendance corrections", table([["Name", (r) => html`${r.full_name}<div class="sub">${r.reason}</div>`], ["Date", (r) => date(r.work_date)], ["Time", (r) => `${r.check_in} to ${r.check_out}`], ["", (r) => decisionButtons(`corrections/${r.id}`), "do"]], waiting.corrections))}
     ${waiting?.claims.length > 0 && card("Expense claims", table([["Name", (r) => html`${r.full_name}<div class="sub">${r.description}</div>`], ["For", (r) => nameOf(CATEGORIES, r.category)], ["Date", (r) => date(r.spent_on)], ["Amount", (r) => money(r.amount), "num"],
       ["", (r) => html`${r.has_receipt && button("Receipt", "receipt", { id: r.id })}${decisionButtons(`claims/${r.id}`)}`, "do"]], waiting.claims))}
+    ${o.tasks.length > 0 && card("Joining and leaving", table([["Name", (t) => button(t.full_name, "open", { id: t.employee_id })], ["Step", (t) => t.title], ["Due", (t) => html`${date(t.due_on)}<div class="sub">${dueNote(t.due_on)}</div>`], ["", (t) => button("Done", "done", { id: t.id }), "do"]], o.tasks))}
     <div class="grid-2">
-      ${card("Coming up", o.dates.length ? table([["Name", (d) => button(d.full_name, "open", { id: d.employee_id })], ["What", (d) => d.what], ["Date", (d) => html`${date(d.date)}<div class="sub">${dueNote(d.date)}</div>`]], o.dates) : html`<p class="muted">Nothing in the next 30 days.</p>`)}
+      ${card("Coming up", o.dates.length ? table([["Name", (d) => button(d.full_name, "open", { id: d.employee_id })], ["What", (d) => d.what], ["Date", (d) => html`${date(d.date)}<div class="sub">${dueNote(d.date)}</div>`]], o.dates) : html`<p class="muted">Nothing in the next weeks.</p>`, { note: "Papers and certificates that run out, probation, contracts and last days" })}
       ${card("Holidays", o.holidays.length ? table([["Holiday", (h) => h.name], ["Date", (h) => date(h.holiday_date)]], o.holidays) : html`<p class="muted">None in the next 30 days.</p>`)}
     </div>`);
   view.actions = {
     ...decide(view, (id) => `/${id}/decide`),
     open: ({ id }) => view.jump("people", employeeScreen, id),
+    done: ({ id }) => view.post(`/tasks/${id}`).then(view.reload),
     settings: () => settingsForm(view),
     receipt: ({ id }) => view.get(`/claims/${id}/receipt`).then((f) => import("./shared.js").then((m) => m.openStored(f))),
   };

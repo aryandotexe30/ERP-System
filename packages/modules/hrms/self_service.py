@@ -3,11 +3,13 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from packages.modules.hrms.common import month_range
-from packages.modules.hrms.payroll import PayrollMixin, tax_year_of
+from packages.modules.hrms.growth import GrowthMixin
+from packages.modules.hrms.hiring import HiringMixin
+from packages.modules.hrms.salaries import tax_year_of
 from packages.modules.hrms.people import OWN_EDITS, PERSONAL
 
 
-class SelfServiceMixin(PayrollMixin):
+class SelfServiceMixin(HiringMixin, GrowthMixin):
     """What a person can see and do for themselves, and a manager for their own team. Every method starts from the login."""
 
     def _me(self, tid: str, cid: str, user_id: str) -> Dict[str, Any]:

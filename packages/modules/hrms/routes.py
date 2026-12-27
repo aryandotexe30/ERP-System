@@ -130,6 +130,57 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/pay-runs/{id}/file", PAY_RUN, lambda t, c, i, d, a: svc.run_file(t, c, i, str(d.get("kind", "")), a))
     get("/payslips/{id}", PAY_VIEW, lambda t, c, r: svc.get_slip(t, c, r.path_params["id"]))
 
+    # Documents, checklists and company things
+    get("/employees/{id}/file", WRITE, lambda t, c, r: svc.employee_file(t, c, r.path_params["id"]))
+    post("/employees/{id}/documents", WRITE, svc.add_document)
+    get("/documents/{id}/file", WRITE, lambda t, c, r: svc.document_file(t, c, r.path_params["id"]))
+    post("/documents/{id}/remove", WRITE, lambda t, c, i, d, a: svc.remove_document(t, c, i, a))
+    get("/checklists", WRITE, lambda t, c, r: svc.get_checklists(t, c))
+    post("/checklists", WRITE, lambda t, c, i, d, a: svc.save_checklist(t, c, d, a))
+    post("/employees/{id}/checklist", WRITE, svc.start_checklist)
+    post("/tasks/{id}", WRITE, svc.set_task)
+    get("/assets", WRITE, lambda t, c, r: {"assets": svc.list_assets(t, c)})
+    post("/assets", WRITE, lambda t, c, i, d, a: svc.save_asset(t, c, d, a))
+    post("/assets/{id}", WRITE, lambda t, c, i, d, a: svc.save_asset(t, c, d, a, i), method="PUT")
+    post("/assets/{id}/move", WRITE, svc.move_asset)
+    get("/assets/{id}/history", WRITE, lambda t, c, r: svc.asset_history(t, c, r.path_params["id"]))
+
+    # Hiring
+    def sees_pay(req: Request) -> bool:
+        user = req.require_user()
+        scopes = user.get("api_key_scopes")
+        return auth.has_permission(req.tenant_id, user["id"], PAY_VIEW) and (scopes is None or auth.scopes_allow(scopes, PAY_VIEW))
+
+    get("/jobs", WRITE, lambda t, c, r: {"jobs": svc.list_jobs(t, c)})
+    post("/jobs", WRITE, lambda t, c, i, d, a: svc.save_job(t, c, d, a))
+    post("/jobs/{id}", WRITE, lambda t, c, i, d, a: svc.save_job(t, c, d, a, i), method="PUT")
+    post("/jobs/{id}/decide", APPROVE, svc.decide_job)
+    get("/candidates", WRITE, lambda t, c, r: {"candidates": svc.list_candidates(t, c)})
+    post("/candidates", WRITE, lambda t, c, i, d, a: svc.save_candidate(t, c, d, a))
+    get("/candidates/{id}", WRITE, lambda t, c, r: svc.get_candidate(t, c, r.path_params["id"], sees_pay(r)))
+    post("/candidates/{id}", WRITE, lambda t, c, i, d, a: svc.save_candidate(t, c, d, a, i), method="PUT")
+    get("/candidates/{id}/file", WRITE, lambda t, c, r: svc.candidate_file(t, c, r.path_params["id"]))
+    post("/candidates/{id}/move", WRITE, svc.move_candidate)
+    post("/candidates/{id}/interviews", WRITE, svc.plan_interview)
+    post("/interviews/{id}/finish", WRITE, svc.finish_interview)
+    post("/candidates/{id}/offers", PAY_RUN, svc.make_offer)
+    post("/offers/{id}/answer", WRITE, svc.answer_offer)
+    post("/candidates/{id}/hire", PAY_RUN, svc.hire)
+
+    # Reviews and training
+    get("/review-rounds", WRITE, lambda t, c, r: {"rounds": svc.list_cycles(t, c)})
+    post("/review-rounds", WRITE, lambda t, c, i, d, a: svc.start_cycle(t, c, d, a))
+    post("/review-rounds/{id}/close", WRITE, lambda t, c, i, d, a: svc.close_cycle(t, c, i, a))
+    get("/reviews/{id}", WRITE, lambda t, c, r: svc.get_review(t, c, r.path_params["id"]))
+    post("/reviews/{id}/goals", WRITE, svc.set_goals)
+    post("/reviews/{id}/progress", WRITE, svc.update_progress)
+    post("/reviews/{id}/finish", WRITE, svc.finish_review)
+    post("/reviews/{id}/reopen", WRITE, lambda t, c, i, d, a: svc.reopen_review(t, c, i, a))
+    get("/trainings", WRITE, lambda t, c, r: {"trainings": svc.list_courses(t, c)})
+    post("/trainings", WRITE, lambda t, c, i, d, a: svc.save_course(t, c, d, a))
+    post("/trainings/{id}", WRITE, lambda t, c, i, d, a: svc.save_course(t, c, d, a, i), method="PUT")
+    post("/trainings/{id}/record", WRITE, svc.record_course)
+
     # My HR
     def mine(fn: Callable[..., Any]) -> Callable[[str, str, str, Dict[str, str], Dict[str, Any]], Any]:
         return lambda t, c, u, p, d: fn(t, c, svc._me(t, c, u)["id"], d, u)
@@ -147,3 +198,13 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     own("GET", "/me/year", lambda t, c, u, p, d: svc.year_statement(t, c, svc._me(t, c, u)["id"], int(p.get("year", "0"))))
     own("GET", "/me/projects", lambda t, c, u, p, d: {"projects": svc._me(t, c, u) and svc.options(t, c)["projects"]})
     own("POST", "/me/team/{kind}/{id}/decide", lambda t, c, u, p, d: svc.team_decide(t, c, u, p["kind"], p["id"], d))
+    own("GET", "/me/file", lambda t, c, u, p, d: svc.employee_file(t, c, svc._me(t, c, u)["id"], own=True))
+    own("POST", "/me/documents", lambda t, c, u, p, d: svc.add_document(t, c, svc._me(t, c, u)["id"], d, u, own=True))
+    own("GET", "/me/documents/{id}/file", lambda t, c, u, p, d: svc.document_file(t, c, p["id"], svc._me(t, c, u)["id"]))
+    own("GET", "/me/reviews", lambda t, c, u, p, d: svc.list_own_reviews(t, svc._me(t, c, u)["id"]))
+    own("GET", "/me/reviews/{id}", lambda t, c, u, p, d: svc.get_review(t, c, p["id"], svc._me(t, c, u)["id"]))
+    for action, fn in (("goals", svc.set_goals), ("progress", svc.update_progress), ("submit", svc.submit_own_review), ("finish", svc.finish_review)):
+        own("POST", f"/me/reviews/{{id}}/{action}", lambda t, c, u, p, d, fn=fn: fn(t, c, p["id"], d, u, svc._me(t, c, u)["id"]))
+    own("GET", "/me/interviews", lambda t, c, u, p, d: {"interviews": svc._interviews(t, interviewer_id=svc._me(t, c, u)["id"])})
+    own("GET", "/me/candidates/{id}/file", lambda t, c, u, p, d: svc.candidate_file(t, c, p["id"], svc._me(t, c, u)["id"]))
+    own("POST", "/me/interviews/{id}/finish", lambda t, c, u, p, d: svc.finish_interview(t, c, p["id"], d, u, svc._me(t, c, u)["id"]))

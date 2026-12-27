@@ -180,6 +180,8 @@ class PeopleTest(HRCase):
         mine, other = self.employee("Mine"), self.employee("Other")
         got = self.hr.link_login(*self.ctx, mine, {"email": "mine@example.com"}, self.actor)
         self.assertTrue(got["temporary_password"])
+        login = next(u for u in self.auth.list_users(self.tid) if u["email"] == "mine@example.com")
+        self.auth.change_password(self.tid, login["id"], got["temporary_password"], "Own-Passw0rd!")
         run = self.run_month(self.last_month)
         slips = {s["employee_id"]: s["id"] for s in run["slips"]}
         self.assertEqual(self.call("mine@example.com", "GET", "/me")[1]["employee"]["full_name"], "Mine")
@@ -430,6 +432,161 @@ class PayrollTest(HRCase):
         self.assertEqual(self.call("admin@example.com", "POST", "/sample-data")[1], {"status": "loaded"})
         self.assertEqual([r["status"] for r in self.hr.list_runs(*self.ctx)], ["paid", "paid"])
         self.assertEqual(self.call("admin@example.com", "GET", "/overview")[1]["people"], 8)
+        self.assertEqual({t["status"] for t in self.hr.list_courses(*self.ctx)}, {"done", "planned"})
+
+
+PDF_FILE = {"filename": "licence.pdf", "content_type": "application/pdf", "content": "JVBERi0xLjQK"}
+
+
+class LoginCase(HRCase):
+    PDF = PDF_FILE
+
+    def login(self, eid: str, email: str) -> None:
+        user = self.auth.create_user(self.tid, email, email, "Passw0rd!", roles=[])
+        self.hr.link_login(*self.ctx, eid, {"user_id": user["id"]}, self.actor)
+
+    def day(self, step: int) -> str:
+        return (self.hr.today(*self.ctx) + dt.timedelta(days=step)).isoformat()
+
+
+class RecordsTest(LoginCase):
+    def test_documents_expire_and_stay_private(self) -> None:
+        mine, other = self.employee("Mine", None), self.employee("Other", None)
+        self.login(mine, "mine@example.com")
+        self.login(other, "other@example.com")
+        doc = self.hr.add_document(*self.ctx, mine, {"kind": "licence", "name": "Forklift licence", "expires_on": self.day(10), "file": self.PDF}, self.actor)
+        secret = self.hr.add_document(*self.ctx, mine, {"kind": "letter", "name": "Warning", "file": self.PDF, "shared": False}, self.actor)
+        self.assertEqual([d["what"] for d in self.hr.overview(*self.ctx)["dates"]], ["Forklift licence"])
+        self.assertEqual(self.call("mine@example.com", "GET", f"/me/documents/{doc['id']}/file")[1]["content"], self.PDF["content"])
+        self.assertEqual([d["id"] for d in self.call("mine@example.com", "GET", "/me/file")[1]["documents"]], [doc["id"]])
+        for email, doc_id in (("other@example.com", doc["id"]), ("mine@example.com", secret["id"])):
+            self.assertEqual(self.call(email, "GET", f"/me/documents/{doc_id}/file")[0], 404)
+        self.assertEqual(self.call("mine@example.com", "GET", f"/documents/{doc['id']}/file")[0], 403)
+        self.hr.add_document(*self.ctx, mine, {"kind": "licence", "name": "Forklift licence", "expires_on": self.day(900), "replaces": doc["id"]}, self.actor)
+        self.assertEqual(self.hr.overview(*self.ctx)["dates"], [])
+        with self.assertRaises(ValueError):
+            self.hr.add_document(*self.ctx, mine, {"kind": "aadhaar", "name": "Aadhaar", "number": "1234 5678 9012"}, self.actor)
+        with self.assertRaises(ValueError):
+            self.hr.add_document(*self.ctx, mine, {"kind": "other", "name": "Page", "file": {**self.PDF, "content_type": "text/html"}}, self.actor)
+
+    def test_checklists_follow_joining_and_leaving(self) -> None:
+        old, new = self.employee("Old", None), self.employee("New", None, joined=self.day(0))
+        self.assertEqual(self.hr.list_tasks(self.tid, old), [])
+        tasks = self.hr.list_tasks(self.tid, new)
+        self.assertEqual(len(tasks), 8)
+        self.hr.set_task(*self.ctx, tasks[0]["id"], {}, self.actor)
+        self.assertNotIn(tasks[0]["id"], [t["id"] for t in self.hr.open_tasks(*self.ctx)])
+        self.hr.start_exit(*self.ctx, old, {"exit_date": self.day(20), "exit_reason": "Resigned"}, self.actor)
+        self.assertEqual({t["kind"] for t in self.hr.list_tasks(self.tid, old)}, {"leaving"})
+        self.hr.cancel_exit(*self.ctx, old, self.actor)
+        self.assertEqual(self.hr.list_tasks(self.tid, old), [])
+
+    def test_asset_has_one_holder(self) -> None:
+        a, b = self.employee("A", start=f"{self.last_month}-01"), self.employee("B", None)
+        asset = self.hr.save_asset(*self.ctx, {"name": "Laptop", "category": "laptop", "value": 45000}, self.actor)["id"]
+        move = lambda **d: self.hr.move_asset(*self.ctx, asset, d, self.actor)  # noqa: E731
+        move(action="give", employee_id=a)
+        for bad in ({"action": "give", "employee_id": b}, {"action": "retire"}):
+            with self.assertRaises(ValueError):
+                move(**bad)
+        self.hr.start_exit(*self.ctx, a, {"exit_date": month_range(self.last_month)[1].isoformat(), "exit_reason": "Resigned"}, self.actor)
+        slip = self.hr.create_run(*self.ctx, {"employee_id": a}, self.actor)["slips"][0]
+        self.assertIn("Not returned yet: Laptop", slip["data"]["warnings"])
+        move(action="take_back", damaged=True)
+        self.assertEqual((self.hr.held_assets(self.tid, a), self.hr.list_assets(*self.ctx)[0]["status"]), ([], "repair"))
+        with self.assertRaises(ValueError):
+            move(action="give", employee_id=b)
+        self.assertEqual(len(self.hr.asset_history(*self.ctx, asset)["moves"]), 1)
+
+
+class HiringTest(HRCase):
+    def candidate(self, openings: int = 1) -> str:
+        job = self.hr.save_job(*self.ctx, {"title": "Welder", "openings": openings}, self.actor)["id"]
+        with self.assertRaises(ValueError):
+            self.hr.save_candidate(*self.ctx, {"job_id": job, "full_name": "Too Early"}, self.actor)
+        self.hr.decide_job(*self.ctx, job, {"decision": "approved"}, self.actor)
+        return self.hr.save_candidate(*self.ctx, {"job_id": job, "full_name": "Ravi Test", "phone": "9000000000", "expected_ctc": 300000, "file": PDF_FILE}, self.actor)["id"]
+
+    def offer(self, cid: str, ctc: float = 300000) -> Dict[str, Any]:
+        self.hr.ensure_defaults(*self.ctx, self.actor)
+        return self.hr.make_offer(*self.ctx, cid, {"designation": "Welder", "joining_on": f"{self.this_month}-01", "valid_until": f"{self.this_month}-28", "annual_ctc": ctc, "structure_id": self.hr.list_structures(*self.ctx)[0]["id"]}, self.actor)
+
+    def test_from_request_to_employee(self) -> None:
+        boss = self.employee("Boss", None)
+        c = self.candidate()
+        interview = self.hr.plan_interview(*self.ctx, c, {"interviewer_id": boss, "date": f"{self.this_month}-02", "time": "11:00"}, self.actor)["id"]
+        self.hr.finish_interview(*self.ctx, interview, {"rating": 4, "recommend": "yes", "feedback": "Neat welds"}, self.actor)
+        self.assertEqual(self.hr.list_candidates(*self.ctx)[0]["rating"], 4)
+        first, second = self.offer(c, 280000), self.offer(c)
+        states = {o["id"]: o["status"] for o in self.hr.get_candidate(*self.ctx, c)["offers"]}
+        self.assertEqual((states[first["id"]], states[second["id"]]), ("withdrawn", "sent"))
+        with self.assertRaises(ValueError):
+            self.hr.hire(*self.ctx, c, {}, self.actor)
+        self.hr.answer_offer(*self.ctx, second["id"], {"answer": "accepted"}, self.actor)
+        eid = self.hr.hire(*self.ctx, c, {"manager_id": boss}, self.actor)["employee_id"]
+        salary = self.hr.salary_history(*self.ctx, eid)["salaries"][0]
+        self.assertEqual((salary["annual_ctc"], salary["monthly_gross"]), (300000, second["salary"]["monthly_gross"]))
+        self.assertEqual([d["name"] for d in self.hr.list_documents(self.tid, eid)], ["Résumé"])
+        self.assertEqual(self.hr.list_jobs(*self.ctx)[0]["status"], "filled")
+        with self.assertRaises(ValueError):
+            self.hr.hire(*self.ctx, c, {}, self.actor)
+
+    def test_who_sees_what(self) -> None:
+        c = self.candidate()
+        self.offer(c)
+        self.auth.create_role(self.tid, "Recruiter", ["hrms.write"], "")
+        self.auth.create_user(self.tid, "recruiter@example.com", "R", "Passw0rd!", roles=["Recruiter"])
+        body = self.call("recruiter@example.com", "GET", f"/candidates/{c}")[1]
+        self.assertNotIn("300000", json.dumps(body))
+        self.assertEqual(self.call("admin@example.com", "GET", f"/candidates/{c}")[1]["offers"][0]["annual_ctc"], 300000)
+        for who in ("Interviewer", "Someone"):
+            user = self.auth.create_user(self.tid, f"{who.lower()}@example.com", who, "Passw0rd!", roles=[])
+            eid = self.employee(who, None)
+            self.hr.link_login(*self.ctx, eid, {"user_id": user["id"]}, self.actor)
+            if who == "Interviewer":
+                row = self.hr.plan_interview(*self.ctx, c, {"interviewer_id": eid, "date": f"{self.this_month}-02", "time": "11:00"}, self.actor)["id"]
+        self.assertEqual(self.call("interviewer@example.com", "GET", f"/me/candidates/{c}/file")[0], 200)
+        self.assertEqual(self.call("someone@example.com", "GET", f"/me/candidates/{c}/file")[0], 404)
+        mark = {"rating": 3, "recommend": "maybe", "feedback": "Fine"}
+        self.assertEqual(self.call("someone@example.com", "POST", f"/me/interviews/{row}/finish", mark)[0], 404)
+        self.assertEqual(self.call("interviewer@example.com", "POST", f"/me/interviews/{row}/finish", mark)[0], 200)
+
+
+class GrowthTest(LoginCase):
+    def test_review_from_goals_to_rating(self) -> None:
+        boss = self.employee("Boss", None)
+        eid = self.employee("Worker", None, manager_id=boss)
+        stranger = self.employee("Stranger", None)
+        for who, email in ((boss, "boss@example.com"), (eid, "worker@example.com"), (stranger, "stranger@example.com")):
+            self.login(who, email)
+        self.hr.start_cycle(*self.ctx, {"name": "Yearly", "from_date": "2026-04-01", "to_date": "2027-03-31"}, self.actor)
+        rid = next(r["id"] for r in self.hr.list_cycles(*self.ctx)[0]["reviews"] if r["employee_id"] == eid)
+        goals = [{"objective": "Quality", "measure": "Rework jobs avoided", "target": 50, "weight": 60}, {"measure": "Machines learnt", "target": 4, "weight": 40}]
+        go = lambda who, action, body: self.call(f"{who}@example.com", "POST", f"/me/reviews/{rid}/{action}", body)  # noqa: E731
+        self.assertEqual(go("worker", "goals", {"goals": goals[:1]})[0], 400)
+        self.assertEqual(go("stranger", "goals", {"goals": goals})[0], 404)
+        self.assertEqual(go("worker", "goals", {"goals": goals})[1]["status"], "goals")
+        self.assertEqual(go("boss", "goals", {"goals": goals})[1]["status"], "active")
+        self.assertEqual(go("worker", "goals", {"goals": goals})[0], 400)
+        ids = [g["id"] for g in self.hr.get_review(*self.ctx, rid)["goals"]]
+        self.assertEqual(go("worker", "progress", {"goals": [{"id": ids[0], "achieved": 25}]})[1]["goals"][0]["progress"], 50)
+        self.assertEqual(go("worker", "submit", {"goals": [{"id": i, "own_rating": 5} for i in ids]})[1]["status"], "submitted")
+        self.assertEqual(go("worker", "finish", {"goals": [{"id": i, "rating": 5} for i in ids]})[0], 403)
+        self.assertEqual(go("boss", "finish", {"goals": [{"id": ids[0], "rating": 4}, {"id": ids[1], "rating": 3}], "comment": "Good"})[1]["rating"], 3.6)
+        self.assertEqual(self.call("worker@example.com", "GET", f"/me/reviews/{rid}")[1]["rating"], 3.6)
+        self.hr.reopen_review(*self.ctx, rid, self.actor)
+        seen = self.call("worker@example.com", "GET", f"/me/reviews/{rid}")[1]
+        self.assertEqual((seen["rating"], seen["comment"], seen["goals"][0]["rating"]), (None, "", None))
+
+    def test_training_certificate_runs_out(self) -> None:
+        a, b = self.employee("A", None), self.employee("B", None)
+        course = {"title": "Fire safety", "held_on": self.day(-360), "valid_months": 12, "employee_ids": [a, b]}
+        first = self.hr.save_course(*self.ctx, course, self.actor)["id"]
+        self.hr.record_course(*self.ctx, first, {"people": [{"employee_id": a, "status": "attended", "score": "80%"}]}, self.actor)
+        self.assertEqual([(d["full_name"], d["what"]) for d in self.hr.expiring(*self.ctx)], [("A", "Fire safety (training)")])
+        again = self.hr.save_course(*self.ctx, {**course, "held_on": self.day(-1), "employee_ids": [a]}, self.actor)["id"]
+        self.hr.record_course(*self.ctx, again, {"people": [{"employee_id": a, "status": "attended"}]}, self.actor)
+        self.assertEqual(self.hr.expiring(*self.ctx), [])
 
 
 if __name__ == "__main__":

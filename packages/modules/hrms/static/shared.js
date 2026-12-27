@@ -26,7 +26,7 @@ export const dayBadge = (state) => badge(DAY_WORDS[state]?.[1] === "present" ? "
 /** A form that also sends the fields left empty, so that a value can be cleared. */
 export const editForm = (form) => openForm({ ...form, onSubmit: (data) => form.onSubmit({ ...Object.fromEntries(form.fields.filter((f) => !f.rows).map((f) => [f.name, ""])), ...data }) });
 
-export const FILE_TYPES = ".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx";
+export const FILE_TYPES = ".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx";
 
 /** A file from a form, as the API expects it. */
 export async function chosenFile(file) {
@@ -53,6 +53,10 @@ export function saveFile(name, content, type = "text/csv") {
 export function openStored({ filename, content_type: type, content }) {
   saveFile(filename, Uint8Array.from(atob(content), (c) => c.charCodeAt(0)), type);
 }
+
+/** One tick box for each person, and what was ticked. */
+export const pickPeople = (list, chosen = []) => [{ heading: "People" }, ...list.map(([id, label]) => ({ name: `person_${id}`, label, type: "checkbox", value: chosen.includes(id) }))];
+export const picked = (data) => Object.keys(data).filter((k) => k.startsWith("person_") && data[k]).map((k) => k.slice(7));
 
 /** Approve and Reject for one request. path(id) is where the decision goes. */
 export const decisionButtons = (id) => html`${button("Approve", "approve", { id }, "primary")}${button("Reject", "reject", { id })}`;

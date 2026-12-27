@@ -386,6 +386,9 @@ class PayrollMixin(SalariesMixin):
         amount = statutory.gratuity(self._rule(rules, "gratuity", e["exit_date"]), full_wage, served, e["employment_type"] == "fixed_term")
         if amount:
             out.append({"code": "GRATUITY", "name": f"Gratuity, {served // 12} years {served % 12} months", "full": ZERO, "amount": amount, "wage": "none", "taxable": False, "recurring": False})
+        held = self.held_assets(tid, e["id"])
+        if held:
+            warnings.append(f"Not returned yet: {', '.join(a['name'] for a in held)}")
         if out:
             warnings.append("Leave pay-out and gratuity are treated as free of income tax. Check the exemption limits for large amounts")
         return out

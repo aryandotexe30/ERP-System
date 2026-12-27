@@ -1,6 +1,7 @@
 import { button, card, confirmAction, date, facts, html, money, openForm, table, today } from "/js/ui.js";
 import { can } from "/js/api.js";
 import { EMPLOYMENT, STATE_OPTIONS, editForm, nameOf, options, people, taxYear, thisMonth } from "./shared.js";
+import { fileActions, fileCards } from "./file.js";
 import { runScreen } from "./payroll.js";
 
 const GENDERS = [["female", "Female"], ["male", "Male"], ["other", "Other"]];
@@ -35,8 +36,8 @@ async function chartScreen(view) {
   const ids = new Set(active.map((e) => e.id));
   const branch = (boss) => {
     const team = active.filter((e) => (boss ? e.manager_id === boss : !ids.has(e.manager_id)));
-    return team.length > 0 && html`<ul style="list-style:none;margin:0;padding-left:${boss ? "22px" : "0"};${boss ? "border-left:2px solid var(--border)" : ""}">${team.map((e) =>
-      html`<li style="padding:3px 0">${button(e.full_name, "open", { id: e.id }, "ghost")} <span class="muted small">${e.designation}</span>${branch(e.id)}</li>`)}</ul>`;
+    return team.length > 0 && html`<ul class="tree">${team.map((e) =>
+      html`<li>${button(e.full_name, "open", { id: e.id }, "ghost")} <span class="muted small">${e.designation}</span>${branch(e.id)}</li>`)}</ul>`;
   };
   view.show(card("Who reports to whom", html`${branch(null)}`, { actions: button("← People", "back") }));
   view.actions = { back: () => view.go(peopleTab), open: ({ id }) => view.go(employeeScreen, id) };
@@ -66,7 +67,7 @@ export async function employeeForm(view, employee, after) {
 
 export async function employeeScreen(view, id) {
   const year = taxYear();
-  const [e, pay] = await Promise.all([view.get(`/employees/${id}`), can("hrms.payroll.view") ? view.maybe(`/employees/${id}/pay`) : null]);
+  const [e, file, pay] = await Promise.all([view.get(`/employees/${id}`), view.get(`/employees/${id}/file`), can("hrms.payroll.view") ? view.maybe(`/employees/${id}/pay`) : null]);
   const tax = pay && await view.maybe(`/employees/${id}/tax?year=${year}`);
   const statement = pay && await view.maybe(`/employees/${id}/year?year=${year}`);
   const salary = pay?.salaries[0];
@@ -86,10 +87,12 @@ export async function employeeScreen(view, id) {
       ["Provident fund", { auto: "By the wage limit", member: "Always", none: "Not covered" }[p.pf_mode]], ["ESI", { auto: "By the wage limit", covered: "Always", none: "Not covered" }[p.esi_mode]], ["Voluntary PF", Number(p.voluntary_pf_pct) ? `${p.voluntary_pf_pct}%` : ""]]), { actions: canPay && button("Edit", "profile") })}
     ${tax && card(`Income tax ${year}-${year + 1}`, html`${facts([["Tax regime", tax.regime === "new" ? "New" : "Old"], ["Proofs", tax.regime === "old" ? (tax.verified ? "Checked" : "Not checked yet") : ""], ["Gross so far", money(statement?.totals.gross)], ["Tax so far", money(statement?.totals.tds)],
       ["Expected taxable income", statement?.tax.taxable_income && money(statement.tax.taxable_income)], ["Expected tax for the year", statement?.tax.annual_tax && money(statement.tax.annual_tax)]])}`, { actions: canPay && button("Declaration and proofs", "tax") })}
+    ${fileCards(e, file)}
     ${card("Personal details", facts([["Date of birth", date(e.date_of_birth)], ["Gender", nameOf(GENDERS, e.gender)], ["Personal phone", e.personal_phone], ["Personal email", e.personal_email], ["Blood group", e.blood_group], ["Emergency contact", [e.emergency_name, e.emergency_phone].filter(Boolean).join(", ")], ["Address", e.address]]))}
     ${e.reports.length > 0 && card("Team", table([["Name", (r) => button(r.full_name, "open", { id: r.id })], ["Job title", (r) => r.designation]], e.reports))}`);
   const act = (path) => (d) => view.post(`/employees/${id}/${path}`, d).then(view.reload);
   view.actions = {
+    ...fileActions(view, e),
     back: () => view.go(peopleTab), open: ({ id: other }) => view.go(employeeScreen, other), edit: () => employeeForm(view, e, view.reload),
     exit: () => openForm({ title: `${e.full_name} is leaving`, note: "They stay active and are paid up to this day. After that you can prepare the final settlement.", submit: "Save",
       fields: [{ name: "exit_date", label: "Last working day", type: "date", required: true }, { name: "exit_reason", label: "Reason", required: true, placeholder: "Resigned" }], onSubmit: act("exit") }),

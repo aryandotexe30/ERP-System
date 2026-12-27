@@ -1,6 +1,6 @@
 import { badge, button, card, confirmAction, date, html, openForm, qty, table, today } from "/js/ui.js";
 import { can } from "/js/api.js";
-import { dayBadge, monthBar, options, people, thisMonth, time } from "./shared.js";
+import { dayBadge, monthBar, options, people, picked, pickPeople, thisMonth, time } from "./shared.js";
 
 const LETTERS = { present: "P", half_day: "½", absent: "A", leave: "L", unpaid_leave: "U", half_leave: "½L", holiday: "H", weekly_off: "–", unmarked: "?", out: "" };
 const COLOURS = { absent: "var(--danger)", unpaid_leave: "var(--danger)", half_day: "var(--warn)", unmarked: "var(--warn)", leave: "var(--accent)", half_leave: "var(--accent)" };
@@ -75,8 +75,8 @@ async function rosterScreen(view, from) {
     plan: () => openForm({
       title: "Plan shifts", submit: "Save plan", values: { from_date: start, to_date: addDays(start, 6) },
       fields: [{ name: "shift", label: "Shift", type: "select", required: true, options: [...options(c.shifts, (s) => `${s.name}, ${s.start_time} to ${s.end_time}`), ["off", "Day off"], ["default", "Back to their own shift"]] },
-        { name: "from_date", label: "From", type: "date", required: true }, { name: "to_date", label: "To", type: "date", required: true }, { name: "who", label: "People", rows: [{ name: "id", label: "Person", type: "select", required: true, lead: true, options: people(c) }] }],
-      onSubmit: ({ who, ...d }) => view.post("/roster", { ...d, employee_ids: who.map((w) => w.id) }).then(view.reload),
+        { name: "from_date", label: "From", type: "date", required: true }, { name: "to_date", label: "To", type: "date", required: true }, ...pickPeople(people(c))],
+      onSubmit: (d) => view.post("/roster", { shift: d.shift, from_date: d.from_date, to_date: d.to_date, employee_ids: picked(d) }).then(view.reload),
     }),
   };
 }

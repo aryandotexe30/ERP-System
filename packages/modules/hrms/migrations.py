@@ -384,4 +384,249 @@ HRMS_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS ix_hrms_payslips_employee ON hrms_payslips(tenant_id, employee_id, period);
         """,
     ),
+    (
+        "hrms_003_records",
+        """
+        CREATE TABLE IF NOT EXISTS hrms_documents (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            number TEXT NOT NULL DEFAULT '',
+            expires_on TEXT,
+            file_key TEXT,
+            file_name TEXT NOT NULL DEFAULT '',
+            file_type TEXT NOT NULL DEFAULT '',
+            shared INTEGER NOT NULL DEFAULT 1,
+            added_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_documents_employee ON hrms_documents(tenant_id, employee_id);
+        CREATE INDEX IF NOT EXISTS ix_hrms_documents_expiry ON hrms_documents(tenant_id, company_id, expires_on);
+
+        CREATE TABLE IF NOT EXISTS hrms_checklists (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            items_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS hrms_tasks (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            due_on TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            done_on TEXT,
+            done_by TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_tasks_employee ON hrms_tasks(tenant_id, employee_id);
+        CREATE INDEX IF NOT EXISTS ix_hrms_tasks_open ON hrms_tasks(tenant_id, company_id, done_on, due_on);
+
+        CREATE TABLE IF NOT EXISTS hrms_assets (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            asset_no TEXT NOT NULL,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            serial_no TEXT NOT NULL DEFAULT '',
+            bought_on TEXT,
+            value TEXT NOT NULL DEFAULT '0',
+            status TEXT NOT NULL DEFAULT 'available',
+            employee_id TEXT,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, asset_no)
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_assets_holder ON hrms_assets(tenant_id, employee_id);
+
+        CREATE TABLE IF NOT EXISTS hrms_asset_moves (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            issued_on TEXT NOT NULL,
+            returned_on TEXT,
+            issue_note TEXT NOT NULL DEFAULT '',
+            return_note TEXT NOT NULL DEFAULT '',
+            issued_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_asset_moves_asset ON hrms_asset_moves(tenant_id, asset_id);
+        """,
+    ),
+    (
+        "hrms_004_hiring",
+        """
+        CREATE TABLE IF NOT EXISTS hrms_jobs (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            job_no TEXT NOT NULL,
+            title TEXT NOT NULL,
+            department_id TEXT,
+            openings INTEGER NOT NULL,
+            needed_by TEXT,
+            reason TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'requested',
+            requested_by TEXT NOT NULL,
+            decided_by TEXT,
+            decision_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, job_no)
+        );
+
+        CREATE TABLE IF NOT EXISTS hrms_candidates (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            current_employer TEXT NOT NULL DEFAULT '',
+            experience_years TEXT NOT NULL DEFAULT '0',
+            expected_ctc TEXT NOT NULL DEFAULT '0',
+            notice_days INTEGER NOT NULL DEFAULT 0,
+            file_key TEXT,
+            file_name TEXT NOT NULL DEFAULT '',
+            file_type TEXT NOT NULL DEFAULT '',
+            stage TEXT NOT NULL DEFAULT 'applied',
+            note TEXT NOT NULL DEFAULT '',
+            employee_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_candidates_job ON hrms_candidates(tenant_id, job_id);
+
+        CREATE TABLE IF NOT EXISTS hrms_interviews (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            candidate_id TEXT NOT NULL,
+            interviewer_id TEXT NOT NULL,
+            starts_at TEXT NOT NULL,
+            place TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'planned',
+            rating INTEGER,
+            recommend TEXT NOT NULL DEFAULT '',
+            feedback TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_interviews_candidate ON hrms_interviews(tenant_id, candidate_id);
+        CREATE INDEX IF NOT EXISTS ix_hrms_interviews_interviewer ON hrms_interviews(tenant_id, interviewer_id);
+
+        CREATE TABLE IF NOT EXISTS hrms_offers (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            offer_no TEXT NOT NULL,
+            candidate_id TEXT NOT NULL,
+            designation TEXT NOT NULL,
+            joining_on TEXT NOT NULL,
+            valid_until TEXT NOT NULL,
+            structure_id TEXT NOT NULL,
+            annual_ctc TEXT NOT NULL,
+            salary_json TEXT NOT NULL,
+            terms TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'sent',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, offer_no)
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_offers_candidate ON hrms_offers(tenant_id, candidate_id);
+        """,
+    ),
+    (
+        "hrms_005_reviews_and_training",
+        """
+        CREATE TABLE IF NOT EXISTS hrms_review_cycles (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            from_date TEXT NOT NULL,
+            to_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hrms_reviews (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            reviewer_id TEXT,
+            status TEXT NOT NULL DEFAULT 'goals',
+            own_comment TEXT NOT NULL DEFAULT '',
+            comment TEXT NOT NULL DEFAULT '',
+            rating TEXT,
+            updated_at TEXT NOT NULL,
+            UNIQUE (tenant_id, cycle_id, employee_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_reviews_employee ON hrms_reviews(tenant_id, employee_id);
+        CREATE INDEX IF NOT EXISTS ix_hrms_reviews_reviewer ON hrms_reviews(tenant_id, reviewer_id);
+
+        CREATE TABLE IF NOT EXISTS hrms_goals (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            review_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            objective TEXT NOT NULL DEFAULT '',
+            measure TEXT NOT NULL,
+            target TEXT NOT NULL,
+            achieved TEXT NOT NULL DEFAULT '0',
+            unit TEXT NOT NULL DEFAULT '',
+            weight TEXT NOT NULL,
+            own_rating INTEGER,
+            rating INTEGER,
+            note TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_goals_review ON hrms_goals(tenant_id, review_id);
+
+        CREATE TABLE IF NOT EXISTS hrms_courses (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            trainer TEXT NOT NULL DEFAULT '',
+            held_on TEXT NOT NULL,
+            hours TEXT NOT NULL DEFAULT '0',
+            place TEXT NOT NULL DEFAULT '',
+            valid_months INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'planned',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hrms_course_people (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            course_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'invited',
+            score TEXT NOT NULL DEFAULT '',
+            expires_on TEXT,
+            UNIQUE (tenant_id, course_id, employee_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_hrms_course_people_employee ON hrms_course_people(tenant_id, employee_id);
+        """,
+    ),
 ]
