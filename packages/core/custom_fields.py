@@ -4,6 +4,7 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from packages.core.db.base import DatabaseAdapter
@@ -74,8 +75,13 @@ class CustomFieldService:
         return {r["field_key"]: json.loads(r["value_json"]) for r in rows}
 
     def next_number(self, tenant_id: str, company_id: str, series_key: str, prefix: Optional[str] = None, padding: int = 4) -> str:
-        year = dt.date.today().year
-        default_prefix = prefix or f"{series_key.upper()}-{year}-"
+        """The next number in a series. Series restart each financial year (April to March), as GST invoices need: INV-26-27-0001.
+
+        A series given its own prefix never restarts.
+        """
+        today = dt.date.today()
+        start = today.year - (today.month < 4)
+        default_prefix = prefix or f"{series_key.upper()}-{start % 100:02d}-{(start + 1) % 100:02d}-"
         with self.db.transaction(tenant_id):
             self.db.lock_row("core_tenants", tenant_id, tenant_id)
             row = self.db.fetchone(
@@ -89,6 +95,13 @@ class CustomFieldService:
                     (tenant_id, company_id, series_key, default_prefix, padding),
                 )
                 return f"{default_prefix}{str(1).zfill(padding)}"
+            by_year = re.fullmatch(re.escape(series_key.upper()) + r"-(?:20)?(\d\d)(?:-\d\d)?-", row["prefix"])
+            if not prefix and by_year and int(by_year.group(1)) < start % 100:
+                self.db.execute(
+                    "UPDATE core_number_series SET prefix = ?, next_value = 2 WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
+                    (default_prefix, tenant_id, company_id, series_key),
+                )
+                return f"{default_prefix}{str(1).zfill(int(row['padding']))}"
             val = int(row["next_value"])
             self.db.execute(
                 "UPDATE core_number_series SET next_value = ? WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
