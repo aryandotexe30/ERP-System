@@ -1,6 +1,6 @@
-import { badge, button, card, confirmAction, date, dueNote, empty, figures, html, money, table } from "/js/ui.js";
+import { button, card, confirmAction, date, dueNote, empty, figures, html, money, table } from "/js/ui.js";
 import { can } from "/js/api.js";
-import { CATEGORIES, decide, decisionButtons, nameOf } from "./shared.js";
+import { CATEGORIES, decide, decisionButtons, nameOf, openStored } from "./shared.js";
 import { employeeForm, employeeScreen, peopleTab } from "./people.js";
 import { settingsForm } from "./setup.js";
 
@@ -31,7 +31,7 @@ export async function todayTab(view) {
     open: ({ id }) => view.jump("people", employeeScreen, id),
     done: ({ id }) => view.post(`/tasks/${id}`).then(view.reload),
     settings: () => settingsForm(view),
-    receipt: ({ id }) => view.get(`/claims/${id}/receipt`).then((f) => import("./shared.js").then((m) => m.openStored(f))),
+    receipt: ({ id }) => view.get(`/claims/${id}/receipt`).then(openStored),
   };
 }
 

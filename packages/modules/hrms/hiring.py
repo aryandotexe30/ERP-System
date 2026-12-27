@@ -180,8 +180,7 @@ class HiringMixin(PayrollMixin, RecordsMixin):
     def _offer_view(self, tid: str, cid: str, o: Dict[str, Any], with_pay: bool) -> Dict[str, Any]:
         out = {k: o[k] for k in ("id", "offer_no", "designation", "joining_on", "valid_until", "status", "terms", "created_at")}
         if with_pay:
-            company = self.tenancy.get_company(tid, cid) or {}
-            out.update(annual_ctc=float(o["annual_ctc"]), structure_id=o["structure_id"], salary=json.loads(o["salary_json"]), company=company.get("legal_name") or company.get("name", ""), company_address=company.get("address") or "", signed_by=self._user_name(tid, o["created_by"]))
+            out.update(annual_ctc=float(o["annual_ctc"]), structure_id=o["structure_id"], salary=json.loads(o["salary_json"]), **self._letterhead(tid, cid), signed_by=self._user_name(tid, o["created_by"]))
         return out
 
     def answer_offer(self, tid: str, cid: str, offer_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:

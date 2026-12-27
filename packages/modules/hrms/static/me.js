@@ -18,13 +18,15 @@ export async function homeTab(view, whole = false) {
   const punches = m.today.punches;
   const inside = punches.length % 2 === 1;
   const last = m.payslips[0];
+  const started = m.employee.joined_on <= m.today.date;
+  const days = m.attendance.filter((d) => d.state !== "out").reverse();
   view.show(html`
-    ${card(`Hello, ${m.employee.full_name.split(" ")[0]}`, html`<p>${punches.length ? `Checked in at ${time(punches[0])}${punches.length > 1 ? `, last time at ${time(punches[punches.length - 1])}` : ""}.` : "You have not checked in today."}</p>`,
-      { note: date(m.today.date), actions: button(inside ? "Check out" : "Check in", "check", {}, "primary") })}
+    ${card(`Hello, ${m.employee.full_name.split(" ")[0]}`, html`<p>${!started ? `You start on ${date(m.employee.joined_on)}.` : punches.length ? `Checked in at ${time(punches[0])}${punches.length > 1 ? `, last time at ${time(punches[punches.length - 1])}` : ""}.` : "You have not checked in today."}</p>`,
+      { note: date(m.today.date), actions: started && button(inside ? "Check out" : "Check in", "check", {}, "primary") })}
     ${figures([...m.leave.filter((b) => b.limited).map((b) => [b.name, `${qty(b.balance)} days`, b.pending ? `${qty(b.pending)} waiting` : "left"]), last && [`Net pay, ${last.month_name}`, money(last.net)]])}
     ${card("My attendance this month", table([["Date", (d) => date(d.date)], ["Status", (d) => dayBadge(d.state)], ["Time", (d) => html`${d.check_in && `${time(d.check_in)} to ${time(d.check_out) || "…"}`}${d.missing_punch && html`<div class="late small">No check-out</div>`}`], ["Late", (d) => (d.late_minutes ? `${d.late_minutes} min` : ""), "num"],
-      ["", (d) => !["holiday", "weekly_off", "out"].includes(d.state) && button("Correct", "correct", { day: d.date }), "do"]], [...m.attendance].reverse().slice(0, whole ? 31 : 7), "Nothing recorded yet."),
-      { actions: !whole && m.attendance.length > 7 && button("Whole month", "whole") })}
+      ["", (d) => !["holiday", "weekly_off", "out"].includes(d.state) && button("Correct", "correct", { day: d.date }), "do"]], days.slice(0, whole ? 31 : 7), "Nothing recorded yet."),
+      { actions: !whole && days.length > 7 && button("Whole month", "whole") })}
     ${m.corrections.length > 0 && card("My corrections", table([["Date", (c) => date(c.work_date)], ["Time", (c) => `${c.check_in} to ${c.check_out}`], ["Status", (c) => html`${badge(c.status)}<div class="sub">${c.decision_note}</div>`]], m.corrections))}
     <div class="grid-2">${card("Holidays", table([["Holiday", (h) => h.name], ["Date", (h) => date(h.holiday_date)]], m.holidays, "The holiday list is not entered yet."))}
     ${card("My details", facts([["Job title", m.employee.designation], ["Department", m.employee.department], ["Reports to", m.employee.manager_name], ["Phone", m.employee.personal_phone], ["Email", m.employee.personal_email], ["Address", m.employee.address], ["Emergency contact", [m.employee.emergency_name, m.employee.emergency_phone].filter(Boolean).join(", ")], ["Bank account", m.bank.account_no], ["PAN", m.bank.pan], ["UAN", m.bank.uan]]),

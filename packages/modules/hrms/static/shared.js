@@ -9,6 +9,7 @@ export const CATEGORIES = [["travel", "Travel"], ["fuel", "Fuel"], ["food", "Foo
 export const DAYS = [["0", "Monday"], ["1", "Tuesday"], ["2", "Wednesday"], ["3", "Thursday"], ["4", "Friday"], ["5", "Saturday"], ["6", "Sunday"]];
 export const nameOf = (list, value) => Object.fromEntries(list)[value] || value || "";
 export const time = (stamp) => (stamp ? stamp.slice(11, 16) : "");
+export const headcount = (n) => `${n} ${n === 1 ? "person" : "people"}`;
 export const thisMonth = () => today().slice(0, 7);
 export const monthName = (period) => new Date(`${period}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 export const shiftMonth = (period, step) => {
@@ -73,7 +74,7 @@ export function payslip(s) {
   const e = d.employee;
   const detail = [["Employee", `${e.full_name} (${e.employee_no})`], ["Designation", e.designation], ["Department", e.department], ["Joined on", date(e.joined_on)], ["PAN", e.pan], ["UAN", e.uan], ["ESI number", Number(d.esi.wage) ? e.esi_no : ""],
     ["Bank account", e.account_no && `${e.bank_name} ••••${e.account_no.slice(-4)}`], ["Paid days", `${Number(d.days.paid)} of ${Number(d.days.month)}`], ["Unpaid days", Number(d.days.unpaid) || ""]].filter(([, v]) => v);
-  openSheet(html`<header><div><h2>${s.company}</h2><div>Payslip for ${s.month_name}</div></div><div style="text-align:right">${s.status === "draft" ? html`<b>DRAFT</b>` : s.paid_on ? `Paid on ${date(s.paid_on)}` : ""}</div></header>
+  openSheet(html`<header><div><h2>${s.company}</h2><div>${s.company_address}</div><div style="margin-top:4px"><b>Payslip for ${s.month_name}</b></div></div><div style="text-align:right">${s.status === "draft" ? html`<b>DRAFT</b>` : s.paid_on ? `Paid on ${date(s.paid_on)}` : ""}</div></header>
     <div class="parties" style="flex-wrap:wrap;justify-content:flex-start">${detail.map(([label, value]) => html`<div style="min-width:150px"><div style="font-size:.8em">${label}</div><b>${value}</b></div>`)}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:0 28px">
       ${table([["Earnings", (x) => x.name], ["Amount", (x) => money(x.amount), "num"]], [...d.earnings.filter((x) => Number(x.amount) || Number(x.full)), { name: html`<b>Gross pay</b>`, amount: s.gross }])}

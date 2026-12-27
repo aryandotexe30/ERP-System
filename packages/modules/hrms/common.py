@@ -204,6 +204,13 @@ class HRBase:
     def _user_name(self, tid: str, user_id: Optional[str]) -> str:
         return (self.auth.get_user(tid, user_id) or {}).get("full_name", "") if user_id else ""
 
+    def _letterhead(self, tid: str, cid: str) -> Dict[str, str]:
+        """The company's name and address, for payslips and letters."""
+        c = self.tenancy.get_company(tid, cid) or {}
+        a = c.get("address") or {}
+        place = " ".join(str(x) for x in (a.get("city"), a.get("pincode")) if x)
+        return {"company": c.get("legal_name") or c.get("name", ""), "company_address": ", ".join(str(x) for x in (a.get("line1"), a.get("line2"), place, a.get("state")) if x)}
+
     def _notify(self, tid: str, user_id: Optional[str], subject: str, body: str) -> None:
         """Tell someone through the notification module, when it is installed. Keep pay details out."""
         if user_id:

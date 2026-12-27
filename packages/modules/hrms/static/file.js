@@ -50,7 +50,7 @@ export function fileActions(view, e) {
 
 export async function assetsTab(view) {
   const [{ assets }, c] = await Promise.all([view.get("/assets"), view.get("/options")]);
-  view.show(card("Company things", table([["Item", (a) => button(a.name, "history", { id: a.id })], ["Number", (a) => a.asset_no], ["Type", (a) => nameOf(ASSETS, a.category)], ["Serial number", (a) => a.serial_no], ["Value", (a) => (a.value ? money(a.value) : ""), "num"], ["Status", (a) => badge(...ASSET_STATUS[a.status])],
+  view.show(card("Company things", table([["Item", (a) => button(a.name, "history", { id: a.id })], ["Type", (a) => nameOf(ASSETS, a.category)], ["Numbers", (a) => html`${a.asset_no}<div class="sub">${a.serial_no}</div>`], ["Value", (a) => (a.value ? money(a.value) : ""), "num"], ["Status", (a) => badge(...ASSET_STATUS[a.status])],
     ["With", (a) => a.holder && html`${a.holder}<div class="sub">since ${date(a.since)}</div>`],
     ["", (a) => html`${a.status === "available" && button("Give", "give", { id: a.id })}${a.status === "issued" && button("Take back", "back", { id: a.id })}${button("Edit", "edit", { id: a.id })}`, "do"]],
   assets, { empty: "List laptops, phones, tools and ID cards, and see who has them. When someone leaves, you are told what is still with them.", search: "Find an item or person", export: "Company things" }), { actions: button("Add item", "edit", {}, "primary") }));

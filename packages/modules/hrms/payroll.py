@@ -5,6 +5,7 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -420,7 +421,7 @@ class PayrollMixin(SalariesMixin):
             if period > self.today(tid, cid).isoformat()[:7]:
                 raise ValueError("This month has not started yet")
             run_id, now = new_id("run"), utc_now_iso()
-            self._insert("hrms_pay_runs", {"id": run_id, "tenant_id": tid, "company_id": cid, "run_no": self.numbering.next_number(tid, cid, "PAY"), "period": period, "kind": kind, "employee_id": employee_id,
+            self._insert("hrms_pay_runs", {"id": run_id, "tenant_id": tid, "company_id": cid, "run_no": self.numbering.next_number(tid, cid, "SALARY"), "period": period, "kind": kind, "employee_id": employee_id,
                                            "prepared_by": actor, "created_at": now, "updated_at": now})
             self._calculate(tid, cid, run_id)
             self._log(tid, actor, "pay_run.prepared", "hrms_pay_run", run_id, {"period": period, "kind": kind})
@@ -622,10 +623,9 @@ class PayrollMixin(SalariesMixin):
         view = self._slip_view(s)
         so_far = {k: float(sum((to_decimal(x[k]) for x in others), to_decimal(s[k]))) for k in ("gross", "deductions", "net")}
         so_far["tds"] = float(sum((to_decimal(x["data"]["tds"]) for x in others), to_decimal(view["data"]["tds"])))
-        company = self.tenancy.get_company(tid, cid) or {}
         if employee_id is not None:
             view["data"].pop("warnings", None)
-        return {**view, "status": run["status"], "paid_on": run["paid_on"], "company": company.get("legal_name") or company.get("name", ""), "year_so_far": so_far,
+        return {**view, "status": run["status"], "paid_on": run["paid_on"], **self._letterhead(tid, cid), "year_so_far": so_far,
                 "net_in_words": rupees_in_words(s["net"])}
 
     def list_own_slips(self, tid: str, cid: str, employee_id: str) -> List[Dict[str, Any]]:
@@ -634,7 +634,7 @@ class PayrollMixin(SalariesMixin):
 
     # ── Files ──────────────────────────────────────────────────────────────
     def run_file(self, tid: str, cid: str, run_id: str, kind: str, actor: str) -> Dict[str, Any]:
-        """The bank payment list and the registers for each authority, as CSV text."""
+        """The bank payment list and the registers for each authority, as CSV text, and the PF return (ECR) as the text EPFO's portal takes."""
         run = self.get_run(tid, cid, run_id)
         rows: List[List[Any]] = []
         left_out: List[str] = []
@@ -648,6 +648,8 @@ class PayrollMixin(SalariesMixin):
                     rows.append([p["full_name"], p["account_no"], p["ifsc"], f"{s['net']:.2f}", f"SALARY {run['period']} {p['employee_no']}"])
                 elif s["net"]:
                     left_out.append(p["full_name"])
+        elif kind == "ecr":
+            return self._return_file(tid, run, actor)
         elif kind == "pf":
             header = ["UAN", "Name", "Gross wages", "PF wages", "Pension wages", "Insurance wages", "Employee share", "Voluntary share", "Pension share", "Employer PF share", "Unpaid days"]
             rows = [[d["employee"]["uan"], d["employee"]["full_name"], s["gross"], *(d["pf"][k] for k in ("wage", "pension_wage", "insurance_wage", "employee", "voluntary", "pension", "employer_pf")), d["days"]["unpaid"]]
@@ -669,9 +671,27 @@ class PayrollMixin(SalariesMixin):
                 named = [to_decimal(d["pf"]["employee"]) + to_decimal(d["pf"]["voluntary"]), to_decimal(d["esi"]["employee"]), to_decimal(d["pt"]), to_decimal(d["tds"])]
                 rows.append([d["employee"]["employee_no"], d["employee"]["full_name"], d["employee"]["department"], d["days"]["paid"], s["gross"], *named, to_decimal(s["deductions"]) - sum(named, ZERO), s["reimbursements"], s["net"]])
         else:
-            raise ValueError("Choose bank, pf, esi, pt, tds or register")
+            raise ValueError("Choose bank, pf, ecr, esi, pt, tds or register")
         self._log(tid, actor, f"pay_run.{kind}_file", "hrms_pay_run", run_id, {"rows": len(rows)})
         return {"filename": f"{kind}-{run['period']}-{run['run_no']}.csv", "content": _csv(header, rows), "rows": len(rows), "left_out": left_out}
+
+    def _return_file(self, tid: str, run: Dict[str, Any], actor: str) -> Dict[str, Any]:
+        """One line for each member with eleven fields in whole rupees, separated by #~#."""
+        lines, left_out = [], []
+        for s in run["slips"]:
+            d = s["data"]
+            pf, e = d["pf"], d["employee"]
+            if not to_decimal(pf["wage"]):
+                continue
+            if not e["uan"]:
+                left_out.append(e["full_name"])
+                continue
+            share = to_decimal(pf["employee"]) + to_decimal(pf["voluntary"])
+            amounts = [s["gross"], pf["wage"], pf["pension_wage"], pf["insurance_wage"], share, pf["pension"], to_decimal(pf["employer_pf"])]
+            name = " ".join(re.sub(r"[^A-Za-z .]", " ", e["full_name"]).upper().split())
+            lines.append("#~#".join([e["uan"], name, *(str(statutory.rupees(to_decimal(a))) for a in amounts), str(int(to_decimal(d["days"]["unpaid"]))), "0"]))
+        self._log(tid, actor, "pay_run.ecr_file", "hrms_pay_run", run["id"], {"rows": len(lines)})
+        return {"filename": f"ecr-{run['period']}-{run['run_no']}.txt", "content": "\r\n".join(lines), "rows": len(lines), "left_out": left_out}
 
     def year_statement(self, tid: str, cid: str, employee_id: str, year: int) -> Dict[str, Any]:
         """Pay and tax of a tax year, the figures behind the yearly tax certificate."""

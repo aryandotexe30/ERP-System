@@ -7,6 +7,7 @@ const STAGES = [["applied", "Applied"], ["shortlisted", "Shortlisted"], ["interv
 const SOURCES = [["referral", "Someone we know"], ["job_site", "Job site"], ["newspaper", "Newspaper"], ["agency", "Agency"], ["walk_in", "Walked in"], ["campus", "College or ITI"], ["other", "Other"]];
 const ANSWERS = [["yes", "Yes"], ["maybe", "Maybe"], ["no", "No"]];
 const JOB = { requested: ["pending", "Waiting for approval"], open: ["info", "Open"], filled: ["ok", "Filled"], closed: ["draft", "Closed"], rejected: ["rejected", "Rejected"] };
+const years = (n) => (n ? `${n} ${n === 1 ? "year" : "years"}` : "");
 const OFFER = { sent: ["pending", "Waiting for an answer"], accepted: ["ok", "Accepted"], declined: ["rejected", "Declined"], withdrawn: ["draft", "Withdrawn"] };
 
 export const feedbackForm = (onSubmit) => openForm({ title: "How did it go?", submit: "Save", fields: [{ name: "rating", label: "Rating", type: "select", required: true, options: [["5", "5, excellent"], ["4", "4, good"], ["3", "3, fair"], ["2", "2, weak"], ["1", "1, poor"]] },
@@ -22,7 +23,7 @@ export async function hiringTab(view, jobId = "") {
       ["", (j) => html`${j.status === "requested" && can("hrms.approve") && html`${button("Approve", "approve", { id: j.id }, "primary")}${button("Reject", "reject", { id: j.id })}`}${["requested", "open"].includes(j.status) && button("Edit", "job", { id: j.id })}${j.status === "open" && button("Close", "close", { id: j.id })}`, "do"]],
     jobs, "Ask for a new position here. Once it is approved, add the people who apply."), { actions: button("New position", "job", {}, openJobs.length ? "" : "primary") })}
     ${jobs.length > 0 && card(jobId ? `Candidates for ${jobs.find((j) => j.id === jobId).title}` : "Candidates", html`<div class="board">${STAGES.map(([stage, title]) => { const list = shown.filter((x) => x.stage === stage); return html`<section><h4>${title}<span>${list.length}</span></h4>${list.map((x) =>
-      html`<article data-act="open" data-args="${JSON.stringify({ id: x.id })}" tabindex="0" role="button"><b>${x.full_name}</b><div class="muted small">${x.job}</div><div class="muted small">${x.experience_years ? `${x.experience_years} years` : ""}${x.rating && ` · ${x.rating} of 5`}</div></article>`)}</section>`; })}</div>`,
+      html`<article data-act="open" data-args="${JSON.stringify({ id: x.id })}" tabindex="0" role="button"><b>${x.full_name}</b><div class="muted small">${x.job}</div><div class="muted small">${years(x.experience_years)}${x.rating && ` · ${x.rating} of 5`}</div></article>`)}</section>`; })}</div>`,
     { actions: html`${jobId && button("Show all", "filter", { id: "" })}${openJobs.length > 0 && button("Add candidate", "candidate", {}, "primary")}` })}
     ${rejected.length > 0 && card("Not taken", table([["Name", (x) => button(x.full_name, "open", { id: x.id })], ["Position", (x) => x.job], ["Applied", (x) => date(x.created_at)]], rejected))}`);
   view.actions = {
@@ -50,7 +51,7 @@ async function candidateScreen(view, id) {
   const run = can("hrms.payroll.run");
   const accepted = offer?.status === "accepted";
   view.show(html`
-    ${card(x.full_name, facts([["Stage", badge({ hired: "ok", rejected: "rejected" }[x.stage] || "info", nameOf([...STAGES, ["rejected", "Not taken"]], x.stage))], ["Phone", x.phone], ["Email", x.email], ["Came through", nameOf(SOURCES, x.source)], ["Experience", x.experience_years ? `${x.experience_years} years` : ""], ["Works at now", x.current_employer],
+    ${card(x.full_name, facts([["Stage", badge({ hired: "ok", rejected: "rejected" }[x.stage] || "info", nameOf([...STAGES, ["rejected", "Not taken"]], x.stage))], ["Phone", x.phone], ["Email", x.email], ["Came through", nameOf(SOURCES, x.source)], ["Experience", years(x.experience_years)], ["Works at now", x.current_employer],
       ["Notice", x.notice_days ? `${x.notice_days} days` : ""], ["Expected pay, a year", x.expected_ctc ? money(x.expected_ctc) : ""], ["Note", x.note]]),
     { note: x.job, actions: html`${button("← Hiring", "back")}${x.has_file && button("Résumé", "resume")}${open && html`${button("Edit", "edit")}${x.stage === "applied" && button("Shortlist", "stage", { stage: "shortlisted" }, "primary")}${button("Not taken", "reject")}`}
       ${x.stage === "rejected" && button("Consider again", "stage", { stage: "applied" })}${accepted && x.stage !== "hired" && run && button("Hire", "hire", {}, "primary")}${x.employee_id && button("Employee record", "employee", {}, "primary")}` })}

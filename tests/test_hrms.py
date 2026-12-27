@@ -410,6 +410,8 @@ class PayrollTest(HRCase):
         bank = self.hr.run_file(*self.ctx, run["id"], "bank", self.actor)
         self.assertEqual((bank["rows"], bank["left_out"]), (1, ["No bank"]))
         self.assertIn("'=cmd()", bank["content"])
+        ecr = self.hr.run_file(*self.ctx, run["id"], "ecr", self.actor)["content"].split("\r\n")
+        self.assertEqual(ecr[0], "123456789012#~#CMD#~#18000#~#9000#~#9000#~#9000#~#1080#~#750#~#330#~#0#~#0")
         for kind in ("pf", "esi", "pt", "tds", "register"):
             self.assertTrue(self.hr.run_file(*self.ctx, run["id"], kind, self.actor)["content"])
 

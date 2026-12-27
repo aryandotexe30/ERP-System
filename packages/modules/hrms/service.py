@@ -69,7 +69,7 @@ class HRService(PeopleMixin, SelfServiceMixin):
         ] + self.expiring(tid, cid)
         approvals = self.waiting_approvals(tid, cid)
         return {
-            "date": today.isoformat(), "people": len(people), "joined_this_month": sum(1 for e in people if e["joined_on"][:7] == today.isoformat()[:7]), "today": states, "dates": sorted(dates, key=lambda d: d["date"]),
+            "date": today.isoformat(), "people": sum(1 for e in people if e["joined_on"] <= today.isoformat()), "joined_this_month": sum(1 for e in people if e["joined_on"][:7] == today.isoformat()[:7]), "today": states, "dates": sorted(dates, key=lambda d: d["date"]),
             "waiting": {k: len(v) for k, v in approvals.items()}, "tasks": self.open_tasks(tid, cid), "settings_confirmed": self.get_settings(tid, cid)["confirmed"],
             "holidays": [h for h in self.list_holidays(tid, cid) if today.isoformat() <= h["holiday_date"] <= soon],
             "without_login": sum(1 for e in people if not e["user_id"]),
