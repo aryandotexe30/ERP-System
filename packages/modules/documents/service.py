@@ -169,9 +169,11 @@ class DocumentsService:
             bucket["tax"] += tax
             taxable_total += taxable
             tax_total += tax
-        summary = []
+        summary, seen = [], ZERO
         for (hsn, rate), sums in sorted(by_hsn.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-            cgst = ZERO if inter_state else round_money(sums["tax"] / 2)
+            # The document splits its whole tax in two. Each row takes its share of that split, so the rows add up to it exactly.
+            before, seen = seen, seen + sums["tax"]
+            cgst = ZERO if inter_state else round_money(seen / 2) - round_money(before / 2)
             summary.append({
                 "hsn": hsn, "tax_rate": float(rate), "taxable": money_float(sums["taxable"]), "cgst": money_float(cgst),
                 "sgst": money_float(ZERO if inter_state else sums["tax"] - cgst), "igst": money_float(sums["tax"] if inter_state else ZERO),
