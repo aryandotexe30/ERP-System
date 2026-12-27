@@ -244,4 +244,10 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE sales_quotations ADD COLUMN order_id TEXT;
         """,
     ),
+    (
+        "sales_101_return_source",
+        """
+        ALTER TABLE sales_rmas ADD COLUMN invoice_id TEXT;
+        """,
+    ),
 ]

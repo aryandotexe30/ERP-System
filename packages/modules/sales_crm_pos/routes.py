@@ -88,7 +88,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             return svc.create_sales_order(
                 req.tenant_id, _cid(req), d["customer_id"], d["lines"],
                 warehouse_id=d.get("warehouse_id"), reserve_stock=bool(d.get("reserve_stock", True)),
-                enforce_credit_limit=bool(d.get("enforce_credit_limit", True)), actor_id=user["id"],
+                # Only someone who may approve orders can go over a customer's limit
+                enforce_credit_limit=bool(d.get("enforce_credit_limit", True)) or not services["auth"].has_permission(req.tenant_id, user["id"], "approvals.write"),
+                actor_id=user["id"],
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))
@@ -98,7 +100,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         d = req.json_dict()
         user = req.require_user()
         try:
-            return svc.deliver_and_invoice(req.tenant_id, _cid(req), req.path_params["order_id"], d["warehouse_id"], d.get("carrier", ""), d.get("tracking_no", ""), user["id"])
+            return svc.deliver_and_invoice(req.tenant_id, _cid(req), req.path_params["order_id"], d["warehouse_id"], d.get("carrier", ""), d.get("tracking_no", ""), user["id"], quantities=d.get("quantities"))
         except ValueError as exc:
             raise HTTPError(400, str(exc))
 
@@ -118,7 +120,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def create_rma(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
-        return svc.process_rma(req.tenant_id, _cid(req), d["customer_id"], d["item_id"], d["warehouse_id"], float(d["qty"]), float(d["refund_unit_price"]), d.get("reason", ""), d.get("order_id"), user["id"])
+        return svc.process_rma(req.tenant_id, _cid(req), d["customer_id"], d["item_id"], d["warehouse_id"], float(d["qty"]), d.get("refund_unit_price"), d.get("reason", ""), d.get("order_id"), user["id"], d.get("invoice_id"), d.get("batch_no"))
 
     # Offline-First POS
     @router.post("/api/v1/pos/shifts/open", permission="sales.write", tags=["POS"])
@@ -136,7 +138,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def sync_batch(req: Request) -> Any:
         d = req.json_dict()
         user = req.require_user()
-        return svc.sync_pos_batch(req.tenant_id, _cid(req), d["warehouse_id"], d["orders"], user["id"])
+        result = svc.sync_pos_batch(req.tenant_id, _cid(req), d["warehouse_id"], d["orders"], user["id"])
+        if result["failed"] and len(result["failed"]) == len(d["orders"]):
+            raise HTTPError(400, result["failed"][0]["error"])
+        return result
 
     @router.get("/api/v1/pos/orders", permission="sales.read", tags=["POS"])
     def list_pos_orders(req: Request) -> Any:

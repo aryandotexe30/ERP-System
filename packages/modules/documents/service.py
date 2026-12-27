@@ -160,7 +160,7 @@ class DocumentsService:
             hsn = r.get("hsn_sac") or item.get("hsn_sac", "")
             lines.append({
                 "sku": item.get("sku", ""), "description": description, "hsn": hsn, "qty": qty_float(qty),
-                "uom": item.get("uom", ""), "rate": money_float(price), "discount": money_float(gross - taxable),
+                "uom": item.get("uom", ""), "rate": qty_float(price), "discount": money_float(gross - taxable),
                 "taxable": money_float(taxable), "tax_rate": float(rate), "tax": money_float(tax), "total": money_float(taxable + tax),
             })
             bucket = by_hsn.setdefault((hsn, rate), {"taxable": ZERO, "tax": ZERO})
