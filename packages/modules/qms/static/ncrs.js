@@ -1,6 +1,7 @@
 import { badge, button, html, money, openForm, qty, table, words } from "./kit.js";
 import { SEVERITIES, fact, gateName, itemCell, itemOptions, stores, when } from "./shared.js";
 import { inspectionScreen } from "./inspections.js";
+import { capaScreen, startCapa } from "./capas.js";
 
 export async function ncrsTab(view) {
   const { ncrs } = await view.get("/ncrs");
@@ -38,12 +39,15 @@ export async function ncrScreen(view, id) {
     ${n.batch_blocked && n.status !== "closed" ? html`<p class="small mb-12">The whole batch is blocked in Inventory.</p>` : ""}
     ${n.description && html`<p class="small mb-12">${n.description}</p>`}
     <div class="actions">${button("← All reports", "back")}${n.insp_no && button(`Open ${n.insp_no}`, "inspection", { id: n.inspection_id })}${n.status === "open" && button("Settle", "decide", {}, "primary")}
-      ${n.reinspections.map((r) => button(`Open re-inspection ${r.insp_no}`, "inspection", { id: r.id }))}</div></div>
+      ${n.reinspections.map((r) => button(`Open re-inspection ${r.insp_no}`, "inspection", { id: r.id }))}
+      ${n.capas.length ? n.capas.map((c) => button(`Open ${c.capa_no}`, "capa", { id: c.id })) : button("Start corrective action", "startCapa")}</div></div>
     ${n.disposition && html`<div class="card"><h3>Outcome: ${words(n.disposition)}</h3><p class="small">${n.disposition_note}</p>
       <div class="facts">${fact("Decided by", n.decided_by_name)}${fact("When", when(n.decided_at))}${fact("Loss booked", n.loss_value ? money(n.loss_value) : "")}</div></div>`}`);
   view.actions = {
     back: () => view.go(ncrsTab),
     inspection: ({ id: insp }) => view.jump("inspections", inspectionScreen, insp),
+    capa: ({ id: capa }) => view.jump("capas", capaScreen, capa),
+    startCapa: () => startCapa(view, "ncr", id, n.defect, n.description || n.defect),
     decide: () => openForm({
       title: `Settle ${n.ncr_no}`, submit: "Confirm",
       note: n.held_qty ? "Use as is returns the units to stock. Rework opens a new inspection. Returning or scrapping takes them out of stock and posts to the ledger." : "None of these units are in quarantine, so stock does not change.",

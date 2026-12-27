@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import unittest
 
 from apps.api.app import ERPApplication
@@ -276,6 +277,103 @@ class TestProductionAndDispatch(QualityCase):
         self.assertEqual((ncr["source"], ncr["severity"], ncr["party_name"]), ("dispatch", "critical", "Customer One"))
 
 
+class TestImprovement(QualityCase):
+    def failed_ncr(self):
+        self.template()
+        return self.decide(self.receive(self.item), "12", "pass")["ncrs"][0]
+
+    def test_capa_closes_only_after_cause_actions_and_a_check_that_it_worked(self) -> None:
+        ncr = self.failed_ncr()
+        capa = self.svc.create_capa(*self.ctx, {"source_type": "ncr", "source_id": ncr["id"]}, self.user)
+        self.assertEqual((capa["title"], capa["source_no"], capa["status"]), ("Diameter", ncr["ncr_no"], "open"))
+        args = (*self.ctx, capa["id"])
+        with self.assertRaisesRegex(ValueError, "root cause"):
+            self.svc.verify_capa(*args, {"result": "effective", "verification": "ok"}, self.user)
+        action = self.svc.add_capa_action(*args, {"description": "Sort stock", "kind": "containment"}, self.user)["actions"][0]
+        self.assertEqual(self.svc.finish_capa_action(*self.ctx, action["id"], {"note": "Sorted"}, self.user)["status"], "open")
+        self.assertEqual(self.svc.set_root_cause(*args, {"root_cause": "Worn die", "cause_area": "machine", "whys": ["a", ""]}, self.user)["status"], "verification")
+        with self.assertRaisesRegex(ValueError, "next"):
+            self.svc.verify_capa(*args, {"result": "not_effective", "verification": "Came back"}, self.user)
+        again = self.svc.verify_capa(*args, {"result": "not_effective", "verification": "Came back", "next_action": "Replace die"}, self.user)
+        self.assertEqual((again["status"], len(again["actions"])), ("in_progress", 2))
+        self.svc.finish_capa_action(*self.ctx, again["actions"][1]["id"], {"note": "Replaced"}, self.user)
+        self.assertEqual(self.svc.verify_capa(*args, {"result": "effective", "verification": "3 good lots"}, self.user)["status"], "closed")
+        with self.assertRaisesRegex(ValueError, "closed"):
+            self.svc.add_capa_action(*args, {"description": "More"}, self.user)
+        self.assertEqual(self.svc.get_ncr(*self.ctx, ncr["id"])["capas"][0]["capa_no"], capa["capa_no"])
+
+    def test_complaint_leads_to_ncr_and_resolution(self) -> None:
+        with self.assertRaisesRegex(ValueError, "customer"):
+            self.svc.create_complaint(*self.ctx, {"subject": "Rust"}, self.user)
+        body = {"subject": "Rust", "customer_name": "Walk-in", "item_id": self.item, "severity": "critical", "received_on": "2026-01-01"}
+        complaint = self.svc.create_complaint(*self.ctx, body, self.user)
+        self.assertEqual((complaint["respond_by"], complaint["overdue"]), ("2026-01-03", True))
+        self.assertEqual(self.svc.summary(*self.ctx)["attention"]["complaints_overdue"], 1)
+        ncr = self.svc.complaint_to_ncr(*self.ctx, complaint["id"], {}, self.user)
+        self.assertEqual((ncr["source"], ncr["party_name"]), ("complaint", "Walk-in"))
+        with self.assertRaisesRegex(ValueError, "already has"):
+            self.svc.complaint_to_ncr(*self.ctx, complaint["id"], {}, self.user)
+        self.settle(ncr["id"], "scrap")
+        done = self.svc.resolve_complaint(*self.ctx, complaint["id"], {"findings": "No oil", "resolution": "replaced"}, self.user)
+        self.assertEqual((done["status"], done["overdue"]), ("resolved", False))
+
+    def gauge(self, *calibrations):
+        gauge = self.svc.create_equipment(*self.ctx, {"code": "MIC", "name": "Micrometer", "interval_days": 365}, self.user)["id"]
+        for days_ago, result in calibrations:
+            self.calibrate(gauge, days_ago, result)
+        return gauge
+
+    def calibrate(self, gauge, days_ago, result):
+        date = (dt.date.today() - dt.timedelta(days=days_ago)).isoformat()
+        return self.svc.record_calibration(*self.ctx, gauge, {"calibrated_on": date, "result": result}, self.user)
+
+    def measure(self, insp, gauge):
+        return self.svc.record_results(*self.ctx, insp["id"], {"checks": [{"id": insp["checks"][0]["id"], "readings": "10", "equipment_id": gauge}]}, self.user)
+
+    def test_only_calibrated_equipment_can_be_used(self) -> None:
+        self.template()
+        insp, gauge = self.receive(self.item), self.gauge()
+        with self.assertRaisesRegex(ValueError, "not calibrated"):
+            self.measure(insp, gauge)
+        self.calibrate(gauge, 400, "passed")
+        with self.assertRaisesRegex(ValueError, "overdue"):
+            self.measure(insp, gauge)
+        self.assertEqual(self.calibrate(gauge, 340, "passed")["state"], "due_soon")
+        self.assertEqual(self.measure(insp, gauge)["checks"][0]["equipment"], "MIC")
+        self.assertEqual(self.calibrate(gauge, 500, "failed")["state"], "due_soon")  # an old record typed in late
+
+    def test_failed_calibration_lists_the_readings_in_doubt(self) -> None:
+        self.template()
+        insp, gauge = self.receive(self.item), self.gauge((10, "passed"))
+        self.measure(insp, gauge)
+        failed = self.calibrate(gauge, 0, "failed")
+        self.assertEqual((failed["state"], [i["id"] for i in failed["in_doubt"]["inspections"]]), ("out_of_service", [insp["id"]]))
+
+    def test_certificate_keeps_its_own_copy_and_needs_a_clean_result(self) -> None:
+        self.template()
+        bad = self.decide(self.receive(self.lot, batch="B1"), "10, 12", "pass", qty_accepted=60)
+        with self.assertRaisesRegex(ValueError, "check failed"):
+            self.svc.issue_certificate(*self.ctx, bad["id"], {}, self.user)
+        insp = self.receive(self.lot, batch="B2")
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.svc.issue_certificate(*self.ctx, insp["id"], {}, self.user)
+        self.decide(insp, "10", "pass")
+        coa = self.svc.issue_certificate(*self.ctx, insp["id"], {"customer_name": "Acme"}, self.user)
+        self.assertEqual((coa["content"]["batch_no"], coa["content"]["qty"], coa["content"]["checks"][0]["readings"]), ("B2", 100, [10]))
+        self.assertEqual(self.svc.revoke_certificate(*self.ctx, coa["id"], {"reason": "Recall"}, self.user)["status"], "revoked")
+
+    def test_batch_history_joins_stock_and_quality(self) -> None:
+        self.template()
+        self.decide(self.receive(self.lot, batch="B1"), "10, 12", "pass", qty_accepted=60)
+        history = self.svc.batch_history(*self.ctx, self.lot, "B1")
+        self.assertEqual({s["warehouse"]: s["qty"] for s in history["stock"]}, {"Main Warehouse": 60, "Quarantine / QC Hold": 40})
+        self.assertEqual((history["suppliers"], history["timeline"][0]["title"]), (["Vendor One"], "Received from supplier"))
+        self.assertEqual({t["kind"] for t in history["timeline"]}, {"stock", "inspection", "ncr"})
+        self.assertEqual([(b["batch_no"], b["qty"]) for b in self.svc.list_batches(*self.ctx)], [("B1", 100)])
+        with self.assertRaises(KeyError):
+            self.svc.batch_history(*self.ctx, self.lot, "NOPE")
+
+
 class TestManualAndAccess(QualityCase):
     def test_reported_problem_can_quarantine_stock(self) -> None:
         self.receive(self.item)
@@ -309,7 +407,7 @@ class TestManualAndAccess(QualityCase):
         self.app.services["qms"].finance.ensure_default_coa(*self.ctx)
         from packages.modules.qms.demo import load_sample_data
         load_sample_data(self.svc, *self.ctx, self.user)
-        self.assertEqual(sorted(r["status"] for r in self.svc.list_inspections(*self.ctx)), ["failed", "partial", "pending", "pending", "pending", "pending"])
+        self.assertEqual(sorted(r["status"] for r in self.svc.list_inspections(*self.ctx)), ["failed", "partial", "passed", "pending", "pending", "pending", "pending"])
         self.assert_books_match()
         with self.assertRaisesRegex(ValueError, "already loaded"):
             load_sample_data(self.svc, *self.ctx, self.user)

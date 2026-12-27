@@ -51,9 +51,9 @@ export function dueNote(iso) {
 
 const TONES = {};
 for (const [tone, list] of Object.entries({
-  ok: "active completed closed implemented approved passed available received converted paid delivered invoiced billed won posted cleared matched",
-  warn: "running in_progress submitted pending pending_approval pending_receipt paused firm partial partial_received partial_delivered on_hold quarantined low expiring open major rework waived",
-  danger: "cancelled rejected failed down overdue obsolete lost bounced variance expired critical missed",
+  ok: "active completed closed implemented approved passed available received converted paid delivered invoiced billed won posted cleared matched ok issued resolved done effective",
+  warn: "running in_progress submitted pending pending_approval pending_receipt paused firm partial partial_received partial_delivered on_hold quarantined low expiring open major rework waived verification due_soon adjusted",
+  danger: "cancelled rejected failed down overdue obsolete lost bounced variance expired critical missed revoked out_of_service not_calibrated not_effective",
   muted: "draft inactive archived retired",
 })) for (const status of list.split(" ")) TONES[status] = tone;
 
