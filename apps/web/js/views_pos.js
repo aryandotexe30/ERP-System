@@ -1,9 +1,11 @@
 // Billing counter. A bill is saved in this browser first and then sent, so billing carries on when the connection drops.
 import { api, can, state, toast } from "./api.js";
+import { stores } from "./order_lines.js";
 import { button, card, dateTime, empty, html, icon, money, openSheet, qty, screens, sentence, table } from "./ui.js";
 
 const QUEUE_KEY = "erp_offline_pos_queue";
 const SHELF_KEY = "erp_counter_shelf";
+const STORE_KEY = "erp_counter_store";
 const MODES = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card"]];
 
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
@@ -67,11 +69,15 @@ async function counter(view) {
   let shelf;
   let offline = false;
   try {
-    const [{ items }, { warehouses }, { customers }] = await Promise.all([view.get("/inventory/items"), view.get("/inventory/warehouses"), view.get("/sales/customers")]);
+    // The counter sells from one shop, so it shows only the stock that is there.
+    const shops = stores((await view.get("/inventory/warehouses")).warehouses);
+    if (!shops.length) throw new Error("Add a warehouse in Stock first.");
+    const shop = shops.find((w) => w.id === localStorage.getItem(STORE_KEY)) || shops[0];
+    const [{ items }, { customers }] = await Promise.all([view.get(`/inventory/items?warehouse_id=${encodeURIComponent(shop.id)}`), view.get("/sales/customers")]);
     shelf = {
-      warehouse: (warehouses.find((w) => w.warehouse_type === "standard") || warehouses[0] || {}).id || "",
-      customers: customers.map((c) => ({ id: c.id, name: c.name })),
-      items: items.filter((i) => Number(i.selling_price) > 0).map((i) => ({ id: i.id, name: i.name, sku: i.sku, barcode: i.barcode, uom: i.uom, price: Number(i.selling_price), tax_rate: Number(i.tax_rate), available: i.available })),
+      warehouse: shop.id, shops: shops.map((w) => [w.id, w.name]),
+      customers: customers.filter((c) => Number(c.is_active)).map((c) => ({ id: c.id, name: c.name })),
+      items: items.filter((i) => Number(i.selling_price) > 0 && Number(i.is_active) && Number(i.can_be_sold)).map((i) => ({ id: i.id, name: i.name, sku: i.sku, barcode: i.barcode, uom: i.uom, price: Number(i.selling_price), tax_rate: Number(i.tax_rate), available: i.available })),
     };
     localStorage.setItem(SHELF_KEY, JSON.stringify(shelf));
   } catch (err) {
@@ -86,7 +92,7 @@ async function counter(view) {
     ${waiting.length > 0 && html`<div class="card"><div class="card-head"><div><h3>${waiting.length} ${waiting.length === 1 ? "bill" : "bills"} not sent yet</h3><p>Saved on this device</p></div>${button("Send now", "send", {}, "primary")}</div>
       ${table([["Bill", (b) => b.items.map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (b) => money(totals(b.items).total), "num"], ["Why", (b) => (b.error ? html`<span class="late">${b.error}</span>` : "Waiting for the connection")], ["", (b) => b.error && button("Discard", "discard", { id: b.client_txn_id }), "do"]], waiting)}</div>`}
     <div class="counter">
-      <section class="card">${shelf.items.length ? html`<label class="search" style="max-width:none">${icon("search")}<span class="sr-only">Find or scan an item</span><input id="scan" type="search" placeholder="Scan a barcode or type a name" autocomplete="off"></label><div class="shelf"></div>`
+      <section class="card">${shelf.shops?.length > 1 && !offline && html`<label>Selling from<select id="shop">${shelf.shops.map(([id, name]) => html`<option value="${id}" ${id === shelf.warehouse && "selected"}>${name}</option>`)}</select></label>`}${shelf.items.length ? html`<label class="search" style="max-width:none">${icon("search")}<span class="sr-only">Find or scan an item</span><input id="scan" type="search" placeholder="Scan a barcode or type a name" autocomplete="off"></label><div class="shelf"></div>`
         : empty("Items with a selling price show up here.", html`<a class="btn" href="#/inventory/items?do=create">Add an item</a>`, "boxes")}</section>
       <section class="card bill" aria-label="Current bill"></section>
     </div>
@@ -124,6 +130,8 @@ async function counter(view) {
     if (next > 0) cart.set(id, next); else cart.delete(id);
     drawBill();
   };
+  const shopPicker = view.root.querySelector("#shop");
+  if (shopPicker) shopPicker.onchange = () => { localStorage.setItem(STORE_KEY, shopPicker.value); cart.clear(); view.reload(); };
   if (scan) {
     drawShelf();
     scan.oninput = drawShelf;

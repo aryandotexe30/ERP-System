@@ -22,6 +22,14 @@ export function fillPrice(line, items, price, source) {
   rate.value = usual;
 }
 
+/** Warehouses that goods are sold from, with the main one first. */
+export const stores = (warehouses) => warehouses.filter((w) => w.warehouse_type === "standard").sort((a, b) => (b.code === "MAIN") - (a.code === "MAIN"));
+export const storeField = (warehouses, name, label) => {
+  const options = stores(warehouses).map((w) => [w.id, w.name]);
+  return { name, label, type: "select", required: true, value: options[0]?.[0], options };
+};
+export const inUse = (rows) => rows.filter((r) => Number(r.is_active));
+
 const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 export function lineTotals(lines, price) {
   let net = 0;

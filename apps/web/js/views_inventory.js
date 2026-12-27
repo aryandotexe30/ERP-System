@@ -1,7 +1,7 @@
 import { can } from "./api.js";
 import { GST_RATES } from "./india.js";
-import { badge, button, card, dateTime, facts, figures, html, meter, money, openForm, qty, rupees, screens, sentence, table } from "./ui.js";
-import { nextCode } from "./order_lines.js";
+import { badge, button, card, changed, dateTime, facts, figures, html, meter, money, openForm, qty, rupees, screens, sentence, table } from "./ui.js";
+import { inUse, nextCode } from "./order_lines.js";
 
 const write = () => can("inventory.write");
 const isLow = (i) => i.reorder_level > 0 && i.available <= i.reorder_level;
@@ -9,12 +9,11 @@ const UNITS = ["PCS", "KG", "GM", "MTR", "LTR", "BOX", "SET", "SQM", "TON"].map(
 const MOVES = { grn: "Received from supplier", sale: "Sold", opening: "Opening stock", production: "Production", issue: "Issued", transfer_in: "Moved in", transfer_out: "Moved out", cycle_count: "Corrected after a count", return: "Returned", adjustment: "Adjusted" };
 const moveName = (type) => MOVES[type] || sentence(type);
 
-function newItem(view, items) {
-  openForm({
-    title: "New item", submit: "Add item",
-    fields: [
+/** Add an item, or change the one given. */
+function itemForm(view, items, item) {
+  const fields = [
       { name: "name", label: "Name", required: true, wide: true },
-      { name: "sku", label: "Item code", required: true, value: nextCode("ITEM", items.map((i) => ({ code: i.sku }))), help: "Keep this one or type your own. It can't be changed later." },
+      { name: "sku", label: "Item code", required: true, value: nextCode("ITEM", items.map((i) => ({ code: i.sku }))), help: "Keep this one or type your own" },
       { name: "category", label: "Category", value: "General", required: true },
       { name: "selling_price", label: "Selling price ₹, before GST", type: "number" },
       { name: "standard_cost", label: "Cost ₹", type: "number" },
@@ -23,12 +22,18 @@ function newItem(view, items) {
       { name: "uom", label: "Unit", type: "select", required: true, value: "PCS", options: UNITS },
       { name: "reorder_level", label: "Warn me at", type: "number", help: "Shows as low at this quantity" },
       { name: "barcode", label: "Barcode", placeholder: "Same as the item code" },
+      { name: "can_be_sold", label: "We sell this item", type: "checkbox", value: true },
       { name: "track_batch", label: "Track batches", type: "checkbox" }, { name: "track_serial", label: "Track serial numbers", type: "checkbox" },
-    ],
+      ...(item ? [{ name: "is_active", label: "In use. Untick to hide it from new orders", type: "checkbox" }] : []),
+  ];
+  const rate = item && String(Number(item.tax_rate));
+  openForm({
+    title: item ? `Change ${item.name}` : "New item", submit: item ? "Save changes" : "Add item", fields, values: item ? { ...item, tax_rate: rate, can_be_sold: Number(item.can_be_sold), is_active: Number(item.is_active), track_batch: Number(item.track_batch), track_serial: Number(item.track_serial) } : {},
     onSubmit: async (d) => {
-      if (items.some((i) => i.sku === d.sku.toUpperCase())) throw new Error(`The code ${d.sku.toUpperCase()} is already used.`);
-      await view.post("/items", { barcode: d.sku, ...d });
-      view.toast(`${d.name} added`);
+      if (items.some((i) => i !== item && i.sku === d.sku.toUpperCase())) throw new Error(`The code ${d.sku.toUpperCase()} is already used.`);
+      if (item) await view.patch(`/items/${item.id}`, changed(fields, { ...item, tax_rate: rate }, d));
+      else await view.post("/items", { barcode: d.sku, ...d });
+      view.toast(item ? "Changes saved" : `${d.name} added`);
       view.reload();
     },
   });
@@ -70,7 +75,7 @@ async function itemsTab(view) {
   view.show(html`
     ${figures([["Items", items.length], ["Stock value", rupees(items.reduce((s, i) => s + i.stock_value, 0))], ["Running low", low.length, low.slice(0, 2).map((i) => i.name).join(", "), low.length > 0], ["Out of stock", items.filter((i) => i.on_hand <= 0).length]])}
     ${card("Items", table([
-      ["Item", (i) => html`${button(i.name, "open", { id: i.id })}`], ["Code", (i) => html`${i.sku}<span class="sub">${i.category}</span>`],
+      ["Item", (i) => html`${button(i.name, "open", { id: i.id })}`], ["Code", (i) => html`${i.sku}<span class="sub">${i.category}</span>${!Number(i.is_active) && badge("inactive", "Not in use")}`],
       ["In stock", (i) => html`${qty(i.on_hand)} ${i.uom}`, "num"], ["Set aside", (i) => (i.reserved ? qty(i.reserved) : "–"), "num"],
       ["Free to sell", (i) => html`<b>${qty(i.available)}</b>${isLow(i) && html`<span class="sub late">Low, reorder at ${qty(i.reorder_level)}</span>`}`, "num"],
       ["Selling price", (i) => (Number(i.selling_price) ? money(i.selling_price) : "–"), "num"], ["Value", (i) => rupees(i.stock_value), "num"],
@@ -78,7 +83,7 @@ async function itemsTab(view) {
     ], items, { search: "Find an item, code or category", export: "Stock", empty: "No items yet. Add the things you buy, make and sell." }), { actions: write() && button("New item", "create", {}, "primary") })}`);
   const find = (id) => items.find((i) => i.id === id);
   view.actions = {
-    create: () => newItem(view, items), open: ({ id }) => view.go(itemScreen, id),
+    create: () => itemForm(view, items), open: ({ id }) => view.go(itemScreen, id),
     count: ({ id }) => countForm(view, find(id), stores), move: ({ id }) => moveForm(view, find(id), stores),
   };
 }
@@ -89,12 +94,12 @@ async function itemScreen(view, id) {
   const stores = storeOptions(warehouses);
   const names = Object.fromEntries(stores);
   view.show(html`<section class="card"><div class="card-head"><div><h3>${i.name}</h3><p>${i.sku} · ${i.category}</p></div>
-      <div class="actions">${button("All items", "back")}${write() && html`${button("Count", "count")}${button("Move", "move")}`}</div></div>
+      <div class="actions">${button("All items", "back")}${write() && html`${button("Change", "edit")}${button("Count", "count")}${button("Move", "move")}`}</div></div>
     ${facts([["In stock", `${qty(i.on_hand)} ${i.uom}`], ["Set aside for orders", i.reserved ? qty(i.reserved) : ""], ["Free to sell", qty(i.available)], ["Value", money(i.stock_value)], ["Selling price", Number(i.selling_price) ? money(i.selling_price) : ""],
       ["Cost", Number(i.standard_cost) ? money(i.standard_cost) : ""], ["GST", `${qty(i.tax_rate)}%`], ["HSN", i.hsn_sac], ["Barcode", i.barcode]])}
     ${i.reorder_level > 0 && html`<div style="max-width:420px">${meter(i.available, i.reorder_level * 2, isLow(i))}<p class="muted small mt-8">${isLow(i) ? "At or below" : "Above"} the reorder level of ${qty(i.reorder_level)} ${i.uom}</p></div>`}</section>
     ${card("Movements", movements(entries, () => i, names), { note: "The latest 100" })}`);
-  view.actions = { back: () => view.go(itemsTab), count: () => countForm(view, i, stores), move: () => moveForm(view, i, stores) };
+  view.actions = { back: () => view.go(itemsTab), edit: () => itemForm(view, items, i), count: () => countForm(view, i, stores), move: () => moveForm(view, i, stores) };
 }
 
 const movements = (entries, itemOf, stores, withItem = false) => table([

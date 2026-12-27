@@ -351,6 +351,9 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
 .board h4 { display: flex; justify-content: space-between; font-size: 0.97rem; margin-bottom: 9px; }
 .board h4 span { color: var(--muted); font-weight: 500; }
 .board article { padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.board article[data-act] { cursor: pointer; }
+.board article[data-act]:hover { border-color: var(--accent); }
+.fields h4.span { margin: 14px 0 10px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 1.02rem; }
 
 /* ── Manufacturing ──────────────────────────────────────────────────── */
 .tree { list-style: none; padding-left: 18px; border-left: 1px solid var(--border-strong); }
