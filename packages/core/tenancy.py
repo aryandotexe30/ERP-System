@@ -31,7 +31,8 @@ class TenancyService:
     def _seed_currencies(self) -> None:
         for code, name, symbol, dp in DEFAULT_CURRENCIES:
             self.db.execute(
-                "INSERT OR IGNORE INTO core_currencies (code, name, symbol, decimal_places) VALUES (?, ?, ?, ?)",
+                "INSERT INTO core_currencies (code, name, symbol, decimal_places) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(code) DO NOTHING",
                 (code, name, symbol, dp),
             )
 

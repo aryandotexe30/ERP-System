@@ -75,6 +75,23 @@ def import_tenant_bundle(
                 if not rows:
                     continue
                 valid_cols = set(db.table_columns(table))
+                if table == "core_tenants":
+                    db.execute('DELETE FROM "core_tenants" WHERE id = ?', (dest_tid,))
+                elif "tenant_id" in valid_cols:
+                    db.execute(f'DELETE FROM "{table}" WHERE tenant_id = ?', (dest_tid,))
+                elif table == "core_currencies":
+                    # Preserve existing currency rows across instances
+                    for row in rows:
+                        filtered = {k: v for k, v in row.items() if k in valid_cols}
+                        cols = list(filtered.keys())
+                        placeholders = ", ".join("?" for _ in cols)
+                        col_list = ", ".join(f'"{c}"' for c in cols)
+                        db.execute(
+                            f'INSERT INTO "{table}" ({col_list}) VALUES ({placeholders}) ON CONFLICT DO NOTHING',
+                            [filtered[c] for c in cols],
+                        )
+                        imported_rows += 1
+                    continue
                 for row in rows:
                     filtered = {k: v for k, v in row.items() if k in valid_cols}
                     if table == "core_tenants":
@@ -87,7 +104,7 @@ def import_tenant_bundle(
                     placeholders = ", ".join("?" for _ in cols)
                     col_list = ", ".join(f'"{c}"' for c in cols)
                     db.execute(
-                        f'INSERT OR REPLACE INTO "{table}" ({col_list}) VALUES ({placeholders})',
+                        f'INSERT INTO "{table}" ({col_list}) VALUES ({placeholders})',
                         [filtered[c] for c in cols],
                     )
                     imported_rows += 1

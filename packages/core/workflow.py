@@ -99,6 +99,22 @@ class ApprovalService(ApprovalContract):
         if req["requested_by"] == approver_id:
             raise PermissionError("Maker-checker violation: requester cannot approve their own request")
 
+        if req.get("rule_id"):
+            rule = self.db.fetchone(
+                "SELECT approver_role FROM core_approval_rules WHERE tenant_id = ? AND id = ?",
+                (tenant_id, req["rule_id"]),
+            )
+            required_role = (rule or {}).get("approver_role") or ""
+            if required_role:
+                role_rows = self.db.fetchall(
+                    "SELECT r.name FROM core_roles r JOIN core_user_roles ur ON ur.role_id = r.id "
+                    "WHERE ur.tenant_id = ? AND ur.user_id = ?",
+                    (tenant_id, approver_id),
+                )
+                approver_roles = {str(r["name"]) for r in role_rows}
+                if required_role not in approver_roles and "Admin" not in approver_roles and "PlatformAdmin" not in approver_roles:
+                    raise PermissionError(f"Approver lacks required role '{required_role}'")
+
         now = utc_now_iso()
         self.db.execute(
             "INSERT INTO core_approval_actions (id, tenant_id, request_id, approver_id, decision, level, comment, created_at) "
