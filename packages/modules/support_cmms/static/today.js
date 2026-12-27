@@ -14,8 +14,8 @@ export async function todayTab(view) {
   const todo = [
     ...s.stopped.map((x) => row("danger", "alert", `${x.asset_name} has stopped`, html`${x.customer_name || "Your own machine"} · since ${dateTime(x.since)}`, button(x.job_no, "job", { id: x.job_id }))),
     ...s.late_tickets.map((t) => row("danger", "clock", t.subject, html`${t.customer_name} · promised for ${dateTime(t.first_response_at ? t.resolve_due : t.respond_due)}`, button(t.ticket_no, "ticket", { id: t.id }))),
-    ...s.to_close.slice(0, 5).map((j) => row("warn", "check", `Check and close ${j.job_no}`, html`${j.title}${j.customer_name && ` · ${j.customer_name}`}`, button("Open", "job", { id: j.id }))),
-    ...s.bills_due.slice(0, 5).map((b) => row("info", "wallet", `Bill ${b.customer_name}${b.amount ? ` ${rupees(b.amount)}` : ""}`, html`${b.contract_no} · due ${date(b.due_on)}`, button("Open", "contract", { id: b.contract_id }))),
+    ...(can("cmms.approve") ? s.to_close : []).slice(0, 5).map((j) => row("warn", "check", `Check and close ${j.job_no}`, html`${j.title}${j.customer_name && ` · ${j.customer_name}`}`, button("Open", "job", { id: j.id }))),
+    ...(manages ? s.bills_due : []).slice(0, 5).map((b) => row("info", "wallet", `Bill ${b.customer_name}${b.amount ? ` ${rupees(b.amount)}` : ""}`, html`${b.contract_no} · due ${date(b.due_on)}`, button("Open", "contract", { id: b.contract_id }))),
     ...s.renewals.slice(0, 5).map((c) => row("warn", "clock", `${c.customer_name}: contract ${c.days_left < 0 ? "has ended" : "ends soon"}`, html`${c.contract_no}${c.value ? ` · ${rupees(c.value)}` : ""} · ${date(c.end_on)}, ${dueNote(c.end_on)}`, button("Open", "contract", { id: c.id }))),
   ];
   view.show(html`
@@ -23,7 +23,7 @@ export async function todayTab(view) {
       ["Open tickets", s.open_tickets, s.late_count ? `${s.late_count} late` : "none late", s.late_count > 0],
       ["Open jobs", s.open_jobs, s.unassigned_jobs ? `${s.unassigned_jobs} without a technician` : "all given out", s.unassigned_jobs > 0],
       ["Machines stopped", s.stopped.length],
-      ["To check or bill", s.to_close.length + s.bills_due.length, "finished jobs and contracts"],
+      manages && ["To check or bill", s.to_close.length + s.bills_due.length, "finished jobs and contracts"],
       ["Contracts running", s.active_contracts, s.renewals.length ? `${s.renewals.length} to renew` : ""],
       ["Solved in time", s.sla.resolve_pct === null ? "–" : `${s.sla.resolve_pct}%`, "last 90 days"]])}
     <div class="grid-main">
