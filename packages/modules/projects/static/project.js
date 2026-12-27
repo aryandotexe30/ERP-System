@@ -66,7 +66,7 @@ async function overview(view, page) {
         { actions: bills() && button("Invoice", "section", { to: "invoices" }, m.ready_to_invoice >= 1 && p.status !== "planned" ? "primary" : "") })}
       ${card("Team", table([["Person", (a) => html`${a.person_name}<span class="sub">${a.role}</span>`], ["Booked", (a) => html`${hrs(a.hours_per_week)} a week<span class="sub">${shortDate(a.start_date)} to ${shortDate(a.end_date)}</span>`],
         ["", (a) => page.write && html`${button("Change", "rebook", { id: a.id })}${button("Remove", "unbook", { id: a.id })}`, "do"]], p.team, "Nobody is booked for whole weeks. People also count as busy for the tasks given to them."), { actions: page.write && button("Book someone", "book") })}
-      ${card("Details", facts([["Paid", methodName(p.billing_method)], ["Managed by", p.manager_name], ["Started", date(p.start_date)], ["GST", paid && `${p.tax_rate}%, SAC ${p.sac_code}`], ["Working days", { 5: "Monday to Friday", 6: "Monday to Saturday", 7: "Every day" }[p.work_week]], ["Notes", p.description]]))}
+      ${card("Details", facts([["Paid", methodName(p.billing_method)], ["Managed by", p.manager_name], [p.source_kind === "quote" ? "From quote" : "From order", p.source_no], ["Started", date(p.start_date)], ["GST", paid && `${p.tax_rate}%, SAC ${p.sac_code}`], ["Working days", { 5: "Monday to Friday", 6: "Monday to Saturday", 7: "Every day" }[p.work_week]], ["Notes", p.description]]))}
     </div></div>`);
   page.actions({
     budget: () => openForm({
@@ -107,8 +107,8 @@ async function editProject(view, p) {
   const locked = seesMoney() && p.money.billed > 0;
   const fields = [
     { name: "name", label: "Project name", required: true, wide: true },
-    !locked && (p.customer_id || options.customers.length ? { name: "customer_id", label: "Customer", type: "select", options: options.customers.map((c) => [c.id, c.name]) } : { name: "customer_name", label: "Customer" }),
-    !locked && { name: "billing_method", label: "How the customer pays", type: "select", required: true, options: METHODS },
+    !locked && !p.source_id && (p.customer_id || options.customers.length ? { name: "customer_id", label: "Customer", type: "select", options: options.customers.map((c) => [c.id, c.name]) } : { name: "customer_name", label: "Customer" }),
+    !locked && { name: "billing_method", label: "How the customer pays", type: "select", required: true, options: p.source_id ? METHODS.filter(([id]) => id !== "non_billable") : METHODS },
     seesMoney() && { name: "contract_value", label: "Agreed price before GST (₹)", type: "number" },
     { name: "start_date", label: "Starts on", type: "date", required: true }, { name: "end_date", label: "Finish by", type: "date" },
     { name: "manager_id", label: "Managed by", type: "select", options: options.people.map((x) => [x.id, x.name]), blank: "Not decided" },

@@ -69,9 +69,12 @@ class TimesheetsMixin(TemplatesMixin):
         return 0 if project["billing_method"] == "non_billable" else flag(wanted)
 
     def get_week(self, tid: str, cid: str, person_id: Optional[str], week_of: Optional[str], actor: str, manage: bool) -> Dict[str, Any]:
-        person = self._time_person(tid, cid, person_id, actor, manage)
         start = monday(iso_date(week_of or today_iso(), "Week"))
         days = [(start + dt.timedelta(days=i)).isoformat() for i in range(7)]
+        if manage and not person_id and not self.person_for_user(tid, cid, actor):
+            # An owner or manager who records no hours can still pick someone else's week.
+            return {"person": None, "weekly_hours": 0, "days": days, "lines": [], "total": 0, "open": False, "suggested": []}
+        person = self._time_person(tid, cid, person_id, actor, manage)
         entries = [e for e in self._rows("proj_time", tid, "work_date, created_at", person_id=person["id"]) if days[0] <= e["work_date"] <= days[6]]
         labels = self._time_labels(tid, cid, entries)
         lines: Dict[Any, Dict[str, Any]] = {}
