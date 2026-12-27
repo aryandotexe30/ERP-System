@@ -35,7 +35,11 @@ class DatabaseAdapter(ABC):
     @abstractmethod
     @contextmanager
     def transaction(self, tenant_id: Optional[str] = None) -> Iterator[None]:
-        """Run a block inside a DB transaction (sets RLS context on Postgres)."""
+        """Run a block inside an atomic DB transaction (sets RLS context on Postgres)."""
+
+    @abstractmethod
+    def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
+        """Acquire a row/write lock before balance checks to prevent concurrent oversell races."""
 
     @abstractmethod
     def ensure_tenant_rls_context(self, tenant_id: str) -> None:

@@ -25,7 +25,7 @@ class SQLiteAdapter(DatabaseAdapter):
             self._in_memory_conn = self._create_conn()
 
     def _create_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         if self.db_path != ":memory:":
@@ -42,22 +42,18 @@ class SQLiteAdapter(DatabaseAdapter):
             self._local.conn = conn
         return conn
 
-    def _in_tx(self) -> bool:
-        return bool(getattr(self._local, "in_tx", False))
+    def _tx_depth(self) -> int:
+        return int(getattr(self._local, "tx_depth", 0))
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         with self._lock:
             conn = self._conn()
-            cur = conn.execute(sql, tuple(params))
-            if not self._in_tx():
-                conn.commit()
-            return cur
+            return conn.execute(sql, tuple(params))
 
     def executescript(self, script: str) -> None:
         with self._lock:
             conn = self._conn()
             conn.executescript(script)
-            conn.commit()
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -85,20 +81,33 @@ class SQLiteAdapter(DatabaseAdapter):
     def transaction(self, tenant_id: Optional[str] = None) -> Iterator[None]:
         if tenant_id:
             self.ensure_tenant_rls_context(tenant_id)
-        if self._in_tx():
-            yield
+        depth = self._tx_depth()
+        if depth > 0:
+            self._local.tx_depth = depth + 1
+            try:
+                yield
+            finally:
+                self._local.tx_depth = depth
             return
         with self._lock:
             conn = self._conn()
-            self._local.in_tx = True
+            conn.execute("BEGIN IMMEDIATE")
+            self._local.tx_depth = 1
             try:
                 yield
-                conn.commit()
+                conn.execute("COMMIT")
             except Exception:
-                conn.rollback()
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
                 raise
             finally:
-                self._local.in_tx = False
+                self._local.tx_depth = 0
+
+    def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
+        # BEGIN IMMEDIATE + self._lock already serialize concurrent writers on SQLite.
+        return None
 
     def ensure_tenant_rls_context(self, tenant_id: str) -> None:
         self._local.tenant_id = tenant_id

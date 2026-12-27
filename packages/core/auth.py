@@ -298,6 +298,10 @@ class AuthService(AuthContract):
         if not permission:
             return True
         perms = self.get_user_permissions(tenant_id, user_id)
+        # Platform-level permissions are strictly isolated: tenant wildcards ('*', '*.read')
+        # can NEVER grant cross-tenant platform access in Cloud SaaS mode.
+        if permission.startswith("platform."):
+            return "platform.admin" in perms or permission in perms
         for p in perms:
             if p == "*" or p == permission:
                 return True
@@ -306,6 +310,16 @@ class AuthService(AuthContract):
             if p.startswith("*.") and permission.endswith(p[1:]):
                 return True
         return False
+
+    def create_platform_admin(self, tenant_id: str, email: str, full_name: str, password: str) -> Dict[str, Any]:
+        """Create a dedicated Cloud SaaS platform operator with explicit platform.admin scope."""
+        existing = self.db.fetchone(
+            "SELECT id FROM core_roles WHERE tenant_id = ? AND name = 'PlatformAdmin'",
+            (tenant_id,),
+        )
+        if not existing:
+            self.create_role(tenant_id, "PlatformAdmin", ["*", "platform.admin"], "Cloud SaaS platform operator")
+        return self.create_user(tenant_id, email, full_name, password, roles=["PlatformAdmin"], department="Platform")
 
     def get_user(self, tenant_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.fetchone(

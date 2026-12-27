@@ -55,6 +55,32 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             customer_gstin=d.get("customer_gstin"),
         )
 
+    @router.get("/api/v1/finance/ar/invoices/{invoice_id}/einvoice-payload", permission="finance.read", tags=["Finance"])
+    def einvoice_payload(req: Request) -> Any:
+        return svc.build_einvoice_irp_payload(req.tenant_id, _cid(req), req.path_params["invoice_id"])
+
+    @router.post("/api/v1/finance/ar/invoices/{invoice_id}/irp-ack", permission="finance.write", tags=["Finance"])
+    def irp_ack(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        try:
+            return svc.record_irp_acknowledgement(
+                req.tenant_id, req.path_params["invoice_id"],
+                d.get("irn", ""), d.get("ack_no", ""), d.get("ack_date", ""),
+                d.get("signed_qr", ""), actor_id=user["id"],
+            )
+        except ValueError as exc:
+            raise HTTPError(400, str(exc))
+
+    @router.post("/api/v1/finance/ar/invoices/{invoice_id}/irp-cancel", permission="finance.write", tags=["Finance"])
+    def irp_cancel(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        try:
+            return svc.cancel_irn(req.tenant_id, req.path_params["invoice_id"], d.get("reason", ""), actor_id=user["id"])
+        except ValueError as exc:
+            raise HTTPError(400, str(exc))
+
     @router.get("/api/v1/finance/ap/bills", permission="finance.read", tags=["Finance"])
     def list_ap(req: Request) -> Any:
         return {"bills": svc.list_ap_bills(req.tenant_id, _cid(req))}

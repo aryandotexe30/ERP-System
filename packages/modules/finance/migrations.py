@@ -274,5 +274,14 @@ FINANCE_MIGRATIONS: List[Tuple[str, str]] = [
             created_at TEXT NOT NULL
         );
         """,
-    )
+    ),
+    (
+        "fin_002_irp_einvoice",
+        """
+        ALTER TABLE fin_ar_invoices ADD COLUMN irn_status TEXT NOT NULL DEFAULT 'pending_irp';
+        ALTER TABLE fin_ar_invoices ADD COLUMN irp_ack_no TEXT;
+        ALTER TABLE fin_ar_invoices ADD COLUMN irp_ack_date TEXT;
+        ALTER TABLE fin_ar_invoices ADD COLUMN irp_signed_qr TEXT;
+        """,
+    ),
 ]

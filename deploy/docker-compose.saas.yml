@@ -13,8 +13,8 @@ services:
       STORAGE_BACKEND: local
       STORAGE_DIR: /data/storage
       QUEUE_BACKEND: persistent
-      JWT_SECRET: change-me-in-production
-      LICENSE_SECRET: change-me-license-secret
+      JWT_SECRET: ${JWT_SECRET:?Set a strong random JWT_SECRET (>=32 chars)}
+      LICENSE_SECRET: ${LICENSE_SECRET:?Set a strong random LICENSE_SECRET (>=32 chars)}
     depends_on:
       - postgres
       - redis

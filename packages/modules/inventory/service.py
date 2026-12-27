@@ -254,81 +254,92 @@ class InventoryService(InventoryContract):
         actor_id: Optional[str] = None,
         expiry_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        item = self.get_item(tenant_id, item_id)
-        if not item:
-            raise KeyError(f"Item not found: {item_id}")
         qty = round_qty(qty_delta)
         if qty == 0:
             raise ValueError("qty_delta cannot be zero")
 
-        if batch_no:
-            batch = self.db.fetchone(
-                "SELECT * FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND batch_no = ?",
-                (tenant_id, item["id"], batch_no),
-            )
-            if batch and batch["status"] == "quarantined" and qty < 0 and movement_type not in ("transfer_out", "adjustment"):
-                raise ValueError(f"Batch {batch_no} is quarantined and cannot be issued")
-            if not batch and qty > 0:
-                self.db.execute(
-                    "INSERT INTO inv_batches (id, tenant_id, company_id, item_id, batch_no, expiry_date, status, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
-                    (new_id("bat"), tenant_id, company_id, item["id"], batch_no, expiry_date, utc_now_iso()),
+        low_stock_event: Optional[Dict[str, Any]] = None
+        with self.db.transaction(tenant_id):
+            item = self.get_item(tenant_id, item_id)
+            if not item:
+                raise KeyError(f"Item not found: {item_id}")
+            self.db.lock_row("inv_items", tenant_id, item["id"])
+
+            if batch_no:
+                batch = self.db.fetchone(
+                    "SELECT * FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND batch_no = ?",
+                    (tenant_id, item["id"], batch_no),
+                )
+                if batch and batch["status"] == "quarantined" and qty < 0 and movement_type not in ("transfer_out", "adjustment"):
+                    raise ValueError(f"Batch {batch_no} is quarantined and cannot be issued")
+                if not batch and qty > 0:
+                    self.db.execute(
+                        "INSERT INTO inv_batches (id, tenant_id, company_id, item_id, batch_no, expiry_date, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+                        (new_id("bat"), tenant_id, company_id, item["id"], batch_no, expiry_date, utc_now_iso()),
+                    )
+
+            cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
+            on_hand = to_decimal(cur_bal["on_hand"])
+            available = to_decimal(cur_bal["available"])
+            if qty < 0 and (on_hand + qty) < 0:
+                raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
+            if qty < 0 and movement_type in ("sale", "issue") and (available + qty) < 0:
+                raise ValueError(
+                    f"Insufficient available (ATP) stock for {item['sku']} in warehouse {warehouse_id}: "
+                    f"available={available}, reserved={cur_bal['reserved']}, requested={abs(qty)}"
                 )
 
-        cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
-        on_hand = to_decimal(cur_bal["on_hand"])
-        if qty < 0 and (on_hand + qty) < 0:
-            raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
-
-        method = item.get("valuation_method", "weighted_avg")
-        if unit_cost is not None:
-            ucost = round_money(unit_cost)
-        elif qty < 0 and method in ("FIFO", "LIFO"):
-            ucost = self._fifo_lifo_issue_cost(tenant_id, company_id, item["id"], warehouse_id, abs(qty), method)
-        else:
-            ucost = round_money(cur_bal["avg_unit_cost"] or item["standard_cost"])
-
-        tval = round_money(qty * ucost)
-        new_bal_qty = round_qty(on_hand + qty)
-        val_rate = self._compute_valuation_rate(tenant_id, company_id, item, warehouse_id, qty, ucost)
-
-        lid = new_id("stk")
-        self.db.execute(
-            "INSERT INTO inv_stock_ledger (id, tenant_id, company_id, item_id, warehouse_id, bin_id, batch_no, serial_no, "
-            "movement_type, qty_delta, unit_cost, total_value, balance_qty_after, valuation_rate_after, ref_type, ref_id, actor_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                lid, tenant_id, company_id, item["id"], warehouse_id, bin_id, batch_no, serial_no,
-                movement_type, str(qty), str(ucost), str(tval), str(new_bal_qty), str(val_rate),
-                ref_type, ref_id, actor_id or "system", utc_now_iso(),
-            ),
-        )
-
-        if serial_no:
-            if qty > 0:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO inv_serials (id, tenant_id, company_id, item_id, serial_no, warehouse_id, batch_no, status, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'in_stock', ?)",
-                    (new_id("ser"), tenant_id, company_id, item["id"], serial_no, warehouse_id, batch_no, utc_now_iso()),
-                )
+            method = item.get("valuation_method", "weighted_avg")
+            if unit_cost is not None:
+                ucost = round_money(unit_cost)
+            elif qty < 0 and method in ("FIFO", "LIFO"):
+                ucost = self._fifo_lifo_issue_cost(tenant_id, company_id, item["id"], warehouse_id, abs(qty), method)
             else:
-                self.db.execute(
-                    "UPDATE inv_serials SET status = 'sold' WHERE tenant_id = ? AND item_id = ? AND serial_no = ?",
-                    (tenant_id, item["id"], serial_no),
-                )
+                ucost = round_money(cur_bal["avg_unit_cost"] or item["standard_cost"])
 
-        entry = self.db.fetchone("SELECT * FROM inv_stock_ledger WHERE id = ?", (lid,))
-        assert entry is not None
-        self.events.publish(events_schema.INVENTORY_STOCK_MOVED, entry, tenant_id=tenant_id)
+            tval = round_money(qty * ucost)
+            new_bal_qty = round_qty(on_hand + qty)
+            val_rate = self._compute_valuation_rate(tenant_id, company_id, item, warehouse_id, qty, ucost)
 
-        # Low stock alert
-        total_bal = self.get_stock_balance(tenant_id, company_id, item["id"])
-        if float(item["reorder_level"]) > 0 and total_bal["available"] <= float(item["reorder_level"]):
-            self.events.publish(
-                events_schema.INVENTORY_STOCK_LOW,
-                {"item_id": item["id"], "sku": item["sku"], "available": total_bal["available"], "reorder_level": item["reorder_level"]},
-                tenant_id=tenant_id,
+            lid = new_id("stk")
+            self.db.execute(
+                "INSERT INTO inv_stock_ledger (id, tenant_id, company_id, item_id, warehouse_id, bin_id, batch_no, serial_no, "
+                "movement_type, qty_delta, unit_cost, total_value, balance_qty_after, valuation_rate_after, ref_type, ref_id, actor_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    lid, tenant_id, company_id, item["id"], warehouse_id, bin_id, batch_no, serial_no,
+                    movement_type, str(qty), str(ucost), str(tval), str(new_bal_qty), str(val_rate),
+                    ref_type, ref_id, actor_id or "system", utc_now_iso(),
+                ),
             )
+
+            if serial_no:
+                if qty > 0:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO inv_serials (id, tenant_id, company_id, item_id, serial_no, warehouse_id, batch_no, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'in_stock', ?)",
+                        (new_id("ser"), tenant_id, company_id, item["id"], serial_no, warehouse_id, batch_no, utc_now_iso()),
+                    )
+                else:
+                    self.db.execute(
+                        "UPDATE inv_serials SET status = 'sold' WHERE tenant_id = ? AND item_id = ? AND serial_no = ?",
+                        (tenant_id, item["id"], serial_no),
+                    )
+
+            entry = self.db.fetchone("SELECT * FROM inv_stock_ledger WHERE id = ?", (lid,))
+            assert entry is not None
+
+            total_bal = self.get_stock_balance(tenant_id, company_id, item["id"])
+            if float(item["reorder_level"]) > 0 and total_bal["available"] <= float(item["reorder_level"]):
+                low_stock_event = {
+                    "item_id": item["id"], "sku": item["sku"],
+                    "available": total_bal["available"], "reorder_level": item["reorder_level"],
+                }
+
+        self.events.publish(events_schema.INVENTORY_STOCK_MOVED, entry, tenant_id=tenant_id)
+        if low_stock_event:
+            self.events.publish(events_schema.INVENTORY_STOCK_LOW, low_stock_event, tenant_id=tenant_id)
         return entry
 
     def get_stock_balance(
@@ -396,25 +407,31 @@ class InventoryService(InventoryContract):
         ref_id: str,
         actor_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        bal = self.get_stock_balance(tenant_id, company_id, item_id, warehouse_id)
-        if bal["available"] < float(qty):
-            raise ValueError(f"Insufficient ATP stock for reservation: available={bal['available']}, requested={qty}")
-        rid = new_id("res")
-        self.db.execute(
-            "INSERT INTO inv_reservations (id, tenant_id, company_id, item_id, warehouse_id, qty, ref_type, ref_id, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
-            (rid, tenant_id, company_id, bal["item_id"], warehouse_id, str(round_qty(qty)), ref_type, ref_id, utc_now_iso()),
-        )
-        row = self.db.fetchone("SELECT * FROM inv_reservations WHERE id = ?", (rid,))
-        assert row is not None
-        return row
+        with self.db.transaction(tenant_id):
+            item = self.get_item(tenant_id, item_id)
+            if not item:
+                raise KeyError(f"Item not found: {item_id}")
+            self.db.lock_row("inv_items", tenant_id, item["id"])
+            bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id)
+            if bal["available"] < float(qty):
+                raise ValueError(f"Insufficient ATP stock for reservation: available={bal['available']}, requested={qty}")
+            rid = new_id("res")
+            self.db.execute(
+                "INSERT INTO inv_reservations (id, tenant_id, company_id, item_id, warehouse_id, qty, ref_type, ref_id, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                (rid, tenant_id, company_id, item["id"], warehouse_id, str(round_qty(qty)), ref_type, ref_id, utc_now_iso()),
+            )
+            row = self.db.fetchone("SELECT * FROM inv_reservations WHERE id = ?", (rid,))
+            assert row is not None
+            return row
 
     def release_reservation(self, tenant_id: str, reservation_id: str, actor_id: Optional[str] = None) -> Dict[str, Any]:
-        self.db.execute("UPDATE inv_reservations SET status = 'released' WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
-        row = self.db.fetchone("SELECT * FROM inv_reservations WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
-        if not row:
-            raise KeyError(f"Reservation not found: {reservation_id}")
-        return row
+        with self.db.transaction(tenant_id):
+            self.db.execute("UPDATE inv_reservations SET status = 'released' WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
+            row = self.db.fetchone("SELECT * FROM inv_reservations WHERE tenant_id = ? AND id = ?", (tenant_id, reservation_id))
+            if not row:
+                raise KeyError(f"Reservation not found: {reservation_id}")
+            return row
 
     def quarantine_batch(self, tenant_id: str, company_id: str, item_id: str, batch_no: str, reason: str, actor_id: Optional[str] = None) -> Dict[str, Any]:
         item = self.get_item(tenant_id, item_id)
@@ -494,38 +511,39 @@ class InventoryService(InventoryContract):
         return row
 
     def post_cycle_count(self, tenant_id: str, company_id: str, warehouse_id: str, item_id: str, counted_qty: float, actor_id: str = "system") -> Dict[str, Any]:
-        bal = self.get_stock_balance(tenant_id, company_id, item_id, warehouse_id, include_quarantine=True)
-        sys_qty = to_decimal(bal["on_hand"])
-        cnt_qty = round_qty(counted_qty)
-        variance = cnt_qty - sys_qty
-        unit_cost = to_decimal(bal["avg_unit_cost"])
-        var_value = round_money(variance * unit_cost)
-        cid = new_id("ccnt")
-        cno = self.custom_fields.next_number(tenant_id, company_id, "CC")
-        journal_id = None
+        with self.db.transaction(tenant_id):
+            bal = self.get_stock_balance(tenant_id, company_id, item_id, warehouse_id, include_quarantine=True)
+            sys_qty = to_decimal(bal["on_hand"])
+            cnt_qty = round_qty(counted_qty)
+            variance = cnt_qty - sys_qty
+            unit_cost = to_decimal(bal["avg_unit_cost"])
+            var_value = round_money(variance * unit_cost)
+            cid = new_id("ccnt")
+            cno = self.custom_fields.next_number(tenant_id, company_id, "CC")
+            journal_id = None
 
-        if variance != 0:
-            self.record_stock_movement(
-                tenant_id, company_id, item_id, warehouse_id, float(variance),
-                unit_cost=float(unit_cost) if unit_cost > 0 else None,
-                movement_type="cycle_count", ref_type="cycle_count", ref_id=cid, actor_id=actor_id,
+            if variance != 0:
+                self.record_stock_movement(
+                    tenant_id, company_id, item_id, warehouse_id, float(variance),
+                    unit_cost=float(unit_cost) if unit_cost > 0 else None,
+                    movement_type="cycle_count", ref_type="cycle_count", ref_id=cid, actor_id=actor_id,
+                )
+                if self.finance and var_value != 0:
+                    abs_val = float(abs(var_value))
+                    if variance > 0:
+                        j_lines = [{"account_code": "1200", "debit": abs_val, "credit": 0}, {"account_code": "5100", "debit": 0, "credit": abs_val}]
+                    else:
+                        j_lines = [{"account_code": "5100", "debit": abs_val, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": abs_val}]
+                    jrn = self.finance.post_journal_entry(tenant_id, company_id, j_lines, f"Cycle Count Variance {cno}", ref_type="cycle_count", ref_id=cid, actor_id=actor_id)
+                    journal_id = jrn["id"]
+
+            self.db.execute(
+                "INSERT INTO inv_cycle_counts (id, tenant_id, company_id, count_no, warehouse_id, item_id, system_qty, counted_qty, variance_qty, variance_value, journal_id, counted_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, tenant_id, company_id, cno, warehouse_id, bal["item_id"], str(sys_qty), str(cnt_qty), str(variance), str(var_value), journal_id, actor_id, utc_now_iso()),
             )
-            if self.finance and var_value != 0:
-                abs_val = float(abs(var_value))
-                if variance > 0:
-                    j_lines = [{"account_code": "1200", "debit": abs_val, "credit": 0}, {"account_code": "5100", "debit": 0, "credit": abs_val}]
-                else:
-                    j_lines = [{"account_code": "5100", "debit": abs_val, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": abs_val}]
-                jrn = self.finance.post_journal_entry(tenant_id, company_id, j_lines, f"Cycle Count Variance {cno}", ref_type="cycle_count", ref_id=cid, actor_id=actor_id)
-                journal_id = jrn["id"]
-
-        self.db.execute(
-            "INSERT INTO inv_cycle_counts (id, tenant_id, company_id, count_no, warehouse_id, item_id, system_qty, counted_qty, variance_qty, variance_value, journal_id, counted_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (cid, tenant_id, company_id, cno, warehouse_id, bal["item_id"], str(sys_qty), str(cnt_qty), str(variance), str(var_value), journal_id, actor_id, utc_now_iso()),
-        )
-        row = self.db.fetchone("SELECT * FROM inv_cycle_counts WHERE id = ?", (cid,))
-        assert row is not None
+            row = self.db.fetchone("SELECT * FROM inv_cycle_counts WHERE id = ?", (cid,))
+            assert row is not None
         self.events.publish(events_schema.INVENTORY_CYCLE_COUNT_POSTED, row, tenant_id=tenant_id)
         return row
 
