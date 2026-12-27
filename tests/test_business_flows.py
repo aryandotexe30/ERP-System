@@ -41,6 +41,19 @@ class FlowCase(unittest.TestCase):
         return {"client_txn_id": txn, "items": [{"item_id": self.item, "qty": qty, "unit_price": 200}], **kw}
 
 
+class TestStock(FlowCase):
+    def test_stock_in_one_warehouse_and_clear_shortage(self) -> None:
+        shop = self.inv.create_warehouse(*self.k, "SHOP", "Station Road Shop")["id"]
+        self.buy(5, 100)
+        stock = lambda wh: next(i["available"] for i in self.inv.list_items(*self.k, wh) if i["id"] == self.item)
+        self.assertEqual((stock(None), stock(self.wh), stock(shop)), (5, 5, 0))
+        with self.assertRaisesRegex(ValueError, "^Only 0 PCS of Gear Wheel in Station Road Shop, 2 needed$"):
+            self.inv.record_stock_movement(*self.k, self.item, shop, -2, movement_type="sale")
+        self.order(4, reserve_stock=True)
+        with self.assertRaisesRegex(ValueError, r"^Only 1 PCS of Gear Wheel free in .*\(4 set aside for orders\), 2\.5 needed$"):
+            self.inv.reserve_stock(*self.k, self.item, self.wh, 2.5, "test", "t1")
+
+
 class TestPurchases(FlowCase):
     def test_approval_releases_or_refuses_the_order(self) -> None:
         owner = self.app.auth.create_user(self.tid, "o@t.t", "Owner", "Owner@12345", roles=["Admin"])["id"]

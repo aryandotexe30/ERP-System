@@ -178,4 +178,11 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
         """,
     ),
+    (
+        "proc_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_proc_po_lines_po_id ON proc_po_lines (tenant_id, po_id);
+        CREATE INDEX IF NOT EXISTS idx_proc_grn_lines_grn_id ON proc_grn_lines (tenant_id, grn_id);
+        """,
+    ),
 ]

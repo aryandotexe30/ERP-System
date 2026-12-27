@@ -250,4 +250,10 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE sales_rmas ADD COLUMN invoice_id TEXT;
         """,
     ),
+    (
+        "sales_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_order_lines_order_id ON sales_order_lines (tenant_id, order_id);
+        """,
+    ),
 ]

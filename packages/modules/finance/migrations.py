@@ -290,4 +290,13 @@ FINANCE_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_journals_no ON fin_journals(tenant_id, company_id, journal_no);
         """,
     ),
+    (
+        "fin_100_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_fin_journal_lines_journal_id ON fin_journal_lines (tenant_id, journal_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_ar_invoice_lines_invoice_id ON fin_ar_invoice_lines (tenant_id, invoice_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_ap_bill_lines_bill_id ON fin_ap_bill_lines (tenant_id, bill_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_payments_invoice_id ON fin_payments (tenant_id, invoice_id);
+        """,
+    ),
 ]

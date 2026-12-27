@@ -14,7 +14,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     @router.get("/api/v1/inventory/items", permission="inventory.read", tags=["Inventory"])
     def list_items(req: Request) -> Any:
-        return {"items": svc.list_items(req.tenant_id, _cid(req))}
+        return {"items": svc.list_items(req.tenant_id, _cid(req), req.query.get("warehouse_id") or None)}
 
     @router.post("/api/v1/inventory/items", permission="inventory.write", tags=["Inventory"])
     def create_item(req: Request) -> Any:

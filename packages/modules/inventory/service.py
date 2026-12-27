@@ -157,13 +157,14 @@ class InventoryService(InventoryContract):
             (tenant_id, item_id, item_id.upper(), item_id),
         )
 
-    def list_items(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+    def list_items(self, tenant_id: str, company_id: str, warehouse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Every item with its stock, in one warehouse when ``warehouse_id`` is given."""
         items = self.db.fetchall(
             "SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? ORDER BY sku ASC",
             (tenant_id, company_id),
         )
         for it in items:
-            bal = self.get_stock_balance(tenant_id, company_id, it["id"])
+            bal = self.get_stock_balance(tenant_id, company_id, it["id"], warehouse_id)
             it["on_hand"] = bal["on_hand"]
             it["reserved"] = bal["reserved"]
             it["available"] = bal["available"]
@@ -277,6 +278,22 @@ class InventoryService(InventoryContract):
             cost_acc += remaining * to_decimal(inbounds[-1]["unit_cost"])
         return round_cost(cost_acc / issue_qty)
 
+    def _shortage(self, tenant_id: str, item: Dict[str, Any], warehouse_id: str, there: Any, needed: Any, balance: Optional[Dict[str, Any]] = None) -> str:
+        """Say what is missing and where, in words a storekeeper can act on."""
+        def amount(value: Any) -> str:
+            return f"{round_qty(value).normalize():f}"
+
+        row = self.db.fetchone("SELECT name FROM inv_warehouses WHERE tenant_id = ? AND id = ?", (tenant_id, warehouse_id))
+        place = row["name"] if row else "this warehouse"
+        held = []
+        if balance and balance["reserved"]:
+            held.append(f"{amount(balance['reserved'])} set aside for orders")
+        if balance and balance["quarantined"]:
+            held.append(f"{amount(balance['quarantined'])} on quality hold")
+        reason = f" ({', '.join(held)})" if held else ""
+        free = " free" if held else ""
+        return f"Only {amount(there)} {item['uom']} of {item['name']}{free} in {place}{reason}, {amount(needed)} needed"
+
     def record_stock_movement(
         self,
         tenant_id: str,
@@ -328,12 +345,9 @@ class InventoryService(InventoryContract):
             on_hand = to_decimal(cur_bal["on_hand"])
             available = to_decimal(avail_bal["available"])
             if qty < 0 and (on_hand + qty) < 0:
-                raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, on_hand, abs(qty)))
             if qty < 0 and movement_type in ("sale", "issue") and (available + qty) < 0:
-                raise ValueError(
-                    f"Insufficient available (ATP) stock for {item['sku']} in warehouse {warehouse_id}: "
-                    f"available={available}, reserved={avail_bal['reserved']}, quarantined={avail_bal['quarantined']}, requested={abs(qty)}"
-                )
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, available, abs(qty), avail_bal))
 
             method = item.get("valuation_method", "weighted_avg")
             if unit_cost is not None:
@@ -490,7 +504,7 @@ class InventoryService(InventoryContract):
             self.db.lock_row("inv_items", tenant_id, item["id"])
             bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id)
             if bal["available"] < float(qty):
-                raise ValueError(f"Insufficient ATP stock for reservation: available={bal['available']}, requested={qty}")
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, bal["available"], qty, bal))
             rid = new_id("res")
             self.db.execute(
                 "INSERT INTO inv_reservations (id, tenant_id, company_id, item_id, warehouse_id, qty, ref_type, ref_id, status, created_at) "
@@ -644,10 +658,10 @@ class InventoryService(InventoryContract):
     def list_ledger(self, tenant_id: str, company_id: str, item_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         if item_id:
             return self.db.fetchall(
-                "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? ORDER BY created_at DESC LIMIT ?",
+                "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?",
                 (tenant_id, company_id, item_id, limit),
             )
         return self.db.fetchall(
-            "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?",
             (tenant_id, company_id, limit),
         )

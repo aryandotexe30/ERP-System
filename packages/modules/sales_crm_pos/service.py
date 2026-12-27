@@ -385,8 +385,13 @@ class SalesCRMPOSService:
 
     def list_sales_orders(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM sales_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+        lines: Dict[str, List[Dict[str, Any]]] = {}
+        for line in self.db.fetchall(
+            "SELECT l.* FROM sales_order_lines l JOIN sales_orders o ON o.id = l.order_id WHERE o.tenant_id = ? AND o.company_id = ?", (tenant_id, company_id)
+        ):
+            lines.setdefault(line["order_id"], []).append(line)
         for r in rows:
-            r["lines"] = self.db.fetchall("SELECT * FROM sales_order_lines WHERE tenant_id = ? AND order_id = ?", (tenant_id, r["id"]))
+            r["lines"] = lines.get(r["id"], [])
         return rows
 
     def _dispatch_clearance(self, tenant_id: str, company_id: str, order_id: str) -> str:
