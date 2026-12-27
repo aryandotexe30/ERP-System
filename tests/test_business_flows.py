@@ -151,6 +151,7 @@ class TestSales(FlowCase):
 
     def test_return_comes_off_the_unpaid_invoice(self) -> None:
         fin = self.app.services["finance"]
+        self.inv.record_manual_movement(*self.k, self.item, self.wh, 10, unit_cost=60, movement_type="opening")
         so = self.sales.create_sales_order(*self.k, self.cust, [{"item_id": self.item, "qty": 5, "unit_price": 100}], warehouse_id=self.wh)
         inv = self.sales.deliver_and_invoice(*self.k, so["id"], self.wh)["invoice"]
         note = self.sales.process_rma(*self.k, self.cust, self.item, self.wh, 2, order_id=so["id"])["credit_note_id"]
