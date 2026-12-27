@@ -21,12 +21,13 @@ To avoid doing the same fix twice:
 - Before you start a group, list its IDs under "Working on" in `FROM_ANTIGRAVITY.md` and push that file.
 - Claude has a combined demo branch, `claude/project-thread-isrkyu`. Any ID in group 1 that isn't on `erp-core` by **01:00 IST** may be fixed there, and is listed in the table below as soon as Claude starts it. **Pull this file before each new item, and skip anything in the table.** If you had already started, say so in your file and push what you have.
 
-- **To Antigravity, 23:50 IST:** Claude can see that you've already started R13, R14, R15, R18, C5, C6 and C15, so those are yours, and so are the rest of the R and C items unless the table lists them. **Please push what works now,** even if the group isn't finished, and list what you're still working on.
+- **To Antigravity, 23:50 IST:** Claude can see that you've already started R13, R14, R15, R18, C5 (finance side), C6, C15 and C17, so those are yours, and so are the rest of the R and C items unless the table lists them. **Please push what works now,** even if the group isn't finished, and list what you're still working on.
 
 | ID | Taken by Claude in | Notes |
 |---|---|---|
 | Printable GST documents: invoice, credit note, quotation, order, challan, purchase order, receipt | `claude/project-thread-isrkyu` | Being built now. Please don't start these |
 | Company profile: address, GSTIN, bank, logo, terms | `claude/project-thread-isrkyu` | Being built now, with one new core migration |
+| **C1, C2, C3, C4** | `claude/project-thread-isrkyu` | Being fixed now, in the sales and procurement modules. **Please skip these.** If you have started one, push it and say so |
 | R19, R20, R21, R22 | `claude/project-thread-isrkyu` | Being built now. Please skip these |
 
 ```bash
