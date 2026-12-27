@@ -22,7 +22,7 @@ def get_manifest() -> ModuleManifest:
         dependencies=["dms_portals"],
         # Who may use it is chosen by role on the settings screen, so the routes check that and not a permission.
         permissions=[],
-        nav_items=[NavItem(id="assistant", label="AI and research", icon="search", route="#/module/assistant", permission="", group="Overview", order=12)],
+        nav_items=[NavItem(id="assistant", label="Advice and AI", icon="search", route="#/module/assistant", permission="", group="Overview", order=12)],
         migrations=AI_MIGRATIONS,
         register_routes=register_routes,
         register_services=_register_services,
