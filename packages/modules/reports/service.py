@@ -224,7 +224,7 @@ class ReportsService:
             way = "TDS kept back" if p["payment_mode"] == "tds" else f"{'Received' if p['direction'] == 'inbound' else 'Paid'} by {p['payment_mode'].replace('_', ' ')}"
             what = way + (f", {p['reference']}" if p["reference"] else "")
             out.append((p["payment_date"], 1, p["created_at"], {"party_id": p["party_id"], "id": p["id"], "doc": "receipt", "no": p["payment_no"], "what": what, "amount": sign * to_decimal(p["amount"])}))
-        out.sort(key=lambda e: e[:3])
+        out.sort(key=lambda e: (*e[:3], (e[3]["amount"] < 0) == (e[1] == 0)))  # in the same second, a bill comes before its credit note
         return [{"date": e[0], **e[3]} for e in out]
 
     # ── Profit ────────────────────────────────────────────────────────────

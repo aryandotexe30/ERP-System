@@ -66,10 +66,16 @@ class PostgresAdapter(DatabaseAdapter):
         return int(getattr(self._local, "tx_depth", 0))
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
-        pg_sql = _translate_placeholders(sql)
+        # With values to fill in, the driver reads % as the start of one, so a % of our own (LIKE 'a%') is doubled.
+        pg_sql = _translate_placeholders(sql.replace("%", "%%") if params else sql)
         conn = self._conn()
         cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
-        cur.execute(pg_sql, tuple(params))
+        try:
+            cur.execute(pg_sql, tuple(params) or None)
+        except Exception:
+            if self._tx_depth() == 0:
+                conn.rollback()  # or every later statement on this connection is refused
+            raise
         if self._tx_depth() == 0:
             conn.commit()
         return cur
