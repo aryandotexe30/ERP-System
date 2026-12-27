@@ -289,15 +289,14 @@ class PortalIsolationTests(PortalCase):
             "/purchase-orders/{id}/shipments": ("po", {"ship_date": "2026-12-01", "arrival_date": "2026-12-02", "lines": [{"line_id": "LINE", "qty": 1}]}),
         }
         routes = [r for r in self.app.router.routes if r.template.startswith("/api/v1/portal") and "{id}" in r.template]
-        self.assertEqual({r.template[len("/api/v1/portal"):] for r in routes}, set(bodies))  # a new address must be added here
+        self.assertEqual({r.template[len("/api/v1/portal"):] for r in routes}, {*bodies, "/print/{type}/{id}"})  # a new address must be added here
         everyone = (self.a, self.b, self.x, self.y)
-        for route in routes:
-            path = route.template[len("/api/v1/portal"):]
-            key, body = bodies[path]
+        printed = [("GET", f"/print/{kind}/{{id}}", key, None) for kind, key in (("invoice", "invoice"), ("quotation", "quote"), ("sales_order", "order"), ("purchase_order", "po"), ("receipt", "invoice"), ("challan", "order"))]
+        for method, path, key, body in [(r.method, r.template[len("/api/v1/portal"):], *bodies.get(r.template[len("/api/v1/portal"):], ("", None))) for r in routes] + printed:
             body = json.loads(json.dumps(body).replace("LINE", self.x["line"]))
             for owner in (p for p in everyone if key in p):
                 for me in (p for p in everyone if p is not owner):
-                    status, res = self.call(route.method, "/api/v1/portal" + path.replace("{id}", owner[key]), body, me["token"], "Portal")
+                    status, res = self.call(method, "/api/v1/portal" + path.replace("{id}", owner[key]), body, me["token"], "Portal")
                     self.assertIn(status, (403, 404), (path, me["name"], owner["name"], res))
         self.assertEqual({r["status"] for r in self.app.db.fetchall("SELECT status FROM sales_quotations")}, {"sent"})
         for table, count in (("dms_po_replies", 0), ("dms_asns", 0), ("dms_portal_messages", 0), ("proc_rfq_quotes", 2)):
@@ -334,6 +333,18 @@ class PortalIsolationTests(PortalCase):
         self.portal(self.a, "GET", f"/invoices/{self.a['invoice']}", expect=404)
         with self.assertRaises(Exception):
             self.svc.portal_account("other-tenant", self.a["token"])
+
+    def test_a_printed_page_is_the_companys_own(self) -> None:
+        for me, kind, key in ((self.a, "invoice", "invoice"), (self.a, "quotation", "quote"), (self.x, "purchase_order", "po")):
+            shown = self.portal(me, "GET", f"/print/{kind}/{me[key]}")
+            self.assertTrue(shown["party"]["name"].startswith(me["name"]))
+            self.assertEqual(shown["company"]["missing"], [])
+        self.portal(self.a, "GET", f"/print/sales_order/{self.a['order']}", expect=404)
+
+    def test_a_switched_off_customer_cannot_sign_in(self) -> None:
+        self.app.db.execute("UPDATE sales_customers SET is_active = 0 WHERE id = ?", (self.a["party"],))
+        self.portal(self.a, "GET", "/home", expect=401)
+        self.portal(self.b, "GET", "/home")
 
     def test_inside_information_stays_inside(self) -> None:
         shown = json.dumps([self.portal(self.a, "GET", p) for p in self.CUSTOMER_LISTS] + [self.portal(self.x, "GET", p) for p in self.SUPPLIER_LISTS] + [self.portal(self.a, "GET", f"/invoices/{self.a['invoice']}")])
@@ -416,6 +427,11 @@ class PortalWorkTests(PortalCase):
         self.assertIn(big["id"], json.dumps(self.portal(self.a, "GET", "/quotes")))
         self.assertIn("ALPHA Ltd accepted quote", self.svc.inbox(*self.ctx, self.owner)["notifications"][-1]["subject"] + json.dumps(self.svc.inbox(*self.ctx, self.owner)["notifications"]))
 
+    def test_an_old_quote_cannot_be_accepted(self) -> None:
+        self.app.db.execute("UPDATE sales_quotations SET valid_until = '2020-01-01' WHERE id = ?", (self.a["quote"],))
+        self.assertEqual(self.portal(self.a, "GET", "/quotes")["quotes"][0]["status"], "expired")
+        self.portal(self.a, "POST", f"/quotes/{self.a['quote']}/reply", {"response": "accepted"}, 400)
+
     def test_help_requests_go_back_and_forth(self) -> None:
         self.svc.answer_request(*self.ctx, self.owner, self.a["ticket"], {"text": "On it", "close": True})
         seen = self.portal(self.a, "GET", f"/tickets/{self.a['ticket']}")
@@ -432,7 +448,7 @@ class PortalWorkTests(PortalCase):
         self.assertNotIn("internal_note", res)
 
     def test_unapproved_orders_stay_hidden(self) -> None:
-        po = self.proc.create_po(*self.ctx, self.x["party"], [{"item_id": self.item, "qty": 100000, "unit_cost": 10}], actor_id=self.owner.id)
+        po = self.proc.create_po(*self.ctx, self.x["party"], [{"item_id": self.item, "qty": 100000, "unit_cost": 10}])
         self.assertEqual(po["status"], "pending_approval")
         self.assertNotIn(po["id"], json.dumps(self.portal(self.x, "GET", "/purchase-orders")))
         self.portal(self.x, "POST", f"/purchase-orders/{po['id']}/reply", {"response": "accepted"}, 404)

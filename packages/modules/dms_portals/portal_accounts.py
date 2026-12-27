@@ -77,6 +77,8 @@ class PortalAccountsMixin(ListenersMixin):
             party = self._parties(tid, cid, kind).get(text(data["party_id"]))
             if not party:
                 raise KeyError(f"{kind.capitalize()} not found")
+            if not int(party.get("is_active", 1)):
+                raise ValueError(f"{party['name']} is switched off. Switch it on again first")
             if self._row("dms_portal_accounts", tid, email=email):
                 raise ValueError("That email already has a portal login. Use another email, or send a new link from the list")
             row = {"id": new_id("pacc"), "tenant_id": tid, "company_id": cid, "kind": kind, "party_id": party["id"], "full_name": text(data["full_name"], 120), "email": email,
@@ -116,11 +118,11 @@ class PortalAccountsMixin(ListenersMixin):
 
     # ── Signing in, by outsiders ───────────────────────────────────────────
     def _account_open(self, row: Optional[Dict[str, Any]]) -> Optional[PortalAccount]:
-        """The account, if its portal is on and its customer or supplier still exists."""
+        """The account, if its portal is on and its customer or supplier is still active."""
         if not row or row["status"] == "disabled":
             return None
         party = self._parties(row["tenant_id"], row["company_id"], row["kind"]).get(row["party_id"])
-        if not party or not self.portal_settings(row["tenant_id"], row["company_id"])[f"{row['kind']}_on"]:
+        if not party or not int(party.get("is_active", 1)) or not self.portal_settings(row["tenant_id"], row["company_id"])[f"{row['kind']}_on"]:
             return None
         return PortalAccount(row, party)
 

@@ -95,6 +95,16 @@ class PortalViewsMixin(PortalAccountsMixin):
         self._log(me.tenant_id, me.actor, "document_opened", "dms_document", doc["id"])
         return {k: v for k, v in self._file(me.tenant_id, doc).items() if k != "version"}
 
+    def portal_print(self, me: PortalAccount, doc_type: str, record_id: str) -> Dict[str, Any]:
+        """The same printed page the company sends, for a record this account may already see."""
+        lists = {("customer", "quotation"): self.customer_quotes, ("customer", "invoice"): self.customer_invoices, ("supplier", "purchase_order"): self.supplier_orders}
+        printer, own = self.services.get("documents"), lists.get((me.kind, doc_type))
+        if not printer or not own or not any(r["id"] == record_id for r in own(me)):
+            raise KeyError("Not found")
+        doc = printer.build(me.tenant_id, me.company_id, doc_type, record_id)
+        doc["company"] = {**{k: v for k, v in doc["company"].items() if k not in ("id", "missing")}, "missing": []}  # what is still to be filled in is for staff
+        return {**doc, "einvoice_pending": False}
+
     # ── Customer: quotes ───────────────────────────────────────────────────
     def _quote(self, me: PortalAccount, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if row["status"] == "draft":
@@ -106,7 +116,9 @@ class PortalViewsMixin(PortalAccountsMixin):
         reply = self._row("dms_quote_replies", me.tenant_id, quote_id=row["id"], customer_id=me.party_id)
         lines = [only(l, "description", "qty", "unit_price", "tax_rate", "line_total") for l in json.loads(row["lines_json"])]
         status = reply["response"] if reply and row["status"] in ("sent", "accepted", "rejected") else row["status"]
-        return {**only(row, "id", "quote_no", "created_at", "subtotal", "discount_pct", "tax_total", "grand_total"), "status": status, "lines": lines, "can_reply": status == "sent",
+        if status == "sent" and row.get("valid_until") and row["valid_until"] < dt.date.today().isoformat():
+            status = "expired"
+        return {**only(row, "id", "quote_no", "created_at", "subtotal", "discount_pct", "tax_total", "grand_total"), "valid_until": row.get("valid_until"), "status": status, "lines": lines, "can_reply": status == "sent",
                 "reply": only(reply, "response", "replied_by", "note", "created_at") if reply else None}
 
     def customer_quotes(self, me: PortalAccount) -> List[Dict[str, Any]]:
@@ -123,7 +135,7 @@ class PortalViewsMixin(PortalAccountsMixin):
             if not quote:
                 raise KeyError("Not found")
             if not quote["can_reply"]:
-                raise ValueError("This quote has already been answered")
+                raise ValueError("This quote is no longer valid. Ask us for a new one" if quote["status"] == "expired" else "This quote has already been answered")
             note = text(data.get("note"), 1000)
             self._insert("dms_quote_replies", {"tenant_id": me.tenant_id, "company_id": me.company_id, "quote_id": row["id"], "customer_id": me.party_id, "response": response, "replied_by": me.name,
                                                "note": note, "created_at": utc_now_iso()})

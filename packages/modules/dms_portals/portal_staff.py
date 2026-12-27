@@ -62,14 +62,15 @@ class PortalStaffMixin(PortalViewsMixin):
     def _open_receipts(self, tid: str, cid: str, po_id: str) -> List[Dict[str, Any]]:
         """Goods received for the order that have no bill yet, with what we expect to be charged."""
         billed = {b["grn_id"] for b in self._rows("fin_ap_bills", tid, company_id=cid, po_id=po_id) if b["status"] != "cancelled"}
-        rates = {l["item_id"]: to_decimal(l["tax_rate"]) for l in self._rows("proc_po_lines", tid, po_id=po_id)}
+        lines = self._rows("proc_po_lines", tid, po_id=po_id)
+        rates = {l[key]: to_decimal(l["tax_rate"]) for key in ("item_id", "id") for l in lines}  # receipts from before part deliveries name only the item
         out = []
         for grn in self._rows("proc_grns", tid, "created_at", company_id=cid, po_id=po_id):
             if grn["id"] not in billed:
                 total = Decimal("0")
                 for line in self._rows("proc_grn_lines", tid, grn_id=grn["id"]):
                     base = round_money(to_decimal(line["qty_received"]) * to_decimal(line["unit_cost"]))
-                    total += base + round_money(base * rates.get(line["item_id"], Decimal("18")) / 100)
+                    total += base + round_money(base * rates.get(line.get("po_line_id") or line["item_id"], Decimal("18")) / 100)
                 out.append({"id": grn["id"], "grn_no": grn["grn_no"], "receipt_date": grn["receipt_date"], "expected": float(total)})
         return out
 

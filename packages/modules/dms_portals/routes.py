@@ -149,6 +149,7 @@ def _portal_routes(router: Router, svc: DocumentsPortalsService) -> None:
     get("/orders", lambda me, r: {"orders": svc.customer_orders(me)})
     get("/invoices", lambda me, r: {"invoices": svc.customer_invoices(me)})
     get("/invoices/{id}", lambda me, r: svc.customer_invoice(me, r.path_params["id"]))
+    get("/print/{type}/{id}", lambda me, r: svc.portal_print(me, r.path_params["type"], r.path_params["id"]))
     get("/statement", lambda me, r: svc.customer_statement(me, r.query.get("from", ""), r.query.get("to", "")))
     get("/tickets", lambda me, r: {"tickets": svc.customer_tickets(me)})
     post("/tickets", lambda me, i, d: svc.raise_ticket(me, d))

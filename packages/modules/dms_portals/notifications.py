@@ -23,7 +23,7 @@ NOTICES: Dict[str, Notice] = {
     "approval_decided": Notice("Your request is approved or rejected", "", True, "{summary}: {decision}", "{comment}"),
     "stock_low": Notice("An item is running low", "inventory.write", True, "{item} is running low", "{available} left. The reorder level is {reorder_level}."),
     "quality_failed": Notice("A quality check fails", "qms.approve", True, "Quality check {number} failed", "{rejected} rejected"),
-    "ticket_created": Notice("A new support ticket", "cmms.write", True, "New ticket: {subject}", ""),
+    "ticket_created": Notice("A new support ticket", "cmms.ticket", True, "New ticket: {subject}", ""),
     "payment_received": Notice("A customer pays", "finance.write", True, "{amount} received", "{party}, {number}"),
     "order_confirmed": Notice("A new sales order", "sales.write", False, "New order {number} from {party}", "{amount}"),
     "goods_received": Notice("Goods arrive", "procurement.write", False, "Goods received: {number}", ""),

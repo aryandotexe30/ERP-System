@@ -16,7 +16,7 @@ class RecordType(NamedTuple):
 
 BUILT_IN: Dict[str, RecordType] = {
     "sales_order": RecordType("Sales order", "sales_orders", "order_no", "customer_name", "sales.read", "#/sales/orders?q={no}"),
-    "quotation": RecordType("Quotation", "sales_quotations", "quote_no", "customer_name", "sales.read", "#/sales/orders"),
+    "quotation": RecordType("Quotation", "sales_quotations", "quote_no", "customer_name", "sales.read", "#/sales/quotes?q={no}"),
     "customer": RecordType("Customer", "sales_customers", "code", "name", "sales.read", "#/sales/customers?q={no}"),
     "lead": RecordType("Enquiry", "sales_leads", "name", "company_name", "sales.read", "#/sales/enquiries?q={no}"),
     "invoice": RecordType("Invoice", "fin_ar_invoices", "invoice_no", "customer_name", "finance.read", "#/finance/invoices?q={no}"),
