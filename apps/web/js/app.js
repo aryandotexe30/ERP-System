@@ -1,4 +1,4 @@
-import { api, clearAuth, setAuth, state, toast } from "./api.js";
+import { api, clearAuth, escapeHtml, setAuth, state, toast } from "./api.js";
 import { renderDashboard } from "./views_dashboard.js";
 import { renderFinance } from "./views_finance.js";
 import { renderInventory } from "./views_inventory.js";
@@ -38,7 +38,7 @@ async function navigate(route) {
     }
     await renderDashboard(root);
   } catch (err) {
-    root.innerHTML = `<div class="error-box">Failed to load view: ${err.message}</div>`;
+    root.innerHTML = `<div class="error-box">Failed to load view: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -52,7 +52,7 @@ function buildSidebar(items) {
   }
   groups["Platform"] = [{ id: "admin", label: "Admin & Control Plane", route: "#/admin" }];
   nav.innerHTML = Object.entries(groups)
-    .map(([g, list]) => `<div class="nav-group">${g}</div>` + list.map((it) => `<button class="nav-item" data-route="${it.route}">${it.label}</button>`).join(""))
+    .map(([g, list]) => `<div class="nav-group">${escapeHtml(g)}</div>` + list.map((it) => `<button class="nav-item" data-route="${escapeHtml(it.route)}">${escapeHtml(it.label)}</button>`).join(""))
     .join("");
   nav.querySelectorAll(".nav-item").forEach((btn) => (btn.onclick = () => navigate(btn.dataset.route)));
 }

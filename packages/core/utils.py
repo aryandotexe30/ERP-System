@@ -10,6 +10,7 @@ decimal.getcontext().prec = 28
 ZERO = Decimal("0.00")
 MONEY_QUANT = Decimal("0.01")
 QTY_QUANT = Decimal("0.0001")
+COST_QUANT = Decimal("0.000001")
 
 
 def new_id(prefix: str = "") -> str:
@@ -41,9 +42,17 @@ def round_qty(value: Any) -> Decimal:
     return to_decimal(value).quantize(QTY_QUANT, rounding=ROUND_HALF_UP)
 
 
+def round_cost(value: Any) -> Decimal:
+    return to_decimal(value).quantize(COST_QUANT, rounding=ROUND_HALF_UP)
+
+
 def money_float(value: Any) -> float:
     return float(round_money(value))
 
 
 def qty_float(value: Any) -> float:
     return float(round_qty(value))
+
+
+def cost_float(value: Any) -> float:
+    return float(round_cost(value))

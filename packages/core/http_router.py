@@ -52,6 +52,7 @@ class Route:
     require_auth: bool = True
     tags: List[str] = field(default_factory=list)
     summary: str = ""
+    module_id: Optional[str] = None
 
 
 class Router:

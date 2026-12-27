@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
@@ -45,23 +46,41 @@ class PostgresAdapter(DatabaseAdapter):
             ) from exc
         self._psycopg2 = psycopg2
         self._extras = psycopg2.extras
-        self._conn = psycopg2.connect(database_url)
-        self._tx_depth = 0
+        self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._all_conns: List[Any] = []
+        # Verify connectivity eagerly on startup
+        self._conn()
+
+    def _conn(self) -> Any:
+        conn = getattr(self._local, "conn", None)
+        if conn is None or getattr(conn, "closed", 0):
+            conn = self._psycopg2.connect(self.database_url)
+            self._local.conn = conn
+            self._local.tx_depth = 0
+            with self._conns_lock:
+                self._all_conns.append(conn)
+        return conn
+
+    def _tx_depth(self) -> int:
+        return int(getattr(self._local, "tx_depth", 0))
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         pg_sql = _translate_placeholders(sql)
-        cur = self._conn.cursor(cursor_factory=self._extras.RealDictCursor)
+        conn = self._conn()
+        cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
         cur.execute(pg_sql, tuple(params))
-        if self._tx_depth == 0:
-            self._conn.commit()
+        if self._tx_depth() == 0:
+            conn.commit()
         return cur
 
     def executescript(self, script: str) -> None:
+        conn = self._conn()
         statements = [s.strip() for s in script.split(";") if s.strip()]
-        cur = self._conn.cursor()
+        cur = conn.cursor()
         for stmt in statements:
             cur.execute(_translate_placeholders(stmt))
-        self._conn.commit()
+        conn.commit()
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         cur = self.execute(sql, params)
@@ -88,37 +107,42 @@ class PostgresAdapter(DatabaseAdapter):
 
     @contextmanager
     def transaction(self, tenant_id: Optional[str] = None) -> Iterator[None]:
-        if self._tx_depth > 0:
+        conn = self._conn()
+        depth = self._tx_depth()
+        if depth > 0:
             if tenant_id:
                 self.ensure_tenant_rls_context(tenant_id)
-            self._tx_depth += 1
+            self._local.tx_depth = depth + 1
             try:
                 yield
             finally:
-                self._tx_depth -= 1
+                self._local.tx_depth = depth
             return
-        self._tx_depth = 1
+        self._local.tx_depth = 1
         try:
             if tenant_id:
                 self.ensure_tenant_rls_context(tenant_id)
             yield
-            self._conn.commit()
+            conn.commit()
         except Exception:
-            self._conn.rollback()
+            conn.rollback()
             raise
         finally:
-            self._tx_depth = 0
+            self._local.tx_depth = 0
 
     def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
         safe_table = table.replace('"', '""')
-        cur = self._conn.cursor()
-        cur.execute(
-            f'SELECT id FROM "{safe_table}" WHERE tenant_id = %s AND id = %s FOR UPDATE',
-            (tenant_id, row_id),
-        )
+        cur = self._conn().cursor()
+        if table == "core_tenants":
+            cur.execute(f'SELECT id FROM "{safe_table}" WHERE id = %s FOR UPDATE', (row_id,))
+        else:
+            cur.execute(
+                f'SELECT id FROM "{safe_table}" WHERE tenant_id = %s AND id = %s FOR UPDATE',
+                (tenant_id, row_id),
+            )
 
     def ensure_tenant_rls_context(self, tenant_id: str) -> None:
-        cur = self._conn.cursor()
+        cur = self._conn().cursor()
         cur.execute("SELECT set_config('app.current_tenant_id', %s, true)", (tenant_id,))
 
     def backup_to(self, destination_path: str) -> str:
@@ -128,11 +152,19 @@ class PostgresAdapter(DatabaseAdapter):
             text=True,
         )
         if res.returncode != 0:
-            # Fallback logical JSON snapshot if pg_dump is unavailable
             snapshot = {t: self.fetchall(f'SELECT * FROM "{t}"') for t in self.list_tables()}
             with open(destination_path, "w", encoding="utf-8") as fh:
                 json.dump(snapshot, fh, default=str)
         return destination_path
 
     def close(self) -> None:
-        self._conn.close()
+        with self._conns_lock:
+            for conn in self._all_conns:
+                try:
+                    if not getattr(conn, "closed", 0):
+                        conn.close()
+                except Exception:
+                    pass
+            self._all_conns.clear()
+        self._local.conn = None
+        self._local.tx_depth = 0

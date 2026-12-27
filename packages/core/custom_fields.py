@@ -28,8 +28,10 @@ class CustomFieldService:
     ) -> Dict[str, Any]:
         fid = new_id("cf")
         self.db.execute(
-            "INSERT OR REPLACE INTO core_custom_fields (id, tenant_id, entity_type, field_key, label, field_type, options_json, required, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO core_custom_fields (id, tenant_id, entity_type, field_key, label, field_type, options_json, required, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(tenant_id, entity_type, field_key) DO UPDATE SET "
+            "label = excluded.label, field_type = excluded.field_type, options_json = excluded.options_json, required = excluded.required",
             (fid, tenant_id, entity_type, field_key, label, field_type, json.dumps(options or []), 1 if required else 0, utc_now_iso()),
         )
         row = self.db.fetchone(
@@ -56,8 +58,10 @@ class CustomFieldService:
         now = utc_now_iso()
         for key, val in values.items():
             self.db.execute(
-                "INSERT OR REPLACE INTO core_custom_values (tenant_id, entity_type, entity_id, field_key, value_json, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO core_custom_values (tenant_id, entity_type, entity_id, field_key, value_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(tenant_id, entity_type, entity_id, field_key) DO UPDATE SET "
+                "value_json = excluded.value_json, updated_at = excluded.updated_at",
                 (tenant_id, entity_type, entity_id, key, json.dumps(val), now),
             )
         return self.get_values(tenant_id, entity_type, entity_id)
@@ -72,23 +76,25 @@ class CustomFieldService:
     def next_number(self, tenant_id: str, company_id: str, series_key: str, prefix: Optional[str] = None, padding: int = 4) -> str:
         year = dt.date.today().year
         default_prefix = prefix or f"{series_key.upper()}-{year}-"
-        row = self.db.fetchone(
-            "SELECT prefix, padding, next_value FROM core_number_series WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
-            (tenant_id, company_id, series_key),
-        )
-        if not row:
-            self.db.execute(
-                "INSERT INTO core_number_series (tenant_id, company_id, series_key, prefix, padding, next_value) "
-                "VALUES (?, ?, ?, ?, ?, 2)",
-                (tenant_id, company_id, series_key, default_prefix, padding),
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("core_tenants", tenant_id, tenant_id)
+            row = self.db.fetchone(
+                "SELECT prefix, padding, next_value FROM core_number_series WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
+                (tenant_id, company_id, series_key),
             )
-            return f"{default_prefix}{str(1).zfill(padding)}"
-        val = int(row["next_value"])
-        self.db.execute(
-            "UPDATE core_number_series SET next_value = ? WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
-            (val + 1, tenant_id, company_id, series_key),
-        )
-        return f"{row['prefix']}{str(val).zfill(int(row['padding']))}"
+            if not row:
+                self.db.execute(
+                    "INSERT INTO core_number_series (tenant_id, company_id, series_key, prefix, padding, next_value) "
+                    "VALUES (?, ?, ?, ?, ?, 2)",
+                    (tenant_id, company_id, series_key, default_prefix, padding),
+                )
+                return f"{default_prefix}{str(1).zfill(padding)}"
+            val = int(row["next_value"])
+            self.db.execute(
+                "UPDATE core_number_series SET next_value = ? WHERE tenant_id = ? AND company_id = ? AND series_key = ?",
+                (val + 1, tenant_id, company_id, series_key),
+            )
+            return f"{row['prefix']}{str(val).zfill(int(row['padding']))}"
 
     def save_print_template(self, tenant_id: str, entity_type: str, name: str, html_template: str, is_default: bool = True) -> Dict[str, Any]:
         tid = new_id("tpl")
