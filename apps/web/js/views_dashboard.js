@@ -1,6 +1,6 @@
 import { can, state } from "./api.js";
 import { barChart, button, card, columnChart, date, daysUntil, empty, html, icon, meter, money, qty, rupees, rupeesShort, screens, statement, table } from "./ui.js";
-import { isCredit, payInvoice, remindLink } from "./views_finance.js";
+import { isCredit, payInvoice, remindLink, taxDue } from "./views_finance.js";
 
 const AGES = [["current", "Not due yet"], ["1_30", "1 to 30 days late"], ["31_60", "31 to 60 days"], ["61_90", "61 to 90 days"], ["90_plus", "Over 90 days"]];
 const ages = (buckets) => AGES.map(([key, label]) => ({ label, value: buckets[key] || 0, late: key !== "current" }));
@@ -28,7 +28,7 @@ function todos({ cockpit, invoices, bills, approvals, customers, profile }) {
     list.push(["danger", "clock", html`${inv.customer_name} owes you <b>${rupees(inv.balance_due)}</b>`, `${inv.invoice_no}, ${-daysUntil(inv.due_date)} days late`,
       html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}Remind</a>`}${can("finance.write") && button("Record payment", "pay", { id: inv.id }, "primary")}`]);
   }
-  if (late.length > 3) list.push(["danger", "clock", `${late.length - 3} more late invoices`, "", html`<a class="btn sm" href="#/finance/invoices">See all</a>`]);
+  if (late.length > 3) list.push(["danger", "clock", `${late.length - 3} more late ${late.length === 4 ? "invoice" : "invoices"}`, "", html`<a class="btn sm" href="#/finance/invoices">See all</a>`]);
   const owed = bills.filter((b) => b.balance_due > 0 && !isCredit(b) && daysUntil(b.due_date) <= 7);
   if (owed.length) list.push(["warn", "wallet", html`<b>${rupees(owed.reduce((s, b) => s + b.balance_due, 0))}</b> to pay suppliers this week`, owed.map((b) => b.vendor_name).slice(0, 3).join(", "), html`<a class="btn sm" href="#/finance/bills">See bills</a>`]);
   if (approvals.length) list.push(["info", "check", `${approvals.length} ${approvals.length === 1 ? "request needs" : "requests need"} your approval`, approvals[0].summary, html`<a class="btn sm" href="#/admin/approvals">Review</a>`]);
@@ -106,7 +106,8 @@ async function home(view) {
     out.innerHTML = html`<div class="answer muted">Looking…</div>`;
     try {
       const res = await view.post("/api/v1/ai/copilot", { question });
-      out.innerHTML = html`<div class="answer">${answer(res)}</div>`;
+      const books = res.intent === "gst_summary" ? await view.maybe("/api/v1/finance/reports/trial-balance") : null;
+      out.innerHTML = html`<div class="answer">${answer(res, books)}</div>`;
     } catch (err) {
       out.innerHTML = html`<div class="answer"><div class="error-box">${err.message}</div></div>`;
     }
@@ -116,7 +117,7 @@ async function home(view) {
 }
 
 /** Say the answer in words and a small table instead of raw data. */
-function answer({ intent, data, summary }) {
+function answer({ intent, data, summary }, books) {
   switch (intent) {
     case "ar_overdue": {
       const rows = data.top_overdue;
@@ -127,9 +128,10 @@ function answer({ intent, data, summary }) {
       return html`<p>${data.items.length ? `${data.items.length} ${data.items.length === 1 ? "item is" : "items are"} at or below the reorder level.` : "Every item is above its reorder level."}</p>
         ${data.items.map((i) => html`<div class="mb-12"><div class="row between"><span>${i.name}</span><span>${qty(i.available)} of ${qty(i.reorder_level)}</span></div>${meter(i.available, i.reorder_level, true)}</div>`)}`;
     case "gst_summary": {
-      const due = data.gstr3b_net_payable;
+      const due = books ? taxDue(books).gst : data.gstr3b_net_payable;
+      const paid = data.gstr3b_net_payable - due;
       return html`<p>${due > 0 ? `GST to pay is ${rupees(due)}.` : `No GST to pay. You have ${rupees(-due)} of credit to carry forward.`}</p>
-        ${statement([["GST on sales", data.gstr1_outward_supplies.total_output_tax], ["Less GST on purchases", -data.gstr2b_itc.eligible_itc], [due > 0 ? "To pay" : "Credit", Math.abs(due), "total"]], rupees)}`;
+        ${statement([["GST on sales", data.gstr1_outward_supplies.total_output_tax], ["Less GST on purchases", -data.gstr2b_itc.eligible_itc], Math.abs(paid) > 0.004 && ["Less paid already", -paid], [due > 0 ? "To pay" : "Credit", Math.abs(due), "total"]], rupees)}`;
     }
     case "financial_statements": {
       const pl = data.profit_and_loss;

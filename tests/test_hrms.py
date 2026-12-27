@@ -180,6 +180,7 @@ class PeopleTest(HRCase):
         mine, other = self.employee("Mine"), self.employee("Other")
         got = self.hr.link_login(*self.ctx, mine, {"email": "mine@example.com"}, self.actor)
         self.assertTrue(got["temporary_password"])
+        self.assertEqual(self.call("mine@example.com", "GET", "/me")[0], 403)  # not before choosing a password
         login = next(u for u in self.auth.list_users(self.tid) if u["email"] == "mine@example.com")
         self.auth.change_password(self.tid, login["id"], got["temporary_password"], "Own-Passw0rd!")
         run = self.run_month(self.last_month)
