@@ -582,15 +582,19 @@ class ProcurementService(PurchaseRequestsMixin):
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (lcid, tenant_id, company_id, grn_id, str(round_money(freight_cost)), str(round_money(customs_duty)), str(round_money(insurance_cost)), str(round_money(other_charges)), str(total), hs_code, lc_reference, utc_now_iso()),
             )
+            on_stock = Decimal("0.00")
             for a in allocations:
                 if a["allocated_cost"] > 0 and hasattr(self.inventory, "apply_landed_cost_to_stock"):
-                    self.inventory.apply_landed_cost_to_stock(  # type: ignore[attr-defined]
+                    added = self.inventory.apply_landed_cost_to_stock(  # type: ignore[attr-defined]
                         tenant_id, company_id, a["item_id"], grn["warehouse_id"],
                         a["allocated_cost"], a["qty_received"], grn_id, lcid, actor_id=actor_id,
                     )
+                    on_stock += to_decimal(added["total_value"])
+            # Goods already sold can't carry the cost any more, so their share is a cost of sales
+            shares = [("1200", on_stock, ""), ("5000", total - on_stock, ", goods already sold")]
             bill = self.finance.create_ap_bill(
                 tenant_id, company_id, lc_vendor_id, vnd_name,
-                [{"description": f"Landed Cost Allocation for GRN {grn['grn_no']}", "qty": 1, "unit_cost": float(total), "tax_rate": 0.0, "account_code": "1200"}],
+                [{"description": f"Landed Cost Allocation for GRN {grn['grn_no']}{what}", "qty": 1, "unit_cost": float(cost), "tax_rate": 0.0, "account_code": code} for code, cost, what in shares if cost > 0],
                 vendor_invoice_no=lc_reference or f"LC-{grn['grn_no']}",
                 ref_type="landed_cost", ref_id=lcid, actor_id=actor_id,
             )

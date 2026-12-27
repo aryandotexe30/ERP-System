@@ -97,7 +97,8 @@ class CarryOutMixin(OrdersMixin):
                 if qty > 0:
                     lines.append({"item_id": p["item"]["id"], "description": p["item"]["name"], "qty": qty, "unit_price": p["rate"], "promised_date": day})
                     held.append(now)
-        sale = self.sales.create_sales_order(tid, cid, order["customer_id"], lines, warehouse_id=main, reserve_stock=False, actor_id=order["created_by"] if automatic else actor)
+        sale = self.sales.create_sales_order(tid, cid, order["customer_id"], lines, warehouse_id=main, reserve_stock=False, actor_id=order["created_by"] if automatic else actor,
+                                             customer_po_no=order["po_number"], customer_po_date=order["po_date"])
         self._link(tid, oid, "sales_order", sale["id"], sale["order_no"], f"Sales order for {sale['customer_name']}")
         # Each saved line takes its share of the stock the plan set aside for its item and date.
         share: Dict[Any, float] = {}

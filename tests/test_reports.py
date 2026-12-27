@@ -49,6 +49,22 @@ class TestReports(FlowCase):
         with self.assertRaisesRegex(ValueError, "before the first"):
             self.rep.gst(*self.k, "2026-02-01", "2026-01-01")
 
+    def test_every_paisa_of_gst_is_the_same_everywhere(self) -> None:
+        for n in range(12):
+            lines = [{"description": f"Part {i}", "hsn_sac": f"84{i}0", "qty": n + 1.5, "unit_price": 33.37 + 7.01 * i + n, "discount_amount": 0.33 * n, "tax_rate": rate} for i, rate in enumerate((5, 18, 12, 18))]
+            inv = self.fin.create_ar_invoice(*self.k, self.cust, "Customer", lines, company_state="27", place_of_supply="29" if n % 4 == 0 else "27")
+            paper = self.app.services["documents"].build(*self.k, "invoice", inv["id"])
+            self.assertEqual(paper["totals"]["grand"], float(inv["grand_total"]))
+            for tax in ("cgst", "sgst", "igst"):
+                self.assertEqual(round(sum(r[tax] for r in paper["tax_summary"]), 2), float(inv[f"{tax}_total"]))
+        gst = self.rep.gst(*self.k, *SPAN)
+        for tax, account in (("cgst", "2110"), ("sgst", "2120"), ("igst", "2130")):
+            for part in ("hsn", "consumers"):
+                self.assertEqual(round(sum(r[tax] for r in gst[part]), 2), gst["sales"][tax])
+            self.assertEqual(abs(self.balance(account)), gst["sales"][tax])
+        self.fin.post_journal_entry(*self.k, [{"account_code": "1300", "debit": 90}, {"account_code": "1000", "credit": 90}], "Tyres", ref_type="fleet_expense")
+        self.assertEqual(self.rep.gst(*self.k, *SPAN)["purchases"], {"taxable": 0, "credit": 0, "unbilled": 90})
+
     def test_bringing_in_a_business(self) -> None:
         def load(kind, text, **kw):
             return self.load.save(*self.k, kind, "f.csv", b64(text), **kw)
