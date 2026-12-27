@@ -261,5 +261,12 @@ CORE_MIGRATIONS: List[Tuple[str, str]] = [
             is_active INTEGER NOT NULL DEFAULT 1
         );
         """,
-    )
+    ),
+    (
+        "core_002_hardening",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_core_audit_tenant_seq ON core_audit_logs(tenant_id, seq);
+        ALTER TABLE core_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]

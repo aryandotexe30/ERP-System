@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from packages.core.utils import new_id, round_money, round_qty, to_decimal, today_iso, utc_now_iso
+from packages.core.utils import new_id, round_cost, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
 ZERO = Decimal("0")
 
@@ -12,7 +12,7 @@ ZERO = Decimal("0")
 ACC_INVENTORY = "1200"
 ACC_UNBILLED = "2010"
 ACC_WIP = "1210"
-ACC_VARIANCE = "5200"
+ACC_VARIANCE = "5220"
 ACC_ABSORBED = "5300"
 MFG_ACCOUNTS = [
     (ACC_WIP, "Work in Progress", "asset"),
@@ -230,6 +230,6 @@ class ManufacturingBase:
 
 __all__ = [
     "ACC_ABSORBED", "ACC_INVENTORY", "ACC_UNBILLED", "ACC_VARIANCE", "ACC_WIP", "ManufacturingBase", "ZERO",
-    "choice", "iso_date", "new_id", "number", "positive", "positive_qty", "present", "required", "round_money",
+    "choice", "iso_date", "new_id", "number", "positive", "positive_qty", "present", "required", "round_cost", "round_money",
     "round_qty", "to_decimal", "today_iso",
 ]

@@ -1,4 +1,4 @@
-import { api, fmtMoney, toast } from "./api.js";
+import { api, escapeHtml, fmtMoney, toast } from "./api.js";
 
 export async function renderDashboard(root) {
   const cockpit = await api("/api/v1/bi/cockpit?role=ceo");
@@ -43,7 +43,7 @@ export async function renderDashboard(root) {
         <table>
           <thead><tr><th>Bucket</th><th>Amount</th></tr></thead>
           <tbody>
-            ${Object.entries(cockpit.ar_aging).map(([b, v]) => `<tr><td>${b}</td><td>${fmtMoney(v)}</td></tr>`).join("")}
+            ${Object.entries(cockpit.ar_aging).map(([b, v]) => `<tr><td>${escapeHtml(b)}</td><td>${fmtMoney(v)}</td></tr>`).join("")}
           </tbody>
         </table>
         <h3 class="mt-16">Low Stock Items (${cockpit.low_stock_items.length})</h3>
@@ -52,7 +52,7 @@ export async function renderDashboard(root) {
             <thead><tr><th>SKU</th><th>Name</th><th>Available</th><th>Reorder</th></tr></thead>
             <tbody>
               ${cockpit.low_stock_items.length
-                ? cockpit.low_stock_items.map((it) => `<tr><td>${it.sku}</td><td>${it.name}</td><td>${it.available}</td><td>${it.reorder_level}</td></tr>`).join("")
+                ? cockpit.low_stock_items.map((it) => `<tr><td>${escapeHtml(it.sku)}</td><td>${escapeHtml(it.name)}</td><td>${escapeHtml(it.available)}</td><td>${escapeHtml(it.reorder_level)}</td></tr>`).join("")
                 : `<tr><td colspan="4" class="muted">All SKUs healthy</td></tr>`}
             </tbody>
           </table>

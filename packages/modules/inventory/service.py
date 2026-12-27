@@ -12,7 +12,7 @@ from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
-from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, utc_now_iso
+from packages.core.utils import cost_float, money_float, new_id, qty_float, round_cost, round_money, round_qty, to_decimal, utc_now_iso
 
 DEFAULT_UOMS = [
     ("PCS", "Pieces"),
@@ -46,15 +46,22 @@ class InventoryService(InventoryContract):
 
     def _seed_uoms(self) -> None:
         for code, name in DEFAULT_UOMS:
-            self.db.execute("INSERT OR IGNORE INTO inv_uoms (code, name) VALUES (?, ?)", (code, name))
+            self.db.execute(
+                "INSERT INTO inv_uoms (code, name) VALUES (?, ?) ON CONFLICT(code) DO NOTHING",
+                (code, name),
+            )
 
     def set_uom_conversion(self, tenant_id: str, from_uom: str, to_uom: str, factor: float) -> Dict[str, Any]:
         cid = new_id("uomc")
         self.db.execute(
-            "INSERT OR REPLACE INTO inv_uom_conversions (id, tenant_id, from_uom, to_uom, factor) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO inv_uom_conversions (id, tenant_id, from_uom, to_uom, factor) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(tenant_id, from_uom, to_uom) DO UPDATE SET factor = excluded.factor",
             (cid, tenant_id, from_uom.upper(), to_uom.upper(), str(to_decimal(factor))),
         )
-        row = self.db.fetchone("SELECT * FROM inv_uom_conversions WHERE id = ?", (cid,))
+        row = self.db.fetchone(
+            "SELECT * FROM inv_uom_conversions WHERE tenant_id = ? AND from_uom = ? AND to_uom = ?",
+            (tenant_id, from_uom.upper(), to_uom.upper()),
+        )
         assert row is not None
         return row
 
@@ -106,7 +113,7 @@ class InventoryService(InventoryContract):
             (
                 iid, tenant_id, company_id, sku.upper().strip(), name.strip(), category, item_type, uom.upper(),
                 hsn_sac, barcode or sku.upper().strip(), str(round_money(tax_rate)),
-                str(round_money(standard_cost)), str(round_money(selling_price)), valuation_method,
+                str(round_cost(standard_cost)), str(round_money(selling_price)), valuation_method,
                 reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0,
                 utc_now_iso(),
             ),
@@ -194,15 +201,14 @@ class InventoryService(InventoryContract):
     def _compute_valuation_rate(self, tenant_id: str, company_id: str, item: Dict[str, Any], warehouse_id: str, qty_delta: Decimal, unit_cost: Decimal) -> Decimal:
         method = item.get("valuation_method", "weighted_avg")
         if method == "standard":
-            return to_decimal(item.get("standard_cost", 0))
+            return round_cost(item.get("standard_cost", 0))
         if qty_delta <= 0:
             last = self.db.fetchone(
                 "SELECT valuation_rate_after FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? "
-                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                "ORDER BY seq DESC, created_at DESC LIMIT 1",
                 (tenant_id, company_id, item["id"], warehouse_id),
             )
-            return to_decimal(last["valuation_rate_after"]) if last else to_decimal(item.get("standard_cost", 0))
-        # Inbound valuation
+            return round_cost(last["valuation_rate_after"]) if last else round_cost(item.get("standard_cost", 0))
         rows = self.db.fetchall(
             "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ?",
             (tenant_id, company_id, item["id"], warehouse_id),
@@ -211,31 +217,36 @@ class InventoryService(InventoryContract):
         cur_val = sum((to_decimal(r["total_value"]) for r in rows), Decimal("0"))
         new_qty = cur_qty + qty_delta
         if new_qty <= 0:
-            return unit_cost
-        return round_money((cur_val + qty_delta * unit_cost) / new_qty)
+            return round_cost(unit_cost)
+        return round_cost((cur_val + qty_delta * unit_cost) / new_qty)
 
     def _fifo_lifo_issue_cost(self, tenant_id: str, company_id: str, item_id: str, warehouse_id: str, issue_qty: Decimal, method: str) -> Decimal:
         order = "ASC" if method == "FIFO" else "DESC"
         inbounds = self.db.fetchall(
-            f"SELECT qty_delta, unit_cost FROM inv_stock_ledger "
-            f"WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? AND CAST(qty_delta AS REAL) > 0 "
-            f"ORDER BY created_at {order}, rowid {order}",
+            f"SELECT id, remaining_qty, unit_cost FROM inv_stock_ledger "
+            f"WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ? AND CAST(remaining_qty AS REAL) > 0 "
+            f"ORDER BY seq {order}, created_at {order}",
             (tenant_id, company_id, item_id, warehouse_id),
         )
         if not inbounds:
-            return Decimal("0.00")
+            return Decimal("0.000000")
         remaining = issue_qty
-        cost_acc = Decimal("0.00")
+        cost_acc = Decimal("0")
         for row in inbounds:
-            avail = to_decimal(row["qty_delta"])
+            avail = to_decimal(row["remaining_qty"])
             take = min(avail, remaining)
             cost_acc += take * to_decimal(row["unit_cost"])
+            new_rem = round_qty(avail - take)
+            self.db.execute(
+                "UPDATE inv_stock_ledger SET remaining_qty = ? WHERE tenant_id = ? AND id = ?",
+                (str(new_rem), tenant_id, row["id"]),
+            )
             remaining -= take
             if remaining <= 0:
                 break
         if remaining > 0:
             cost_acc += remaining * to_decimal(inbounds[-1]["unit_cost"])
-        return round_money(cost_acc / issue_qty)
+        return round_cost(cost_acc / issue_qty)
 
     def record_stock_movement(
         self,
@@ -265,6 +276,10 @@ class InventoryService(InventoryContract):
                 raise KeyError(f"Item not found: {item_id}")
             self.db.lock_row("inv_items", tenant_id, item["id"])
 
+            if qty < 0 and int(item.get("track_batch") or 0) == 1 and movement_type not in ("transfer_out", "adjustment", "cycle_count"):
+                if not batch_no:
+                    raise ValueError(f"batch_no is required to issue batch-tracked item {item['sku']}")
+
             if batch_no:
                 batch = self.db.fetchone(
                     "SELECT * FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND batch_no = ?",
@@ -280,36 +295,47 @@ class InventoryService(InventoryContract):
                     )
 
             cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
+            avail_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=False)
             on_hand = to_decimal(cur_bal["on_hand"])
-            available = to_decimal(cur_bal["available"])
+            available = to_decimal(avail_bal["available"])
             if qty < 0 and (on_hand + qty) < 0:
                 raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
             if qty < 0 and movement_type in ("sale", "issue") and (available + qty) < 0:
                 raise ValueError(
                     f"Insufficient available (ATP) stock for {item['sku']} in warehouse {warehouse_id}: "
-                    f"available={available}, reserved={cur_bal['reserved']}, requested={abs(qty)}"
+                    f"available={available}, reserved={avail_bal['reserved']}, quarantined={avail_bal['quarantined']}, requested={abs(qty)}"
                 )
 
             method = item.get("valuation_method", "weighted_avg")
             if unit_cost is not None:
-                ucost = round_money(unit_cost)
+                ucost = round_cost(unit_cost)
             elif qty < 0 and method in ("FIFO", "LIFO"):
                 ucost = self._fifo_lifo_issue_cost(tenant_id, company_id, item["id"], warehouse_id, abs(qty), method)
             else:
-                ucost = round_money(cur_bal["avg_unit_cost"] or item["standard_cost"])
+                ucost = round_cost(cur_bal["avg_unit_cost"] or item["standard_cost"])
 
             tval = round_money(qty * ucost)
             new_bal_qty = round_qty(on_hand + qty)
+            if new_bal_qty == 0 and qty < 0:
+                # Avoid penny residue when closing out the final unit(s)
+                tval = -round_money(to_decimal(cur_bal["stock_value"]))
             val_rate = self._compute_valuation_rate(tenant_id, company_id, item, warehouse_id, qty, ucost)
+
+            seq_row = self.db.fetchone(
+                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ?",
+                (tenant_id, company_id),
+            )
+            next_seq = int(seq_row["max_seq"]) + 1 if seq_row else 1
+            rem_qty_str = str(qty) if qty > 0 else "0"
 
             lid = new_id("stk")
             self.db.execute(
                 "INSERT INTO inv_stock_ledger (id, tenant_id, company_id, item_id, warehouse_id, bin_id, batch_no, serial_no, "
-                "movement_type, qty_delta, unit_cost, total_value, balance_qty_after, valuation_rate_after, ref_type, ref_id, actor_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "movement_type, qty_delta, remaining_qty, seq, unit_cost, total_value, balance_qty_after, valuation_rate_after, ref_type, ref_id, actor_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     lid, tenant_id, company_id, item["id"], warehouse_id, bin_id, batch_no, serial_no,
-                    movement_type, str(qty), str(ucost), str(tval), str(new_bal_qty), str(val_rate),
+                    movement_type, str(qty), rem_qty_str, next_seq, str(ucost), str(tval), str(new_bal_qty), str(val_rate),
                     ref_type, ref_id, actor_id or "system", utc_now_iso(),
                 ),
             )
@@ -317,8 +343,10 @@ class InventoryService(InventoryContract):
             if serial_no:
                 if qty > 0:
                     self.db.execute(
-                        "INSERT OR REPLACE INTO inv_serials (id, tenant_id, company_id, item_id, serial_no, warehouse_id, batch_no, status, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'in_stock', ?)",
+                        "INSERT INTO inv_serials (id, tenant_id, company_id, item_id, serial_no, warehouse_id, batch_no, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'in_stock', ?) "
+                        "ON CONFLICT(tenant_id, item_id, serial_no) DO UPDATE SET "
+                        "warehouse_id = excluded.warehouse_id, batch_no = excluded.batch_no, status = 'in_stock'",
                         (new_id("ser"), tenant_id, company_id, item["id"], serial_no, warehouse_id, batch_no, utc_now_iso()),
                     )
                 else:
@@ -354,7 +382,7 @@ class InventoryService(InventoryContract):
         resolved_id = item["id"] if item else item_id
         if warehouse_id:
             ledger_rows = self.db.fetchall(
-                "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ?",
+                "SELECT qty_delta, total_value, batch_no FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND warehouse_id = ?",
                 (tenant_id, company_id, resolved_id, warehouse_id),
             )
             res_rows = self.db.fetchall(
@@ -363,7 +391,7 @@ class InventoryService(InventoryContract):
             )
         elif include_quarantine:
             ledger_rows = self.db.fetchall(
-                "SELECT qty_delta, total_value FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ?",
+                "SELECT qty_delta, total_value, batch_no FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ?",
                 (tenant_id, company_id, resolved_id),
             )
             res_rows = self.db.fetchall(
@@ -372,7 +400,7 @@ class InventoryService(InventoryContract):
             )
         else:
             ledger_rows = self.db.fetchall(
-                "SELECT l.qty_delta, l.total_value FROM inv_stock_ledger l "
+                "SELECT l.qty_delta, l.total_value, l.batch_no FROM inv_stock_ledger l "
                 "JOIN inv_warehouses w ON w.id = l.warehouse_id "
                 "WHERE l.tenant_id = ? AND l.company_id = ? AND l.item_id = ? AND w.warehouse_type = 'standard'",
                 (tenant_id, company_id, resolved_id),
@@ -381,18 +409,37 @@ class InventoryService(InventoryContract):
                 "SELECT qty FROM inv_reservations WHERE tenant_id = ? AND company_id = ? AND item_id = ? AND status = 'active'",
                 (tenant_id, company_id, resolved_id),
             )
+        q_batches = {
+            str(b["batch_no"])
+            for b in self.db.fetchall(
+                "SELECT batch_no FROM inv_batches WHERE tenant_id = ? AND item_id = ? AND status = 'quarantined'",
+                (tenant_id, resolved_id),
+            )
+        }
         on_hand = sum((to_decimal(r["qty_delta"]) for r in ledger_rows), Decimal("0"))
+        quarantined_qty = Decimal("0")
+        if q_batches:
+            by_batch: Dict[str, Decimal] = {}
+            for r in ledger_rows:
+                bno = r.get("batch_no")
+                if bno and str(bno) in q_batches:
+                    by_batch[str(bno)] = by_batch.get(str(bno), Decimal("0")) + to_decimal(r["qty_delta"])
+            quarantined_qty = sum((q for q in by_batch.values() if q > 0), Decimal("0"))
         stock_val = sum((to_decimal(r["total_value"]) for r in ledger_rows), Decimal("0"))
         reserved = sum((to_decimal(r["qty"]) for r in res_rows), Decimal("0"))
-        available = on_hand - reserved
-        avg_cost = round_money(stock_val / on_hand) if on_hand > 0 else Decimal("0.00")
+        if include_quarantine:
+            available = on_hand - reserved
+        else:
+            available = max(Decimal("0"), on_hand - reserved - quarantined_qty)
+        avg_cost = round_cost(stock_val / on_hand) if on_hand > 0 else Decimal("0.000000")
         return {
             "item_id": resolved_id,
             "warehouse_id": warehouse_id,
             "on_hand": qty_float(on_hand),
             "reserved": qty_float(reserved),
+            "quarantined": qty_float(quarantined_qty),
             "available": qty_float(available),
-            "avg_unit_cost": money_float(avg_cost),
+            "avg_unit_cost": cost_float(avg_cost),
             "stock_value": money_float(max(Decimal("0.00"), stock_val)),
         }
 

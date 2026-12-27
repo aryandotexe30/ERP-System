@@ -159,7 +159,7 @@ class TestProduction(ManufacturingCase):
         cost = self.svc.production_cost(*args)
         self.assertEqual(cost["actual_total"], 555.0)  # 240 material + 90 minutes at 210 per hour
         self.svc.close_work_order(*args, self.maker)
-        self.assertEqual(self.gl("5200"), 118.5)  # 555 less 9 x 48.5
+        self.assertEqual(self.gl("5220"), 118.5)  # 555 less 9 x 48.5
         self.assertEqual((self.gl("1210"), self.gl("5300")), (0.0, -315.0))
         self.assert_books_match()
 
@@ -218,7 +218,7 @@ class TestProduction(ManufacturingCase):
         fixed = self.svc.issue_materials(*args, {}, self.maker)
         self.assertEqual((fixed["status"], fixed["wip_value"]), ("completed", 0.0))
         self.svc.close_work_order(*args, self.maker)
-        self.assertEqual(self.gl("5200"), 0.0)
+        self.assertEqual(self.gl("5220"), 0.0)
         self.assert_books_match()
 
     def test_failed_receipt_leaves_nothing_behind(self) -> None:

@@ -12,6 +12,18 @@ class FinanceContract(ABC):
         """Seed standard MSME Chart of Accounts if missing. Returns {code: account_id}."""
 
     @abstractmethod
+    def create_account(
+        self,
+        tenant_id: str,
+        company_id: str,
+        code: str,
+        name: str,
+        account_type: str,
+        parent_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a custom GL account (asset|liability|equity|revenue|cogs|expense)."""
+
+    @abstractmethod
     def post_journal_entry(
         self,
         tenant_id: str,

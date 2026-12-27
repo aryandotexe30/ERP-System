@@ -46,25 +46,27 @@ class AuditService(AuditContract):
         new_values: Optional[Dict[str, Any]] = None,
         ip_address: str = "",
     ) -> Dict[str, Any]:
-        last = self.db.fetchone(
-            "SELECT seq, entry_hash FROM core_audit_logs WHERE tenant_id = ? ORDER BY seq DESC LIMIT 1",
-            (tenant_id,),
-        )
-        seq = int(last["seq"]) + 1 if last else 1
-        prev_hash = str(last["entry_hash"]) if last else GENESIS_HASH
         old_json = json.dumps(old_values, sort_keys=True, default=str) if old_values is not None else ""
         new_json = json.dumps(new_values, sort_keys=True, default=str) if new_values is not None else ""
         created_at = utc_now_iso()
-        entry_hash = self._compute_hash(
-            prev_hash, tenant_id, seq, actor_id, action, entity_type, entity_id, old_json, new_json, created_at
-        )
         aid = new_id("aud")
-        self.db.execute(
-            "INSERT INTO core_audit_logs (id, tenant_id, seq, actor_id, action, entity_type, entity_id, "
-            "old_values_json, new_values_json, ip_address, prev_hash, entry_hash, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (aid, tenant_id, seq, actor_id, action, entity_type, entity_id, old_json, new_json, ip_address, prev_hash, entry_hash, created_at),
-        )
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("core_tenants", tenant_id, tenant_id)
+            last = self.db.fetchone(
+                "SELECT seq, entry_hash FROM core_audit_logs WHERE tenant_id = ? ORDER BY seq DESC LIMIT 1",
+                (tenant_id,),
+            )
+            seq = int(last["seq"]) + 1 if last else 1
+            prev_hash = str(last["entry_hash"]) if last else GENESIS_HASH
+            entry_hash = self._compute_hash(
+                prev_hash, tenant_id, seq, actor_id, action, entity_type, entity_id, old_json, new_json, created_at
+            )
+            self.db.execute(
+                "INSERT INTO core_audit_logs (id, tenant_id, seq, actor_id, action, entity_type, entity_id, "
+                "old_values_json, new_values_json, ip_address, prev_hash, entry_hash, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (aid, tenant_id, seq, actor_id, action, entity_type, entity_id, old_json, new_json, ip_address, prev_hash, entry_hash, created_at),
+            )
         return {
             "id": aid,
             "tenant_id": tenant_id,

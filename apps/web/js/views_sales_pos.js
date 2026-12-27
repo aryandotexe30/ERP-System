@@ -1,4 +1,4 @@
-import { api, fmtMoney, toast } from "./api.js";
+import { api, escapeHtml, fmtMoney, toast } from "./api.js";
 
 const POS_QUEUE_KEY = "erp_offline_pos_queue";
 
@@ -32,7 +32,7 @@ export async function renderSalesPOS(root) {
       <div class="card">
         <h3>Offline-First POS Billing Counter</h3>
         <label>Select Item
-          <select id="pos-item">${items.items.map((i) => `<option value="${i.id}" data-price="${i.selling_price}" data-name="${i.name}">${i.sku} — ${i.name} (${fmtMoney(i.selling_price)})</option>`).join("")}</select>
+          <select id="pos-item">${items.items.map((i) => `<option value="${escapeHtml(i.id)}" data-price="${escapeHtml(i.selling_price)}" data-name="${escapeHtml(i.name)}">${escapeHtml(i.sku)} — ${escapeHtml(i.name)} (${fmtMoney(i.selling_price)})</option>`).join("")}</select>
         </label>
         <div class="row gap-8">
           <label class="w-full">Qty <input id="pos-qty" type="number" value="1" min="1"></label>
@@ -51,7 +51,7 @@ export async function renderSalesPOS(root) {
         <h3>CRM Pipeline Snapshot</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Stage</th><th>Deals</th></tr></thead>
-          <tbody>${Object.entries(pipeline.pipeline).map(([s, list]) => `<tr><td>${s}</td><td>${list.length}</td></tr>`).join("")}</tbody>
+          <tbody>${Object.entries(pipeline.pipeline).map(([s, list]) => `<tr><td>${escapeHtml(s)}</td><td>${list.length}</td></tr>`).join("")}</tbody>
         </table></div>
       </div>
     </div>
@@ -61,14 +61,14 @@ export async function renderSalesPOS(root) {
         <h3>Sales Orders (${orders.orders.length})</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Order No</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead>
-          <tbody>${orders.orders.map((o) => `<tr><td>${o.order_no}</td><td>${o.customer_name}</td><td>${fmtMoney(o.grand_total)}</td><td><span class="badge badge-ok">${o.status}</span></td></tr>`).join("")}</tbody>
+          <tbody>${orders.orders.map((o) => `<tr><td>${escapeHtml(o.order_no)}</td><td>${escapeHtml(o.customer_name)}</td><td>${fmtMoney(o.grand_total)}</td><td><span class="badge badge-ok">${escapeHtml(o.status)}</span></td></tr>`).join("")}</tbody>
         </table></div>
       </div>
       <div class="card">
         <h3>POS Receipts (${posOrders.orders.length})</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Receipt</th><th>Txn ID</th><th>Total</th><th>Loyalty</th></tr></thead>
-          <tbody>${posOrders.orders.map((o) => `<tr><td>${o.receipt_no}</td><td>${o.client_txn_id}</td><td>${fmtMoney(o.grand_total)}</td><td>+${o.loyalty_earned}</td></tr>`).join("")}</tbody>
+          <tbody>${posOrders.orders.map((o) => `<tr><td>${escapeHtml(o.receipt_no)}</td><td>${escapeHtml(o.client_txn_id)}</td><td>${fmtMoney(o.grand_total)}</td><td>+${escapeHtml(o.loyalty_earned)}</td></tr>`).join("")}</tbody>
         </table></div>
       </div>
     </div>
