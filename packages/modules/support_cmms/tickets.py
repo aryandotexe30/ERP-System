@@ -301,7 +301,7 @@ class TicketsMixin(PlansMixin):
                 old = seen[0]["id"] if seen else next((m["ticket_id"] for m in self._rows("cmms_ticket_messages", tid, external_id=external)), None)
                 if old:
                     return {"ticket": self.get_ticket(tid, cid, old), "result": "repeat"}
-            named = re.search(r"TKT-\d{4}-\d+", f"{text(data.get('subject'))} {text(data.get('ticket_no'))}")
+            named = re.search(r"TKT-\d{2}(?:\d{2}|-\d{2})-\d+", f"{text(data.get('subject'))} {text(data.get('ticket_no'))}")
             ticket = next(iter(self._rows("cmms_tickets", tid, company_id=cid, ticket_no=named.group(0))), None) if named else None
             # A ticket number is easy to guess, so the sender must also be the ticket's own contact.
             if ticket and ((email and email == ticket["contact_email"].lower()) or (phone and phone == re.sub(r"\D", "", ticket["contact_phone"])[-10:])):

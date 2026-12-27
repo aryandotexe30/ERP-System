@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import os
 import random
+import re
 import sys
 from typing import Any, Callable, Dict, List, Optional
 
@@ -23,6 +24,7 @@ from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
 from packages.modules.support_cmms.demo import load_sample_data as support_samples
+from tools.demo_bank import write_statement
 
 DAYS = 272
 PASSWORD = "Admin@1234"
@@ -382,6 +384,7 @@ class Demo:
             research_samples(services["ai"], *k, self.user["owner"])
         if "po_automation" in services:
             self.customer_orders(services["po_automation"])
+        self.number_in_date_order()
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
             # Nine months of notices were read as they came. The last few are still new.
@@ -405,6 +408,27 @@ class Demo:
             incoming.go_ahead(*self.k, first["id"], first["plan"]["key"], user["owner"])
         add(irrigation, "SIS-2291", 18, "SIS-4410\t2 HP pump set, monoblock\t12\tNos\t7100", "TR-GATE25\tBrass Gate Valve 25mm\t50\tNos\t490")
         add(hydro, "IHS/26/077", 30, "FG-PUMP2\tMonoblock Pump 2HP\t125\tNos\t7100", "TR-BALL50\tSS Ball Valve 50mm\t40\tNos\t1190")
+
+    def number_in_date_order(self) -> None:
+        """The other modules add invoices with earlier dates. Number them all again in date order, by financial year."""
+        db = self.app.db
+        new: Dict[str, str] = {}
+        last: Dict[str, int] = {}
+        for row in db.fetchall("SELECT invoice_no, issue_date FROM fin_ar_invoices WHERE tenant_id = ? ORDER BY issue_date, created_at, invoice_no", (self.tid,)):
+            start = int(row["issue_date"][2:4]) - (row["issue_date"][5:7] < "04")
+            series = f"{row['invoice_no'].split('-')[0]}-{start:02d}-{start + 1:02d}-"
+            last[series] = last.get(series, 0) + 1
+            new[row["invoice_no"]] = f"{series}{last[series]:04d}"
+        for series, count in last.items():
+            db.execute("UPDATE core_number_series SET next_value = ? WHERE tenant_id = ? AND prefix = ?", (count + 1, self.tid, series))
+        for table, column in (("fin_ar_invoices", "invoice_no"), ("fin_journals", "description"), ("dms_notifications", "subject"), ("dms_notifications", "body"),
+                              ("fleet_trips", "invoice_no"), ("proj_billings", "invoice_no"), ("cmms_jobs", "invoice_no"), ("cmms_contract_bills", "invoice_no")):
+            for row in db.fetchall(f"SELECT id, {column} AS words FROM {table} WHERE tenant_id = ?", (self.tid,)):
+                words = re.sub(r"\b[A-Z]+-\d\d-\d\d-\d{4}\b", lambda m: new.get(m.group(), m.group()), row["words"])
+                if words != row["words"]:
+                    # A number still in use can't be taken twice, so invoices first get a mark that is removed below.
+                    db.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", ("*" + words if table == "fin_ar_invoices" else words, row["id"]))
+        db.execute("UPDATE fin_ar_invoices SET invoice_no = SUBSTR(invoice_no, 2) WHERE tenant_id = ? AND invoice_no LIKE '*%'", (self.tid,))
 
     def build_stock(self) -> None:
         if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:
@@ -465,6 +489,9 @@ def build(db_path: str, days: int = DAYS, today: Any = None) -> Dict[str, Any]:
         fin = app.services["finance"]
         held = sum(i["stock_value"] for i in app.services["inventory"].list_items(*demo.k))
         summary = {"balanced": fin.trial_balance(*demo.k)["balanced"], "stock_account": fin.get_account_balance(*demo.k, "1200")["balance"], "stock_value": round(held, 2), "statements": fin.financial_statements(*demo.k)}
+        if "bank_matching" in app.services:
+            app.services["bank_matching"].add_account(*demo.k, {"name": "Current account", "bank_name": "Sample Bank", "account_no": "000000001234"}, demo.user["accounts"])
+            summary["bank"] = write_statement(app, *demo.k, os.path.splitext(db_path)[0] + "-bank-statement.csv", today)
         app.db.close()
     except BaseException:
         for end in ("", "-wal", "-shm"):  # only what this run made: the file did not exist before
@@ -480,6 +507,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     out = build(args.db)
     print(f"Ready: {args.db}\nBooks balance: {out['balanced']}. Stock in the accounts {out['stock_account']}, in the store {out['stock_value']}.")
+    if out.get("bank"):
+        print(f"To show bank matching, add {out['bank']['path']} under Books & Tax, Bank.")
     print("Sign in with " + ", ".join(email for _, email, *_ in PEOPLE) + f"\nPassword for all of them: {PASSWORD}")
     print(f"Start it: python3 erp_cli.py serve --db {args.db} --port 8090 --host 127.0.0.1")
     return 0

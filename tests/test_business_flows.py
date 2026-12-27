@@ -68,6 +68,21 @@ class TestPurchases(FlowCase):
         own = self.proc.create_po(*self.k, self.vendor, [{"item_id": self.item, "qty": 1000, "unit_cost": 100}], actor_id=owner)
         self.assertEqual(own["status"], "approved")
 
+    def test_freight_added_late_is_shared_with_goods_already_sold(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.sales.deliver_and_invoice(*self.k, self.order(4)["id"], self.wh)
+        self.proc.apply_landed_cost(*self.k, grn["id"], freight_cost=100)
+        self.assertEqual((self.balance("1200"), self.balance("5000")), (660, 440))
+        shop = self.inv.create_warehouse(*self.k, "SHOP", "Shop")["id"]
+        self.inv.transfer_stock(*self.k, self.item, self.wh, shop, 6)
+        self.proc.apply_landed_cost(*self.k, grn["id"], freight_cost=10)
+        self.assertEqual((self.balance("1200"), self.balance("5000")), (666, 444))
+        self.sales.sync_pos_batch(*self.k, shop, [self.bill("last", 6)])
+        cost = self.balance("5000")
+        self.proc.apply_landed_cost(*self.k, grn["id"], freight_cost=50)
+        self.assertEqual(self.balance("5000"), cost + 50)
+        self.assertEqual(sum(float(r["total_value"]) for r in self.app.db.fetchall("SELECT total_value FROM inv_stock_ledger")), 0)
+
     def test_goods_sent_back_reverse_stock_gst_and_debt(self) -> None:
         _, grn = self.buy(10, 100)
         self.proc.create_3way_matched_bill(*self.k, grn["id"], "R-1")

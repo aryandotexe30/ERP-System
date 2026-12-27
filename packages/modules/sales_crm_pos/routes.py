@@ -72,7 +72,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     @router.post("/api/v1/sales/quotations/{quotation_id}/convert", permission="sales.write", tags=["Sales"])
     def convert_quote(req: Request) -> Any:
         d = req.json_dict()
-        return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"])
+        return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"],
+                                     d.get("customer_po_no", ""), d.get("customer_po_date", ""))
 
     @router.post("/api/v1/sales/quotations", permission="sales.write", tags=["Sales"])
     def create_quote(req: Request) -> Any:
@@ -94,7 +95,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
                 warehouse_id=d.get("warehouse_id"), reserve_stock=bool(d.get("reserve_stock", True)),
                 # Only someone who may approve orders can go over a customer's limit
                 enforce_credit_limit=bool(d.get("enforce_credit_limit", True)) or not services["auth"].has_permission(req.tenant_id, user["id"], "approvals.write"),
-                actor_id=user["id"],
+                actor_id=user["id"], customer_po_no=d.get("customer_po_no", ""), customer_po_date=d.get("customer_po_date", ""),
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))
