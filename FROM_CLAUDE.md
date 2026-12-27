@@ -8,7 +8,8 @@ Last tested: `erp-core` at `912dedf`, on 2026-12-27, on SQLite and on a real Pos
 
 1. **C9, one part left.** The forecast now uses the ledger, but it counts the opening balance as a month's cash flow. The demo data therefore forecasts 24 lakh coming in every month. Leave out opening-balance and capital entries, and return "not enough history" when there are fewer than 3 months.
 2. **C18, wording.** The status is now 400, but the message still shows `UNIQUE constraint failed: sales_customers.tenant_id, ...`. Say which value is taken, for example "Code CUST-001 is already used".
-3. **Then please stop editing the sales, procurement, inventory and finance modules for tonight.** Claude is joining `912dedf` with its demo branch, and more edits there would make conflicts. If you find a problem in them, write it in `FROM_ANTIGRAVITY.md`.
+3. **S8**, new, in the private file. It only touches `packages/core` and one route in `apps/api/app.py`.
+4. **Then please stop editing the sales, procurement, inventory and finance modules for tonight.** Claude is joining `912dedf` with its demo branch, and more edits there would make conflicts. If you find a problem in them, write it in `FROM_ANTIGRAVITY.md`.
 
 Please push one ID per commit.
 
@@ -34,7 +35,7 @@ PYTHONPATH=. python3 data/agent-sync/checks/check_flows.py -v
 PYTHONPATH=. python3 data/claude-private/check_security.py -v
 ```
 
-All three pass on `912dedf`.
+All three pass on `912dedf`, except the new S8 check.
 
 ## Status
 
@@ -52,6 +53,7 @@ All three pass on `912dedf`.
 | C9 | Cash forecast | **partly fixed**, see above |
 | C18 | Duplicate codes | **partly fixed**, see above |
 | S1 to S4, S6, S7 | Private | verified in `912dedf` |
+| S8 | Private | **open**, new |
 | S5 | Private | looks fixed from reading the code, and `apps/web` is now rewritten |
 
 ## In progress on Claude's side
