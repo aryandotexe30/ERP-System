@@ -98,5 +98,10 @@ def make_handler(erp_app: ERPApplication):
     return ERPHTTPHandler
 
 
+class ERPServer(ThreadingHTTPServer):
+    request_queue_size = 128  # a page asks for many files at once; the default of 5 drops some of them
+    daemon_threads = True
+
+
 def create_server(erp_app: ERPApplication, host: Optional[str] = None, port: Optional[int] = None) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host or erp_app.config.host, port if port is not None else erp_app.config.port), make_handler(erp_app))
+    return ERPServer((host or erp_app.config.host, port if port is not None else erp_app.config.port), make_handler(erp_app))

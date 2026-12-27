@@ -85,6 +85,7 @@ class Demo:
         self.count = 0
         self.returned = False
         self.months_left = 0
+        self.bill_no = 1200
         self.items: Dict[str, str] = {}
         self.price: Dict[str, float] = {}
 
@@ -225,7 +226,8 @@ class Demo:
         self.on(dt.date.today() + dt.timedelta(days=bill_in), lambda: self.bill(key, grn))
 
     def bill(self, key: str, grn: Dict[str, Any]) -> None:
-        bill = self.proc.create_3way_matched_bill(*self.k, grn["id"], f"{key.upper()}/{self.rng.randint(1000, 9999)}", actor_id=self.user["accounts"])
+        self.bill_no += 1
+        bill = self.proc.create_3way_matched_bill(*self.k, grn["id"], f"{key.upper()}/{self.bill_no}", actor_id=self.user["accounts"])
         self.pay_bill_later(bill, int(self.vendors[key]["payment_terms_days"]))
 
     def pay_bill_later(self, bill: Dict[str, Any], days: int) -> None:
@@ -409,12 +411,12 @@ class Demo:
         self.qms.create_complaint(t, c, {"customer_id": builders["id"], "subject": "Two valves arrived with damaged threads", "item_id": i["TR-GATE25"], "qty": 2, "severity": "major"}, self.user["sales"])
 
 
-def build(db_path: str, days: int = DAYS) -> Dict[str, Any]:
+def build(db_path: str, days: int = DAYS, today: Any = None) -> Dict[str, Any]:
     if os.path.exists(db_path):
         raise SystemExit(f"{db_path} already exists. Delete it or choose another path with --db.")
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     clock = Clock()
-    today = clock.real_date.today()
+    today = today or clock.real_date.today()
     try:
         with clock:
             clock.go(today - dt.timedelta(days=days))
