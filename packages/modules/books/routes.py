@@ -7,6 +7,7 @@ from packages.core.http_router import Request, Router
 
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
+    tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
 
     def _key(req: Request) -> Any:
@@ -42,3 +43,18 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _write("/bank-lines/{line_id}/match", lambda r: bank.match(*_key(r), r.path_params["line_id"], str(r.json_dict().get("entry_id", "")), r.require_user()["id"]))
     _write("/bank-lines/{line_id}/unmatch", lambda r: bank.unmatch(*_key(r), r.path_params["line_id"], r.require_user()["id"]))
     _write("/bank-lines/{line_id}/record", lambda r: bank.record(*_key(r), r.path_params["line_id"], r.json_dict(), r.require_user()["id"]))
+
+    _read("/tds", lambda r: tds.register(*_key(r), *_span(r)))
+    _read("/tds/rates", lambda r: {"rates": tds.rates(*_key(r))})
+    _write("/tds/rates", lambda r: tds.save_rate(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _read("/tds/suggest", lambda r: tds.suggest(*_key(r), r.query.get("vendor_id", ""), r.query.get("kind", ""), r.query.get("amount", "0"), r.query.get("on", "")))
+    _write("/bills", lambda r: tds.save_bill(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _write("/receipts", lambda r: tds.receive(*_key(r), r.json_dict(), r.require_user()["id"]))
+
+    _read("/expenses", lambda r: closing.expenses(*_key(r), *_span(r)))
+    _write("/expenses", lambda r: closing.add_expense(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _write("/opening", lambda r: closing.save_opening(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _read("/closing", lambda r: closing.status(*_key(r)))
+    _read("/closing/year/{year}", lambda r: closing.year(*_key(r), r.path_params["year"]))
+    router.post(f"{base}/closing/lock", permission="finance.close", tags=["Books"])(lambda r: closing.lock(*_key(r), r.json_dict(), r.require_user()["id"]))
+    router.post(f"{base}/closing/reopen", permission="finance.close", tags=["Books"])(lambda r: closing.reopen(*_key(r), r.json_dict(), r.require_user()["id"]))

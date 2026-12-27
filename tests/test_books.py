@@ -45,7 +45,12 @@ class TestLedgerReports(BooksCase):
 
         tb = self.books.trial_balance(*self.k, *YEAR)
         self.assertTrue(tb["balanced"])
+        opened = {a["name"]: (a["opening"], a["closing"]) for a in tb["accounts"]}
+        self.assertEqual(opened["Profit of earlier years"], (7000, 7000))  # a loss is a debit
+        self.assertNotIn("Rent & Utilities Expense", opened)  # costs start the year at zero
         for row in self.fin.trial_balance(*self.k)["accounts"]:
+            if row["account_code"] == "6100":
+                continue
             mine = next(a for a in tb["accounts"] if a["code"] == row["account_code"])
             self.assertAlmostEqual(mine["closing"], row["debit"] - row["credit"], places=2)
 
@@ -235,6 +240,105 @@ class TestBank(BooksCase):
             self.fin.money_account(*self.k, "upi", "4000")
         self.journal("2026-05-01", "1011", "1010", 100)
         self.assertEqual(self.books.cash_flow(*self.k, *YEAR)["net"], 0)
+
+
+class TestTds(BooksCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.tds = self.app.services["tds"]
+        self.firm = self.proc.create_vendor(*self.k, "F", "Firm", gstin_tax_id="27ABCFE1234F1Z" + gstin_check_digit("27ABCFE1234F1Z"))["id"]
+        self.person = self.proc.create_vendor(*self.k, "P", "Person", gstin_tax_id="27ABCPE1234F1Z" + gstin_check_digit("27ABCPE1234F1Z"))["id"]
+
+    def bill(self, vendor, kind, amount, on, rate=0, no=""):
+        return self.tds.save_bill(*self.k, {"vendor_id": vendor, "tds_kind": kind, "tds_rate": rate, "bill_date": on, "vendor_invoice_no": no, "lines": [{"description": "Work", "qty": 1, "unit_cost": amount, "tax_rate": 18, "account_code": "6400"}]}, "t")
+
+    def rate(self, vendor, kind, amount, on="2026-06-01"):
+        return self.tds.suggest(*self.k, vendor, kind, amount, on)["rate"]
+
+    def test_rate_follows_the_limits_and_the_kind_of_supplier(self) -> None:
+        self.assertEqual([self.rate(self.firm, "contract", a) for a in (30000, 30001)], [0, 2])
+        self.assertEqual(self.rate(self.person, "contract", 30001), 1)
+        for month in ("04", "05", "06"):
+            self.bill(self.firm, "contract", 30000, f"2026-{month}-05")
+        self.assertEqual([self.rate(self.firm, "contract", a) for a in (10000, 10001)], [0, 2])  # over one lakh in the year
+        self.assertIn("90,000 billed earlier", self.tds.suggest(*self.k, self.firm, "contract", 10001, "2026-06-30")["why"])
+        self.assertEqual(self.rate(self.firm, "contract", 10001, "2027-04-01"), 0)  # a new year starts again
+        self.assertEqual([self.rate(self.firm, "professional", a) for a in (50000, 50001)], [0, 10])
+        self.bill(self.firm, "rent_building", 40000, "2026-06-01")
+        self.assertEqual([self.rate(self.firm, "rent_building", 20000, d) for d in ("2026-06-30", "2026-07-01")], [10, 0])  # counted by month
+        self.assertEqual(self.tds.suggest(*self.k, self.firm, "contract", 99999, "2026-03-31")["rate"], 0)
+        self.tds.save_rate(*self.k, {"kind": "commission", "starts_on": "2027-04-01", "rate_person": 3, "rate_other": 4, "period_limit": 20000}, "t")
+        self.assertEqual([self.rate(self.firm, "commission", 20001, d) for d in ("2027-03-31", "2027-04-01")], [2, 4])
+        self.assertIn("No PAN", self.tds.suggest(*self.k, self.vendor, "contract", 40000, "2026-06-01")["why"])
+
+    def test_register_ties_to_the_ledger(self) -> None:
+        bill = self.bill(self.firm, "professional", 60000, "2026-06-10", 10, "A1")
+        self.assertEqual((float(bill["tds_amount"]), float(bill["grand_total"])), (6000, 64800))  # on the value before GST
+        with self.assertRaisesRegex(ValueError, "already entered"):
+            self.bill(self.firm, "professional", 60000, "2026-06-10", 10, "A1")
+        with self.assertRaisesRegex(ValueError, "what the TDS is for"):
+            self.bill(self.firm, "", 100, "2026-06-10", 10)
+        self.journal("2026-06-30", "6000", "2200", 500, "Pay", ref_type="hrms_pay_run")
+        self.journal("2026-07-06", "2200", "1010", 6000)
+        june, july = self.tds.register(*self.k, "2026-06-01", "2026-06-30"), self.tds.register(*self.k, "2026-07-01", "2026-07-31")
+        self.assertEqual((june["agrees"], june["deducted"], june["others"], june["closing"]), (True, 6000, [{"name": "Salaries", "amount": 500}], 6500))
+        self.assertEqual((july["opening"], july["deposited"], july["closing"]), (6500, 6000, 500))
+        self.assertEqual((june["bills"][0]["pan"], june["bills"][0]["due"]), ("ABCFE1234F", "2026-07-07"))
+        self.assertEqual([self.tds.due_date(d) for d in ("2027-03-15", "2026-12-31")], ["2027-04-30", "2027-01-07"])
+
+    def test_tds_kept_by_a_customer_settles_the_invoice(self) -> None:
+        inv = self.invoice("2026-06-01", 10000)
+        with self.assertRaisesRegex(ValueError, "Only"):
+            self.tds.receive(*self.k, {"invoice_id": inv["id"], "amount": 11800, "tds": 1}, "t")
+        self.tds.receive(*self.k, {"invoice_id": inv["id"], "amount": 11600, "tds": 200, "payment_date": "2026-06-20", "payment_mode": "cash"}, "t")
+        self.assertEqual((self.fin.get_ar_invoice(self.tid, inv["id"])["status"], self.balance("1370"), self.balance("1000"), self.balance("1100")), ("paid", 200, 11600, 0))
+        reg = self.tds.register(*self.k, *YEAR)
+        self.assertEqual((reg["customers_total"], reg["customers_balance"]), (200, 200))
+        self.assertEqual(self.app.services["reports"].statement(*self.k, "customer", self.cust, *YEAR)["closing"], 0)
+
+
+class TestClosing(BooksCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.closing = self.app.services["closing"]
+
+    def test_opening_balances_leave_the_rest_to_capital(self) -> None:
+        self.closing.save_opening(*self.k, {"date": "2026-03-31", "lines": [{"account_code": "1010", "debit": 500}, {"account_code": "2200", "credit": 120}]}, "t")
+        self.assertEqual((self.balance("1010"), self.balance("3000")), (500, 380))
+        with self.assertRaisesRegex(ValueError, "unpaid invoices"):
+            self.closing.save_opening(*self.k, {"date": "2026-03-31", "lines": [{"account_code": "1100", "debit": 500}]}, "t")
+
+    def test_checks_lock_and_reopen(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.proc.create_3way_matched_bill(*self.k, grn["id"], "A-1")
+        inv = self.sales.deliver_and_invoice(*self.k, self.order(4)["id"], self.wh)["invoice"]
+        self.fin.record_payment(*self.k, "inbound", "customer", self.cust, 100, invoice_id=inv["id"])
+        self.sales.sync_pos_batch(*self.k, self.wh, [self.bill("p", 1)])
+        self.assertTrue(all(c["ok"] for c in self.closing.checks(*self.k)), self.closing.checks(*self.k))
+        self.journal("2020-01-05", "1010", "1100", 7)  # money put on the customers' account without a customer
+        self.assertEqual([c["name"] for c in self.closing.checks(*self.k) if not c["ok"]], ["What customers owe"])
+
+        out = self.closing.lock(*self.k, {"until": "2020-03-31"}, "t")
+        self.assertEqual(out["locked_until"], "2020-03-31")
+        with self.assertRaisesRegex(ValueError, "locked"):
+            self.journal("2020-03-31", "1010", "3000", 1)
+        with self.assertRaisesRegex(ValueError, "passed"):
+            self.closing.lock(*self.k, {"until": dt.date.today().isoformat()}, "t")
+        with self.assertRaisesRegex(ValueError, "why"):
+            self.closing.reopen(*self.k, {}, "t")
+        out = self.closing.reopen(*self.k, {"until": "2020-02-29", "reason": "Missed bill"}, "t")
+        self.assertEqual((out["locked_until"], out["history"][0]["reason"]), ("2020-02-29", "Missed bill"))
+        self.journal("2020-03-01", "1010", "3000", 1)
+
+    def test_expense_and_year(self) -> None:
+        self.closing.add_expense(*self.k, {"account_code": "6300", "amount": "250.50", "note": "Courier", "date": "2026-05-01"}, "t")
+        for bad in ({"account_code": "4000", "amount": 1, "note": "x"}, {"account_code": "6300", "amount": 0, "note": "x"}, {"account_code": "6300", "amount": 1}, {"account_code": "6300", "amount": 1, "note": "x", "paid_from": "4000"}):
+            with self.assertRaises(ValueError):
+                self.closing.add_expense(*self.k, bad, "t")
+        out = self.closing.expenses(*self.k, *YEAR)
+        self.assertEqual((out["total"], self.balance("1000")), (250.5, -250.5))
+        year = self.closing.year(*self.k, "2026")
+        self.assertEqual((year["profit"], year["end"], year["balanced"]), (-250.5, "2027-03-31", True))
 
 
 del BooksCase, FlowCase  # not to be collected here

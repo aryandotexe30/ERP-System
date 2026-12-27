@@ -13,6 +13,7 @@ LONG_TERM = ("14", "15", "16", "17", "18", "19")
 LOANS = ("25", "26", "27", "28", "29")
 GST_CODES = ("1300", "2100", "2110", "2120", "2130", "2140")
 FLOW_NAMES = {"1100": "Received from customers", "2000": "Paid to suppliers", "2200": "TDS deposited", **{c: "GST paid to the government" for c in GST_CODES}}
+PROFIT_BEFORE = ""  # stands for no account of its own
 INCOME = ("revenue", "cogs", "expense")
 
 SOURCES = {
@@ -77,7 +78,10 @@ class LedgerReports:
         start, end = span(start, end)
         accounts = self.accounts(tenant_id, company_id)
         sums: Dict[str, List[Decimal]] = {}
+        first = year_start(start)
         for ln in self.lines(tenant_id, company_id, end):
+            if ln["entry_date"] < first and accounts[ln["account_code"]]["account_type"] in INCOME:
+                ln["account_code"] = PROFIT_BEFORE  # income and costs start each year at zero
             row = sums.setdefault(ln["account_code"], [ZERO, ZERO, ZERO])
             debit, credit = to_decimal(ln["debit"]), to_decimal(ln["credit"])
             if ln["entry_date"] < start:
@@ -86,7 +90,7 @@ class LedgerReports:
                 row[1] += debit
                 row[2] += credit
         rows, total = [], [ZERO] * 6
-        for code in sorted(sums):
+        for code in sorted(sums, key=lambda c: c or "3999"):
             opening, debit, credit = sums[code]
             closing = opening + debit - credit
             if not (opening or debit or credit):
@@ -94,7 +98,7 @@ class LedgerReports:
             parts = (max(opening, ZERO), max(-opening, ZERO), debit, credit, max(closing, ZERO), max(-closing, ZERO))
             total = [t + p for t, p in zip(total, parts)]
             rows.append({
-                "code": code, "name": accounts[code]["name"], "type": accounts[code]["account_type"],
+                "code": code, "name": accounts[code]["name"] if code else "Profit of earlier years", "type": accounts[code]["account_type"] if code else "equity",
                 "opening": money_float(opening), "debit": money_float(debit), "credit": money_float(credit), "closing": money_float(closing),
             })
         names = ("opening_debit", "opening_credit", "debit", "credit", "closing_debit", "closing_credit")
@@ -190,7 +194,8 @@ class LedgerReports:
             raise KeyError("Account not found")
         opening = balance = ZERO
         rows = []
-        for ln in self.lines(tenant_id, company_id, end, code=code):
+        since = year_start(start) if account["account_type"] in INCOME else ""
+        for ln in self.lines(tenant_id, company_id, end, since, code):
             debit, credit = to_decimal(ln["debit"]), to_decimal(ln["credit"])
             balance += debit - credit
             if ln["entry_date"] < start:

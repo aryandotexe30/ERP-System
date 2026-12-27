@@ -36,4 +36,29 @@ MIGRATIONS = [
         CREATE INDEX IF NOT EXISTS idx_books_bank_lines ON books_bank_lines (tenant_id, company_id, bank_account_id, line_date);
         """,
     ),
+    (
+        "books_002_tds",
+        """
+        CREATE TABLE IF NOT EXISTS books_tds_rates (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            starts_on TEXT NOT NULL,
+            rate_person TEXT NOT NULL,
+            rate_other TEXT NOT NULL,
+            bill_limit TEXT NOT NULL,
+            period_limit TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, kind, starts_on)
+        );
+        CREATE TABLE IF NOT EXISTS books_tds_bills (
+            bill_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            kind TEXT NOT NULL
+        );
+        """,
+    ),
 ]
