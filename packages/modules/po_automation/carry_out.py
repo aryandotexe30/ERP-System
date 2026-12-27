@@ -65,7 +65,7 @@ class CarryOutMixin(OrdersMixin):
                 if stops:
                     raise PlanChanged(stops[0])
                 if seen["plan"]["key"] != plan_key:
-                    raise PlanChanged("Stock or work has changed since this plan was made. Look at the new plan, then go ahead")
+                    raise PlanChanged("Stock or work has changed since this plan was made. Close this, look at the new plan, then go ahead")
                 self._may(tid, user["id"], seen["plan"])
                 self._set_up(tid, cid, order, seen, user["id"], automatic=False)
         except PlanChanged:

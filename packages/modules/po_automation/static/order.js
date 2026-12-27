@@ -8,7 +8,8 @@ import { list, state, sure, writes } from "./shared.js";
 const OPEN = ["review", "unread"];
 
 export async function orderScreen(view, id) {
-  const [o, { ai }] = await Promise.all([view.get(`/orders/${id}`), view.get("/settings")]);
+  let [o, { ai }] = await Promise.all([view.get(`/orders/${id}`), view.get("/settings")]);
+  if (o.status === "review" && writes()) o = await view.post(`/orders/${id}/refresh`); // sales and work since it came in may have changed the plan
   const open = OPEN.includes(o.status) && writes();
   const asks = o.checks.filter((c) => ["stop", "ask"].includes(c.level));
   const blocked = asks.some((c) => c.level === "stop");
