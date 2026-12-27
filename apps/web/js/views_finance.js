@@ -1,6 +1,6 @@
 import { can, state } from "./api.js";
 import { inUse, lineTotals } from "./order_lines.js";
-import { badge, button, card, date, daysUntil, dueNote, figures, html, icon, money, openForm, openSheet, printLink, rupees, screens, statement, table, today, words } from "./ui.js";
+import { badge, button, card, date, daysUntil, dueNote, figures, html, icon, money, openForm, openSheet, printLink, rupees, screens, sentence, statement, table, today, words } from "./ui.js";
 import { GST_RATES, whatsApp } from "./india.js";
 
 const MODES = [["bank_transfer", "Bank transfer"], ["upi", "UPI"], ["cash", "Cash"], ["cheque", "Cheque"], ["card", "Card"]];
@@ -115,8 +115,8 @@ async function invoicesTab(view) {
   const customer = (inv) => buyers?.customers.find((c) => c.id === inv.customer_id);
   view.show(card("Invoices", table([
     ["Invoice", (i) => printLink("invoice", i.id, i.invoice_no, "")],
-    ["Customer", (i) => html`${i.customer_name}${i.invoice_type !== "tax_invoice" && html`<span class="sub">${words(i.invoice_type)}</span>`}`],
-    ["Date", (i) => date(i.issue_date)], ["Due", dueCell],
+    ["Customer", (i) => html`${i.customer_name}${i.invoice_type !== "tax_invoice" && html`<span class="sub">${sentence(i.invoice_type)}</span>`}`],
+    ["Date", (i) => date(i.issue_date)], ["Due", (i) => (i.invoice_type === "credit_note" ? "–" : dueCell(i))],
     ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "–" : money(i.balance_due)), "num"],
     ["Status", (i) => (i.invoice_type === "credit_note" ? badge("credit", "Credit note") : payBadge(i))],
     ["", (i) => {
@@ -148,7 +148,7 @@ async function paymentsTab(view) {
   const against = (p) => invoices.find((i) => i.id === p.invoice_id) || bills.find((b) => b.id === p.bill_id) || {};
   view.show(card("Payments", table([
     ["Payment", (p) => printLink("receipt", p.id, p.payment_no, "")], ["Date", (p) => date(p.payment_date)], ["Party", (p) => against(p).customer_name || against(p).vendor_name || words(p.party_type)],
-    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${words(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
+    ["Against", (p) => against(p).invoice_no || against(p).bill_no || "On account"], ["How", (p) => html`${MODES.find(([m]) => m === p.payment_mode)?.[1] || sentence(p.payment_mode)}${p.reference && html`<span class="sub">${p.reference}</span>`}`],
     ["Received", (p) => p.direction === "inbound" && money(p.amount), "num"], ["Paid out", (p) => p.direction === "outbound" && money(p.amount), "num"],
   ], payments, { search: "Find a payment", export: "Payments", empty: "No payments recorded yet." }), { note: "The latest 100. Click a number to print the receipt" }));
 }
@@ -172,7 +172,7 @@ async function ledgerTab(view) {
   const [{ journals }, tb] = await Promise.all([view.get("/journals"), view.get("/reports/trial-balance")]);
   view.show(html`
     ${card("Account balances", html`${table([
-      ["Account", (a) => html`${a.account_name}<span class="sub">${a.account_code}</span>`], ["Type", (a) => words(a.account_type)],
+      ["Account", (a) => html`${a.account_name}<span class="sub">${a.account_code}</span>`], ["Type", (a) => sentence(a.account_type)],
       ["Debit", (a) => money(a.debit), "num"], ["Credit", (a) => money(a.credit), "num"], ["Balance", (a) => html`<b>${money(a.balance)}</b>`, "num"],
     ], tb.accounts, { search: "Find an account", export: "Trial balance" })}
       <div class="mt-12">${statement([["Total debits", tb.total_debit], ["Total credits", tb.total_credit, "total"]])}</div>`, { actions: tb.balanced ? badge("matched", "Debits equal credits") : badge("variance", "Debits and credits differ") })}

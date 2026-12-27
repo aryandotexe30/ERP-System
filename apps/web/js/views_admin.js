@@ -101,7 +101,7 @@ async function historyTab(view) {
   const [{ integrity, logs }, { users }] = await Promise.all([view.get("/core/audit-logs"), view.get("/core/users")]);
   const names = Object.fromEntries(users.map((u) => [u.id, u.full_name]));
   view.show(card("Who did what", table([
-    ["When", (l) => dateTime(l.created_at)], ["Who", (l) => names[l.actor_id] || "System"], ["What", (l) => sentence(l.action.replace(/\./g, " "))], ["On", (l) => sentence(l.entity_type.replace(/^(fin|inv|proc|sales|core|mfg|qms)_/, ""))],
+    ["When", (l) => dateTime(l.created_at)], ["Who", (l) => names[l.actor_id] || "System"], ["What", (l) => sentence(l.action.replace(/^(fin|inv|proc|sales|core|mfg|qms|finance|procurement|manufacturing|inventory)[._]/, "").replace(/[._]/g, " "))], ["On", (l) => sentence(l.entity_type.replace(/^(fin|inv|proc|sales|core|mfg|qms)_/, ""))],
   ], logs, { search: "Find a person or action", export: "History" }), { note: "Entries can't be edited or removed", actions: integrity.valid ? badge("passed", `${qty(integrity.checked)} entries checked`) : badge("failed", "The history has been altered") }));
 }
 
