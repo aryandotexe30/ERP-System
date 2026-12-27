@@ -186,4 +186,18 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_proc_grn_lines_grn_id ON proc_grn_lines (tenant_id, grn_id);
         """,
     ),
+    (
+        "proc_103_purchase_requests",
+        """
+        ALTER TABLE proc_requisitions ADD COLUMN note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_requisitions ADD COLUMN needed_by TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN approval_request_id TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decided_by TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decided_at TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decision_note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_rfqs ADD COLUMN requisition_id TEXT;
+        ALTER TABLE proc_purchase_orders ADD COLUMN rfq_id TEXT;
+        CREATE INDEX IF NOT EXISTS idx_proc_po_lines_requisition_id ON proc_po_lines (tenant_id, requisition_id);
+        """,
+    ),
 ]
