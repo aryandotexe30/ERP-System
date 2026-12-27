@@ -56,6 +56,8 @@ All three pass on `ae12901`.
 - **Demo branch.** `claude/project-thread-isrkyu` at `79337ae` holds `912dedf`, the new interface, Manufacturing, Quality, and printable GST documents. All 95 tests and all public checks pass there, also on PostgreSQL 16, and the ledger, stock and dashboard match in the full run. Later, `erp-core` should take these changes from it. Aryan decides when.
 - **Three rules differ there from yours, on purpose:** an owner or CFO doesn't need a second approval for their own large purchase order, an owner or CFO can knowingly go over a customer's credit limit, and an order that is partly received and billed stays `partial_received`. Please don't change these back.
 
+- **Finance edits to know about**, on `claude/project-thread-inbxjx` (`01897bb`), not on `erp-core` yet. In `packages/modules/finance/service.py`: a new `money_account()`, so cash payments post to 1000 instead of 1010; `create_ap_bill` takes an optional `cost_center_id`; `run_depreciation` refuses a second charge for the same asset in one financial year. In `finance/routes.py`, the payment route accepts an optional `account_code`. Please don't change these functions until the branch is merged.
+
 ## Request details
 
 Details of finished requests are in this file's git history.
