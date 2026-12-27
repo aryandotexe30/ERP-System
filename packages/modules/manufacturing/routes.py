@@ -83,6 +83,33 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/downtime", EXECUTE, lambda t, c, r, d, a: svc.start_downtime(t, c, d, a))
     post("/downtime/{id}/end", EXECUTE, lambda t, c, r, d, a: svc.end_downtime(t, c, r.path_params["id"], a))
 
+    # Planning
+    get("/planning/params", READ, lambda t, c, r: {"params": svc.list_item_params(t, c)})
+    post("/planning/params", WRITE, lambda t, c, r, d, a: svc.set_item_params(t, c, d, a))
+    get("/planning/forecasts", READ, lambda t, c, r: {"forecasts": svc.list_forecasts(t, c)})
+    post("/planning/forecasts", WRITE, lambda t, c, r, d, a: svc.set_forecast(t, c, d, a))
+    post("/planning/forecasts/generate", WRITE, lambda t, c, r, d, a: svc.generate_forecast(t, c, d, a))
+    get("/planning/mps", READ, lambda t, c, r: {"mps": svc.list_mps(t, c)})
+    post("/planning/mps", WRITE, lambda t, c, r, d, a: {"mps": svc.set_mps(t, c, d, a)})
+    post("/planning/mps/generate", WRITE, lambda t, c, r, d, a: {"mps": svc.generate_mps(t, c, d, a)})
+    get("/planning/mrp", READ, lambda t, c, r: svc.get_mrp(t, c))
+    post("/planning/mrp/run", WRITE, lambda t, c, r, d, a: svc.run_mrp(t, c, d, a))
+    post("/planning/mrp/orders/{id}/convert", WRITE, lambda t, c, r, d, a: svc.convert_mrp_order(t, c, r.path_params["id"], d, a))
+    get("/planning/capacity", READ, lambda t, c, r: svc.capacity_plan(t, c, r.query.get("weeks", 6)))
+
+    # Subcontracting
+    get("/subcontract/orders", READ, lambda t, c, r: {"orders": svc.list_subcontract_orders(t, c)})
+    post("/subcontract/orders", WRITE, lambda t, c, r, d, a: svc.create_subcontract_order(t, c, d, a))
+    get("/subcontract/orders/{id}", READ, lambda t, c, r: svc.get_subcontract_order(t, c, r.path_params["id"]))
+    post("/subcontract/orders/{id}/send", WRITE, lambda t, c, r, d, a: svc.send_materials(t, c, r.path_params["id"], d, a))
+    post("/subcontract/orders/{id}/receive", WRITE, lambda t, c, r, d, a: svc.receive_subcontract(t, c, r.path_params["id"], d, a))
+    post("/subcontract/orders/{id}/return", WRITE, lambda t, c, r, d, a: svc.return_from_vendor(t, c, r.path_params["id"], d, a))
+    post("/subcontract/orders/{id}/write-off", WRITE, lambda t, c, r, d, a: svc.write_off_at_vendor(t, c, r.path_params["id"], d, a))
+    post("/subcontract/orders/{id}/bill", WRITE, lambda t, c, r, d, a: svc.bill_subcontract(t, c, r.path_params["id"], d, a))
+    post("/subcontract/orders/{id}/close", WRITE, lambda t, c, r, d, a: svc.close_subcontract(t, c, r.path_params["id"], a))
+    get("/subcontract/options", READ, lambda t, c, r: {"vendors": svc.list_vendors(t, c), "operations": svc.list_outside_operations(t, c)})
+    get("/subcontract/reconciliation", READ, lambda t, c, r: {"materials": svc.job_work_reconciliation(t, c)})
+
     # Reports
     get("/downtime", READ, lambda t, c, r: {"downtime": svc.list_downtime(t, c)})
     get("/reports/wip", READ, lambda t, c, r: svc.wip_report(t, c))

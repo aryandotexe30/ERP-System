@@ -1,9 +1,13 @@
 import { STYLES, badge, button, html, money, openForm, qty, table, words } from "./kit.js";
+import { jobWorkTab } from "./jobwork.js";
 import { renderKiosk } from "./kiosk.js";
+import { planningTab } from "./planning.js";
 
 const BASE = "/api/v1/manufacturing";
 const TABS = [
   ["orders", "Work orders", ordersTab],
+  ["planning", "Planning", planningTab],
+  ["jobwork", "Job work", jobWorkTab],
   ["boms", "BOMs & recipes", bomsTab],
   ["changes", "Change notes", changesTab],
   ["resources", "Work centers & routings", resourcesTab],

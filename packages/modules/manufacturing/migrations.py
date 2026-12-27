@@ -377,7 +377,7 @@ MANUFACTURING_MIGRATIONS: List[Tuple[str, str]] = [
             tenant_id TEXT NOT NULL,
             run_id TEXT NOT NULL,
             item_id TEXT NOT NULL,
-            supply_type TEXT NOT NULL,
+            supply_type TEXT NOT NULL, -- make|buy|subcontract|expedite (already on order, but due too late)
             qty TEXT NOT NULL,
             start_date TEXT NOT NULL,
             due_date TEXT NOT NULL,
@@ -443,7 +443,7 @@ MANUFACTURING_MIGRATIONS: List[Tuple[str, str]] = [
             company_id TEXT NOT NULL,
             challan_no TEXT NOT NULL,
             sc_id TEXT NOT NULL,
-            direction TEXT NOT NULL, -- out|in|return
+            direction TEXT NOT NULL, -- out|in|return|loss
             challan_date TEXT NOT NULL,
             vendor_challan_no TEXT NOT NULL DEFAULT '',
             vehicle_no TEXT NOT NULL DEFAULT '',
@@ -463,6 +463,12 @@ MANUFACTURING_MIGRATIONS: List[Tuple[str, str]] = [
         );
 
         CREATE INDEX IF NOT EXISTS mfg_challans_idx ON mfg_challans (tenant_id, sc_id);
+        """,
+    ),
+    (
+        "mfg_005_mrp_converted_at",
+        """
+        ALTER TABLE mfg_mrp_orders ADD COLUMN converted_at TEXT;
         """,
     ),
 ]

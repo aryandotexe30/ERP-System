@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import unittest
 
 from apps.api.app import ERPApplication
@@ -260,6 +261,139 @@ class TestProduction(ManufacturingCase):
         for ctx in ((self.tid, other), (tenant, self.cid)):
             with self.assertRaises(KeyError):
                 self.svc.get_work_order(*ctx, wo)
+
+
+class TestPlanning(ManufacturingCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.today = dt.date.today()
+        self.week = lambda n: (self.today + dt.timedelta(days=7 * n)).isoformat()
+        self.sales = self.app.services["sales"]
+        self.customer = self.sales.create_customer(*self.ctx, "C1", "Customer")["id"]
+
+    def sell(self, item_id, qty):
+        return self.sales.create_sales_order(*self.ctx, self.customer, [{"item_id": item_id, "qty": qty, "unit_price": 1}], reserve_stock=False)
+
+    def params(self, item_id, **kw):
+        self.svc.set_item_params(*self.ctx, {"item_id": item_id, "lead_time_days": 0, **kw}, self.maker)
+
+    def suggestions(self, run):
+        return {(o["sku"], o["supply_type"]): o["qty"] for o in run["orders"] if o["status"] == "suggested"}
+
+    def test_mrp_nets_each_level_and_does_not_repeat_itself(self) -> None:
+        self.bom(self.sub, [{"item_id": self.raw, "qty": 5}])
+        self.bom(self.fg, [{"item_id": self.sub, "qty": 2}, {"item_id": self.raw, "qty": 1}])
+        self.params(self.raw, lot_policy="min_multiple", min_lot=500, lot_size=100, safety_stock=50)
+        self.sell(self.fg, 150)
+        run = self.svc.run_mrp(*self.ctx, {}, self.maker)
+        # RAW: 150 + 1500 needed + 50 safety - 1000 in stock = 700
+        self.assertEqual(self.suggestions(run), {("FG", "make"): 150.0, ("SUB", "make"): 300.0, ("RAW", "buy"): 700.0})
+        raw = next(o for o in run["orders"] if o["sku"] == "RAW")
+        self.assertEqual({p["source"] for p in raw["pegging"]}, {"FG", "SUB"})
+        for order in run["orders"]:
+            self.svc.convert_mrp_order(*self.ctx, order["id"], {}, self.maker)
+        self.assertEqual(self.suggestions(self.svc.run_mrp(*self.ctx, {}, self.maker)), {})
+        # Buying the requisition must not make it count twice
+        vendor = self.app.services["procurement"].create_vendor(*self.ctx, "V1", "Vendor")["id"]
+        self.app.services["procurement"].create_po(*self.ctx, vendor, [{"item_id": self.raw, "qty": 700, "unit_cost": 10}])
+        self.sell(self.raw, 100)
+        self.assertEqual(self.suggestions(self.svc.run_mrp(*self.ctx, {}, self.maker)), {("RAW", "expedite"): 700.0, ("RAW", "buy"): 500.0})
+
+    def test_orders_consume_the_forecast_and_the_schedule_covers_it(self) -> None:
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 1}])
+        self.params(self.fg, lot_policy="fixed", lot_size=25)
+        for n in range(3):
+            self.svc.set_forecast(*self.ctx, {"item_id": self.fg, "week": self.week(n), "qty": 40}, self.maker)
+        self.sell(self.fg, 60)
+        mps = self.svc.generate_mps(*self.ctx, {"weeks": 4}, self.maker)
+        # Needs 60 now, then 20, then 40, bought in lots of 25
+        self.assertEqual([m["qty"] for m in mps], [75.0, 25.0, 25.0])
+        self.svc.set_mps(*self.ctx, {"item_id": self.fg, "week": self.week(0), "qty": 200}, self.maker)
+        self.assertEqual([m["status"] for m in self.svc.generate_mps(*self.ctx, {"weeks": 4}, self.maker)], ["firm"])
+        run = self.svc.run_mrp(*self.ctx, {"weeks": 4}, self.maker)
+        self.assertEqual(self.suggestions(run), {("FG", "make"): 200.0})
+        made = self.svc.convert_mrp_order(*self.ctx, run["orders"][0]["id"], {}, self.maker)
+        self.assertEqual(self.svc.list_mps(*self.ctx)[0]["wo_id"], made["id"])
+        self.assertEqual(self.suggestions(self.svc.run_mrp(*self.ctx, {"weeks": 4}, self.maker)), {})
+
+    def test_forecast_from_past_sales_keeps_manual_weeks(self) -> None:
+        self.sell(self.fg, 48)
+        past = (self.today - dt.timedelta(days=14)).isoformat()
+        self.app.db.execute("UPDATE sales_orders SET order_date = ?", (past,))
+        self.svc.set_forecast(*self.ctx, {"item_id": self.fg, "week": self.week(1), "qty": 99}, self.maker)
+        self.svc.generate_forecast(*self.ctx, {"weeks": 3, "lookback_weeks": 12}, self.maker)
+        self.assertEqual([f["qty"] for f in self.svc.list_forecasts(*self.ctx)], [4.0, 99.0, 4.0])
+
+    def test_capacity_flags_an_overloaded_week(self) -> None:
+        shift = self.svc.create_shift(*self.ctx, {"code": "D", "name": "Day", "start_time": "09:00", "end_time": "17:00", "working_days": "1,2,3,4,5,6,7"}, self.maker)["id"]
+        wc = self.center(shift_ids=[shift], efficiency_pct=50)
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 1}], routing_id=self.routing({"name": "Run", "work_center_id": wc, "run_minutes": 10}))
+        next_monday = (self.today + dt.timedelta(days=7 - self.today.weekday())).isoformat()
+        self.svc.add_holiday(*self.ctx, {"date": next_monday, "name": "Holiday"}, self.maker)
+        self.order(self.fg, 150, release=False, planned_start=next_monday)
+        cell = self.svc.capacity_plan(*self.ctx, 2)["work_centers"][0]["weeks"][1]
+        # Six days of 480 minutes at half efficiency
+        self.assertEqual((cell["needed_minutes"], cell["available_minutes"], cell["overloaded"]), (1500.0, 1440.0, True))
+
+
+class TestSubcontracting(ManufacturingCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.vendor = self.app.services["procurement"].create_vendor(*self.ctx, "V1", "Plater")["id"]
+
+    def test_job_work_with_components(self) -> None:
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 2}])
+        sc = self.svc.create_subcontract_order(*self.ctx, {"vendor_id": self.vendor, "item_id": self.fg, "qty": 100, "rate": 7, "tds_rate": 1}, self.maker)
+        args, mat = (*self.ctx, sc["id"]), sc["materials"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "holds 0"):
+            self.svc.receive_subcontract(*args, {"qty_good": 10}, self.maker)
+        self.svc.send_materials(*args, {"lines": [{"material_id": mat, "qty": 220}], "vehicle_no": "MH12", "challan_date": "2020-01-01"}, self.maker)
+        self.assertEqual(self.inv.get_stock_balance(*self.ctx, self.raw)["on_hand"], 780.0)
+        self.assert_books_match()
+        self.svc.receive_subcontract(*args, {"qty_good": 57, "qty_rejected": 3}, self.maker)
+        row = self.svc.job_work_reconciliation(*self.ctx)[0]
+        self.assertEqual((row["qty_at_vendor"], row["value_at_vendor"], row["overdue"]), (100.0, 1000.0, True))
+        self.assert_books_match()
+        done = self.svc.receive_subcontract(*args, {"qty_good": 40}, self.maker)
+        self.assertEqual((done["status"], done["charges_accrued"], self.stock(self.fg)), ("received", 679.0, 97.0))
+        with self.assertRaisesRegex(ValueError, "still holds RAW"):
+            self.svc.close_subcontract(*args, self.maker)
+        self.svc.return_from_vendor(*args, {"material_id": mat, "qty": 15}, self.maker)
+        self.svc.write_off_at_vendor(*args, {"material_id": mat, "qty": 5, "reason": "Damaged"}, self.maker)
+        self.assertEqual(self.gl("2010"), 679.0)
+        self.assertEqual(self.svc.bill_subcontract(*args, {}, self.maker)["grand_total"], 794.43)  # + 18% GST - 1% TDS
+        self.assertEqual(self.gl("2010"), 0.0)
+        self.assertEqual(self.svc.close_subcontract(*args, self.maker)["status"], "closed")
+        self.assertEqual(self.svc.job_work_reconciliation(*self.ctx), [])
+        self.assert_books_match()
+
+    def test_batches_at_the_vendor_are_used_in_the_order_sent(self) -> None:
+        resin = self.inv.create_item(*self.ctx, "RESIN", "Resin", standard_cost=5, track_batch=True)["id"]
+        for batch in ("R1", "R2"):
+            self.inv.record_stock_movement(*self.ctx, resin, self.main, 10, unit_cost=5, batch_no=batch)
+        self.bom(self.fg, [{"item_id": resin, "qty": 1}])
+        sc = self.svc.create_subcontract_order(*self.ctx, {"vendor_id": self.vendor, "item_id": self.fg, "qty": 15, "rate": 1}, self.maker)
+        mat = sc["materials"][0]["id"]
+        self.svc.send_materials(*self.ctx, sc["id"], {"lines": [{"material_id": mat, "qty": 10, "batch_no": "R1"}, {"material_id": mat, "qty": 5, "batch_no": "R2"}]}, self.maker)
+        done = self.svc.receive_subcontract(*self.ctx, sc["id"], {"qty_good": 12}, self.maker)
+        self.assertEqual([(x["batch_no"], x["qty"]) for x in done["challans"][-1]["lines"] if x["sku"] == "RESIN"], [("R1", 10.0), ("R2", 2.0)])
+
+    def test_outside_operation_charges_the_work_order(self) -> None:
+        wc = self.center()
+        rt = self.routing({"seq": 10, "name": "Cut", "work_center_id": wc, "run_minutes": 1}, {"seq": 20, "name": "Plate", "is_subcontract": True, "subcontract_rate": 12})
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 1}], routing_id=rt)
+        wo = self.order(self.fg, 10)
+        cut, plate = wo["job_cards"]
+        self.assertEqual([o["id"] for o in self.svc.list_outside_operations(*self.ctx)], [plate["id"]])
+        sc = self.svc.create_subcontract_order(*self.ctx, {"vendor_id": self.vendor, "job_card_id": plate["id"]}, self.maker)
+        with self.assertRaisesRegex(ValueError, "Only 0"):
+            self.svc.receive_subcontract(*self.ctx, sc["id"], {"qty_good": 10}, self.maker)
+        self.svc.issue_materials(*self.ctx, wo["id"], {}, self.maker)
+        self.svc.report_job_card(*self.ctx, cut["id"], {"minutes": 10, "qty_good": 10, "complete": True}, self.maker)
+        self.svc.receive_subcontract(*self.ctx, sc["id"], {"qty_good": 10}, self.maker)
+        done = self.svc.receive_production(*self.ctx, wo["id"], {"qty_good": 10}, self.maker)
+        self.assertEqual((done["status"], done["act_subcontract"], done["wip_value"], self.gl("2010")), ("completed", 120.0, 0.0, 120.0))
+        self.assert_books_match()
 
 
 class TestManufacturingApi(ManufacturingCase):

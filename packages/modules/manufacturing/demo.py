@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Dict
 
 from packages.core.utils import to_decimal
@@ -90,5 +91,11 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
         pump = svc.create_work_order(tid, cid, {"item_id": ids["MFG-PUMP"], "qty": 20, "priority": 2}, actor)
         svc.release_work_order(tid, cid, pump["id"], {}, actor)
         svc.create_work_order(tid, cid, {"item_id": ids["MFG-PUMP"], "qty": 50}, actor)
+
+        for sku, days in (("MFG-PUMP", 3), ("MFG-CASING", 2)):
+            svc.set_item_params(tid, cid, {"item_id": ids[sku], "lead_time_days": days, "lot_policy": "min_multiple", "lot_size": 10}, actor)
+        for week, qty in enumerate((60, 45, 70, 55, 80, 65)):
+            day = dt.date.today() + dt.timedelta(days=7 * week)
+            svc.set_forecast(tid, cid, {"item_id": ids["MFG-PUMP"], "week": day.isoformat(), "qty": qty}, actor)
     return {"status": "loaded", "items": len(ids)}
 
