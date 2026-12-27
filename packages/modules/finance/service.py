@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
+import re
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -344,20 +344,23 @@ class FinanceService(FinanceContract):
         inv_id = new_id("inv")
         prefix = "CN" if invoice_type == "credit_note" else "INV"
         inv_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
-        irn = hashlib.sha256(f"{tenant_id}|{inv_no}|{grand_total}|{idate}".encode()).hexdigest()[:32].upper() if invoice_type == "tax_invoice" else None
+        # Never fabricate a fake IRN locally: a legally valid IRN must be issued by the
+        # government Invoice Registration Portal (IRP) via a GSP integration.
+        irn: Optional[str] = None
+        irn_status = "pending_irp" if invoice_type in ("tax_invoice", "credit_note", "debit_note") else "not_applicable"
         now = utc_now_iso()
 
         with self.db.transaction(tenant_id):
             self.db.execute(
                 "INSERT INTO fin_ar_invoices (id, tenant_id, company_id, invoice_no, invoice_type, customer_id, customer_name, "
                 "customer_gstin, company_state, place_of_supply, issue_date, due_date, currency, subtotal, tax_total, "
-                "cgst_total, sgst_total, igst_total, grand_total, paid_amount, status, irn, ref_type, ref_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0.00', 'open', ?, ?, ?, ?)",
+                "cgst_total, sgst_total, igst_total, grand_total, paid_amount, status, irn, irn_status, ref_type, ref_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0.00', 'open', ?, ?, ?, ?, ?)",
                 (
                     inv_id, tenant_id, company_id, inv_no, invoice_type, customer_id, customer_name,
                     customer_gstin or "", c_state, pos, idate, ddate, currency,
                     str(subtotal), str(tax_total), str(cgst), str(sgst), str(igst), str(grand_total),
-                    irn, ref_type, ref_id, now,
+                    irn, irn_status, ref_type, ref_id, now,
                 ),
             )
             for pl in parsed_lines:
@@ -372,31 +375,133 @@ class FinanceService(FinanceContract):
                     ),
                 )
 
-        journal_id = None
-        if auto_post and invoice_type != "proforma" and grand_total > 0:
-            is_cn = invoice_type == "credit_note"
-            j_lines: List[Dict[str, Any]] = [
-                {"account_code": "1100", "debit": 0 if is_cn else float(grand_total), "credit": float(grand_total) if is_cn else 0}
-            ]
-            for acode, amt in revenue_buckets.items():
-                j_lines.append({"account_code": acode, "debit": float(amt) if is_cn else 0, "credit": 0 if is_cn else float(amt)})
-            if cgst > 0:
-                j_lines.append({"account_code": "2110", "debit": float(cgst) if is_cn else 0, "credit": 0 if is_cn else float(cgst)})
-            if sgst > 0:
-                j_lines.append({"account_code": "2120", "debit": float(sgst) if is_cn else 0, "credit": 0 if is_cn else float(sgst)})
-            if igst > 0:
-                j_lines.append({"account_code": "2130", "debit": float(igst) if is_cn else 0, "credit": 0 if is_cn else float(igst)})
-            jrn = self.post_journal_entry(
-                tenant_id, company_id, j_lines,
-                description=f"{invoice_type.replace('_', ' ').title()} {inv_no} - {customer_name}",
-                ref_type="ar_invoice", ref_id=inv_id, entry_date=idate, actor_id=actor_id, currency=currency,
-            )
-            journal_id = jrn["id"]
-            self.db.execute("UPDATE fin_ar_invoices SET journal_id = ? WHERE id = ?", (journal_id, inv_id))
+            if auto_post and invoice_type != "proforma" and grand_total > 0:
+                is_cn = invoice_type == "credit_note"
+                j_lines: List[Dict[str, Any]] = [
+                    {"account_code": "1100", "debit": 0 if is_cn else float(grand_total), "credit": float(grand_total) if is_cn else 0}
+                ]
+                for acode, amt in revenue_buckets.items():
+                    j_lines.append({"account_code": acode, "debit": float(amt) if is_cn else 0, "credit": 0 if is_cn else float(amt)})
+                if cgst > 0:
+                    j_lines.append({"account_code": "2110", "debit": float(cgst) if is_cn else 0, "credit": 0 if is_cn else float(cgst)})
+                if sgst > 0:
+                    j_lines.append({"account_code": "2120", "debit": float(sgst) if is_cn else 0, "credit": 0 if is_cn else float(sgst)})
+                if igst > 0:
+                    j_lines.append({"account_code": "2130", "debit": float(igst) if is_cn else 0, "credit": 0 if is_cn else float(igst)})
+                jrn = self.post_journal_entry(
+                    tenant_id, company_id, j_lines,
+                    description=f"{invoice_type.replace('_', ' ').title()} {inv_no} - {customer_name}",
+                    ref_type="ar_invoice", ref_id=inv_id, entry_date=idate, actor_id=actor_id, currency=currency,
+                )
+                self.db.execute("UPDATE fin_ar_invoices SET journal_id = ? WHERE tenant_id = ? AND id = ?", (jrn["id"], tenant_id, inv_id))
 
-        inv = self.get_ar_invoice(tenant_id, inv_id)
+            inv = self.get_ar_invoice(tenant_id, inv_id)
+
         self.events.publish(events_schema.FINANCE_AR_INVOICE_CREATED, inv, tenant_id=tenant_id)
         return inv
+
+    def build_einvoice_irp_payload(self, tenant_id: str, company_id: str, invoice_id: str) -> Dict[str, Any]:
+        """Build NIC GST e-Invoice v1.1 JSON payload ready for submission to the government IRP/GSP."""
+        inv = self.get_ar_invoice(tenant_id, invoice_id)
+        company = self.tenancy.get_company(tenant_id, company_id) or {}
+        doc_type = {"tax_invoice": "INV", "credit_note": "CRN", "debit_note": "DBN"}.get(inv["invoice_type"], "INV")
+        item_list = []
+        for idx, ln in enumerate(inv["lines"], start=1):
+            taxable = round_money(to_decimal(ln["qty"]) * to_decimal(ln["unit_price"]) - to_decimal(ln["discount_amount"]))
+            is_igst = to_decimal(inv["igst_total"]) > 0
+            tax_amt = to_decimal(ln["tax_amount"])
+            item_list.append({
+                "SlNo": str(idx),
+                "PrdDesc": ln["description"],
+                "IsServc": "N",
+                "HsnCd": ln.get("hsn_sac") or "",
+                "Qty": float(ln["qty"]),
+                "UnitPrice": float(ln["unit_price"]),
+                "TotAmt": float(taxable),
+                "AssAmt": float(taxable),
+                "GstRt": float(ln["tax_rate"]),
+                "IgstAmt": float(tax_amt) if is_igst else 0.0,
+                "CgstAmt": 0.0 if is_igst else float(round_money(tax_amt / Decimal("2"))),
+                "SgstAmt": 0.0 if is_igst else float(tax_amt - round_money(tax_amt / Decimal("2"))),
+                "TotItemVal": float(ln["line_total"]),
+            })
+        return {
+            "Version": "1.1",
+            "irn_status": inv.get("irn_status", "pending_irp"),
+            "TranDtls": {"TaxSch": "GST", "SupTyp": "B2B" if inv.get("customer_gstin") else "B2C"},
+            "DocDtls": {
+                "Typ": doc_type,
+                "No": inv["invoice_no"],
+                "Dt": dt.date.fromisoformat(inv["issue_date"]).strftime("%d/%m/%Y"),
+            },
+            "SellerDtls": {
+                "Gstin": company.get("tax_id", ""),
+                "LglNm": company.get("legal_name") or company.get("name", ""),
+                "Stcd": company.get("state_code", inv.get("company_state", "27")),
+            },
+            "BuyerDtls": {
+                "Gstin": inv.get("customer_gstin") or "URP",
+                "LglNm": inv["customer_name"],
+                "Pos": inv.get("place_of_supply", "27"),
+                "Stcd": inv.get("place_of_supply", "27"),
+            },
+            "ItemList": item_list,
+            "ValDtls": {
+                "AssVal": float(inv["subtotal"]),
+                "CgstVal": float(inv["cgst_total"]),
+                "SgstVal": float(inv["sgst_total"]),
+                "IgstVal": float(inv["igst_total"]),
+                "TotInvVal": float(inv["grand_total"]),
+            },
+        }
+
+    def record_irp_acknowledgement(
+        self,
+        tenant_id: str,
+        invoice_id: str,
+        irn: str,
+        ack_no: str,
+        ack_date: str,
+        signed_qr: str = "",
+        actor_id: str = "system",
+    ) -> Dict[str, Any]:
+        """Store a genuine 64-hex SHA-256 IRN & acknowledgement returned by the government IRP/GSP."""
+        clean_irn = (irn or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", clean_irn):
+            raise ValueError("Invalid IRN: government IRP issues a 64-character hexadecimal SHA-256 IRN")
+        if not (ack_no or "").strip():
+            raise ValueError("IRP acknowledgement number (ack_no) is required")
+        inv = self.get_ar_invoice(tenant_id, invoice_id)
+        if inv.get("invoice_type") == "proforma":
+            raise ValueError("Proforma invoices are not eligible for IRN registration")
+        self.db.execute(
+            "UPDATE fin_ar_invoices SET irn = ?, irn_status = 'registered', irp_ack_no = ?, irp_ack_date = ?, irp_signed_qr = ? "
+            "WHERE tenant_id = ? AND id = ?",
+            (clean_irn, ack_no.strip(), ack_date.strip(), signed_qr, tenant_id, invoice_id),
+        )
+        updated = self.get_ar_invoice(tenant_id, invoice_id)
+        self.audit.log(
+            tenant_id, actor_id, "finance.irn_registered", "fin_ar_invoice", invoice_id,
+            old_values={"irn": inv.get("irn"), "irn_status": inv.get("irn_status")},
+            new_values={"irn": clean_irn, "irn_status": "registered", "irp_ack_no": ack_no.strip()},
+        )
+        return updated
+
+    def cancel_irn(self, tenant_id: str, invoice_id: str, reason: str, actor_id: str = "system") -> Dict[str, Any]:
+        inv = self.get_ar_invoice(tenant_id, invoice_id)
+        if inv.get("irn_status") != "registered":
+            raise ValueError("Only a registered IRN can be cancelled")
+        self.db.execute(
+            "UPDATE fin_ar_invoices SET irn_status = 'cancelled' WHERE tenant_id = ? AND id = ?",
+            (tenant_id, invoice_id),
+        )
+        updated = self.get_ar_invoice(tenant_id, invoice_id)
+        self.audit.log(
+            tenant_id, actor_id, "finance.irn_cancelled", "fin_ar_invoice", invoice_id,
+            old_values={"irn_status": "registered"},
+            new_values={"irn_status": "cancelled", "reason": reason},
+        )
+        return updated
 
     def get_ar_invoice(self, tenant_id: str, invoice_id: str) -> Dict[str, Any]:
         row = self.db.fetchone("SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND id = ?", (tenant_id, invoice_id))
@@ -533,23 +638,24 @@ class FinanceService(FinanceContract):
                     ),
                 )
 
-        if auto_post and (subtotal + tax_total) > 0:
-            j_lines: List[Dict[str, Any]] = []
-            for acode, amt in debit_buckets.items():
-                j_lines.append({"account_code": acode, "debit": float(amt), "credit": 0})
-            if tax_total > 0:
-                j_lines.append({"account_code": "1300", "debit": float(tax_total), "credit": 0})
-            if tds_amt > 0:
-                j_lines.append({"account_code": "2200", "debit": 0, "credit": float(tds_amt)})
-            j_lines.append({"account_code": "2000", "debit": 0, "credit": float(grand_total)})
-            jrn = self.post_journal_entry(
-                tenant_id, company_id, j_lines,
-                description=f"Vendor Bill {bill_no} - {vendor_name}",
-                ref_type="ap_bill", ref_id=bill_id, entry_date=bdate, actor_id=actor_id, currency=currency,
-            )
-            self.db.execute("UPDATE fin_ap_bills SET journal_id = ? WHERE id = ?", (jrn["id"], bill_id))
+            if auto_post and (subtotal + tax_total) > 0:
+                j_lines: List[Dict[str, Any]] = []
+                for acode, amt in debit_buckets.items():
+                    j_lines.append({"account_code": acode, "debit": float(amt), "credit": 0})
+                if tax_total > 0:
+                    j_lines.append({"account_code": "1300", "debit": float(tax_total), "credit": 0})
+                if tds_amt > 0:
+                    j_lines.append({"account_code": "2200", "debit": 0, "credit": float(tds_amt)})
+                j_lines.append({"account_code": "2000", "debit": 0, "credit": float(grand_total)})
+                jrn = self.post_journal_entry(
+                    tenant_id, company_id, j_lines,
+                    description=f"Vendor Bill {bill_no} - {vendor_name}",
+                    ref_type="ap_bill", ref_id=bill_id, entry_date=bdate, actor_id=actor_id, currency=currency,
+                )
+                self.db.execute("UPDATE fin_ap_bills SET journal_id = ? WHERE tenant_id = ? AND id = ?", (jrn["id"], tenant_id, bill_id))
 
-        bill = self.get_ap_bill(tenant_id, bill_id)
+            bill = self.get_ap_bill(tenant_id, bill_id)
+
         self.events.publish(events_schema.FINANCE_AP_BILL_CREATED, bill, tenant_id=tenant_id)
         return bill
 
@@ -598,45 +704,46 @@ class FinanceService(FinanceContract):
         pid = new_id("pay")
         pno = self.custom_fields.next_number(tenant_id, company_id, "PAY")
 
-        jrn_id = None
-        if status == "cleared":
-            if direction == "inbound":
-                j_lines = [
-                    {"account_code": bank_account_code, "debit": float(amt), "credit": 0},
-                    {"account_code": "1100", "debit": 0, "credit": float(amt)},
-                ]
-            else:
-                j_lines = [
-                    {"account_code": "2000", "debit": float(amt), "credit": 0},
-                    {"account_code": bank_account_code, "debit": 0, "credit": float(amt)},
-                ]
-            jrn = self.post_journal_entry(
-                tenant_id, company_id, j_lines,
-                description=f"Payment {pno} ({direction}) {reference}",
-                ref_type="payment", ref_id=pid, entry_date=pdate, actor_id=actor_id,
+        with self.db.transaction(tenant_id):
+            jrn_id = None
+            if status == "cleared":
+                if direction == "inbound":
+                    j_lines = [
+                        {"account_code": bank_account_code, "debit": float(amt), "credit": 0},
+                        {"account_code": "1100", "debit": 0, "credit": float(amt)},
+                    ]
+                else:
+                    j_lines = [
+                        {"account_code": "2000", "debit": float(amt), "credit": 0},
+                        {"account_code": bank_account_code, "debit": 0, "credit": float(amt)},
+                    ]
+                jrn = self.post_journal_entry(
+                    tenant_id, company_id, j_lines,
+                    description=f"Payment {pno} ({direction}) {reference}",
+                    ref_type="payment", ref_id=pid, entry_date=pdate, actor_id=actor_id,
+                )
+                jrn_id = jrn["id"]
+
+            self.db.execute(
+                "INSERT INTO fin_payments (id, tenant_id, company_id, payment_no, direction, party_type, party_id, invoice_id, bill_id, "
+                "payment_mode, cheque_no, pdc_maturity_date, amount, payment_date, status, journal_id, reference, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, tenant_id, company_id, pno, direction, party_type, party_id, invoice_id, bill_id, payment_mode, cheque_no, pdc_maturity_date, str(amt), pdate, status, jrn_id, reference, utc_now_iso()),
             )
-            jrn_id = jrn["id"]
 
-        self.db.execute(
-            "INSERT INTO fin_payments (id, tenant_id, company_id, payment_no, direction, party_type, party_id, invoice_id, bill_id, "
-            "payment_mode, cheque_no, pdc_maturity_date, amount, payment_date, status, journal_id, reference, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (pid, tenant_id, company_id, pno, direction, party_type, party_id, invoice_id, bill_id, payment_mode, cheque_no, pdc_maturity_date, str(amt), pdate, status, jrn_id, reference, utc_now_iso()),
-        )
+            if invoice_id and status == "cleared":
+                inv = self.get_ar_invoice(tenant_id, invoice_id)
+                new_paid = to_decimal(inv["paid_amount"]) + amt
+                new_status = "paid" if new_paid >= to_decimal(inv["grand_total"]) else "partial"
+                self.db.execute("UPDATE fin_ar_invoices SET paid_amount=?, status=? WHERE tenant_id = ? AND id=?", (str(round_money(new_paid)), new_status, tenant_id, invoice_id))
+            if bill_id and status == "cleared":
+                bill = self.get_ap_bill(tenant_id, bill_id)
+                new_paid = to_decimal(bill["paid_amount"]) + amt
+                new_status = "paid" if new_paid >= to_decimal(bill["grand_total"]) else "partial"
+                self.db.execute("UPDATE fin_ap_bills SET paid_amount=?, status=? WHERE tenant_id = ? AND id=?", (str(round_money(new_paid)), new_status, tenant_id, bill_id))
 
-        if invoice_id and status == "cleared":
-            inv = self.get_ar_invoice(tenant_id, invoice_id)
-            new_paid = to_decimal(inv["paid_amount"]) + amt
-            new_status = "paid" if new_paid >= to_decimal(inv["grand_total"]) else "partial"
-            self.db.execute("UPDATE fin_ar_invoices SET paid_amount=?, status=? WHERE id=?", (str(round_money(new_paid)), new_status, invoice_id))
-        if bill_id and status == "cleared":
-            bill = self.get_ap_bill(tenant_id, bill_id)
-            new_paid = to_decimal(bill["paid_amount"]) + amt
-            new_status = "paid" if new_paid >= to_decimal(bill["grand_total"]) else "partial"
-            self.db.execute("UPDATE fin_ap_bills SET paid_amount=?, status=? WHERE id=?", (str(round_money(new_paid)), new_status, bill_id))
-
-        pay = self.db.fetchone("SELECT * FROM fin_payments WHERE id = ?", (pid,))
-        assert pay is not None
+            pay = self.db.fetchone("SELECT * FROM fin_payments WHERE tenant_id = ? AND id = ?", (tenant_id, pid))
+            assert pay is not None
         self.events.publish(events_schema.FINANCE_PAYMENT_RECORDED, pay, tenant_id=tenant_id)
         return pay
 
@@ -819,21 +926,22 @@ class FinanceService(FinanceContract):
             dep = round_money(book - salvage)
 
         pdate = period_date or today_iso()
-        jrn = self.post_journal_entry(
-            tenant_id, company_id,
-            [{"account_code": "6200", "debit": float(dep), "credit": 0}, {"account_code": "1410", "debit": 0, "credit": float(dep)}],
-            description=f"Depreciation ({asset['depreciation_method']}) - {asset['asset_code']}",
-            ref_type="depreciation", ref_id=asset_id, entry_date=pdate, actor_id=actor_id,
-        )
-        new_accum = round_money(accum + dep)
-        new_book = round_money(cost - new_accum)
-        self.db.execute("UPDATE fin_fixed_assets SET accumulated_depreciation = ? WHERE id = ?", (str(new_accum), asset_id))
-        de_id = new_id("dep")
-        self.db.execute(
-            "INSERT INTO fin_depreciation_entries (id, tenant_id, company_id, asset_id, period_date, amount, book_value_after, journal_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (de_id, tenant_id, company_id, asset_id, pdate, str(dep), str(new_book), jrn["id"], utc_now_iso()),
-        )
+        with self.db.transaction(tenant_id):
+            jrn = self.post_journal_entry(
+                tenant_id, company_id,
+                [{"account_code": "6200", "debit": float(dep), "credit": 0}, {"account_code": "1410", "debit": 0, "credit": float(dep)}],
+                description=f"Depreciation ({asset['depreciation_method']}) - {asset['asset_code']}",
+                ref_type="depreciation", ref_id=asset_id, entry_date=pdate, actor_id=actor_id,
+            )
+            new_accum = round_money(accum + dep)
+            new_book = round_money(cost - new_accum)
+            self.db.execute("UPDATE fin_fixed_assets SET accumulated_depreciation = ? WHERE tenant_id = ? AND id = ?", (str(new_accum), tenant_id, asset_id))
+            de_id = new_id("dep")
+            self.db.execute(
+                "INSERT INTO fin_depreciation_entries (id, tenant_id, company_id, asset_id, period_date, amount, book_value_after, journal_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (de_id, tenant_id, company_id, asset_id, pdate, str(dep), str(new_book), jrn["id"], utc_now_iso()),
+            )
         return {"asset_id": asset_id, "depreciation_amount": money_float(dep), "accumulated_depreciation": money_float(new_accum), "book_value_after": money_float(new_book), "journal_id": jrn["id"]}
 
     # ── Aging, Tax / GST Compliance & Financial Statements ─────────────────

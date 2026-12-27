@@ -172,26 +172,40 @@ class ERPApplication:
             d = req.json_dict()
             return self.custom_fields.define_field(req.tenant_id, d["entity_type"], d["field_key"], d["label"], d.get("field_type", "text"), d.get("options"), bool(d.get("required", False)))
 
-        # Control Plane Routes
-        @r.get("/api/v1/control-plane/status", permission="core.read", tags=["Control Plane"])
+        # Control Plane Routes (strict tenant isolation — platform.* never matched by tenant roles)
+        @r.get("/api/v1/control-plane/status", permission="core.admin", tags=["Control Plane"])
         def cp_status(req: Request) -> Any:
+            own_tenant = self.tenancy.get_tenant(req.tenant_id) or self.tenancy.ensure_default_tenant()
             return {
                 "diagnostics": self.control_plane.diagnostics(),
                 "metering": self.control_plane.usage_metering(req.tenant_id),
                 "license": self.licensing.status_summary(req.tenant_id),
-                "tenants": self.tenancy.list_tenants() if self.config.is_saas else [self.tenancy.ensure_default_tenant()],
+                "tenants": [own_tenant],
             }
 
-        @r.post("/api/v1/control-plane/tenants", permission="*", tags=["Control Plane"])
+        @r.get("/api/v1/control-plane/tenants", permission="platform.admin", tags=["Control Plane"])
+        def cp_list_tenants(req: Request) -> Any:
+            return {
+                "diagnostics": self.control_plane.platform_diagnostics(),
+                "tenants": self.tenancy.list_tenants(),
+            }
+
+        @r.post("/api/v1/control-plane/tenants", permission="platform.admin", tags=["Control Plane"])
         def cp_create_tenant(req: Request) -> Any:
             d = req.json_dict()
             return self.control_plane.provision_saas_tenant(d["slug"], d["name"], d.get("plan", "growth"), d.get("enabled_modules"), int(d.get("max_users", 50)))
 
-        @r.post("/api/v1/control-plane/license/issue", permission="*", tags=["Control Plane"])
+        @r.post("/api/v1/control-plane/license/issue", permission="core.admin", tags=["Control Plane"])
         def cp_issue_license(req: Request) -> Any:
+            user = req.require_user()
             d = req.json_dict()
+            target_tenant = d.get("tenant_id", req.tenant_id)
+            if self.config.is_saas and not self.auth.has_permission(req.tenant_id, user["id"], "platform.admin"):
+                raise HTTPError(403, "Forbidden: issuing Cloud SaaS licenses requires platform.admin")
+            if target_tenant != req.tenant_id and not self.auth.has_permission(req.tenant_id, user["id"], "platform.admin"):
+                raise HTTPError(403, "Forbidden: cannot issue license for another tenant")
             return self.licensing.issue_license(
-                d.get("tenant_id", req.tenant_id), d.get("enabled_modules", ["*"]),
+                target_tenant, d.get("enabled_modules", ["*"]),
                 int(d.get("max_users", 50)), int(d.get("max_companies", 5)),
                 int(d.get("days_valid", 365)), d.get("deployment_mode", self.config.deployment_mode),
                 d.get("customer_name", "MSME Customer"),
@@ -202,11 +216,14 @@ class ERPApplication:
             d = req.json_dict()
             return self.licensing.verify_license(d.get("token", ""))
 
-        @r.post("/api/v1/control-plane/backup", permission="*", tags=["Control Plane"])
+        @r.post("/api/v1/control-plane/backup", permission="core.admin", tags=["Control Plane"])
         def cp_backup(req: Request) -> Any:
+            user = req.require_user()
+            if self.config.is_saas and not self.auth.has_permission(req.tenant_id, user["id"], "platform.admin"):
+                raise HTTPError(403, "Forbidden: full database backup in Cloud SaaS mode requires platform.admin")
             return self.control_plane.backup_database()
 
-        @r.post("/api/v1/control-plane/export-tenant", permission="*", tags=["Control Plane"])
+        @r.post("/api/v1/control-plane/export-tenant", permission="core.admin", tags=["Control Plane"])
         def cp_export(req: Request) -> Any:
             return self.control_plane.export_tenant(req.tenant_id)
 
@@ -336,11 +353,20 @@ class ERPApplication:
             if user:
                 jwt_tenant = user["tenant_id"]
 
-        tenant_id = self.tenancy.resolve_tenant_id(
-            header_tenant=lower_headers.get("x-tenant-id"),
-            host=lower_headers.get("host"),
-            jwt_tenant=jwt_tenant,
-        )
+        header_tenant = lower_headers.get("x-tenant-id")
+        if user and header_tenant:
+            resolved_hdr = self.tenancy.get_tenant(header_tenant)
+            if not resolved_hdr or resolved_hdr["id"] != user["tenant_id"]:
+                return json_response({"error": "Cross-tenant access denied"}, 403)
+
+        if route.require_auth or header_tenant or jwt_tenant:
+            tenant_id = self.tenancy.resolve_tenant_id(
+                header_tenant=header_tenant,
+                host=lower_headers.get("host"),
+                jwt_tenant=jwt_tenant,
+            )
+        else:
+            tenant_id = "default"
         company_id = lower_headers.get("x-company-id", "")
 
         if route.require_auth and not user:

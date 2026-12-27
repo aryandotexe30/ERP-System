@@ -46,13 +46,13 @@ class PostgresAdapter(DatabaseAdapter):
         self._psycopg2 = psycopg2
         self._extras = psycopg2.extras
         self._conn = psycopg2.connect(database_url)
-        self._in_tx = False
+        self._tx_depth = 0
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         pg_sql = _translate_placeholders(sql)
         cur = self._conn.cursor(cursor_factory=self._extras.RealDictCursor)
         cur.execute(pg_sql, tuple(params))
-        if not self._in_tx:
+        if self._tx_depth == 0:
             self._conn.commit()
         return cur
 
@@ -88,12 +88,16 @@ class PostgresAdapter(DatabaseAdapter):
 
     @contextmanager
     def transaction(self, tenant_id: Optional[str] = None) -> Iterator[None]:
-        if self._in_tx:
+        if self._tx_depth > 0:
             if tenant_id:
                 self.ensure_tenant_rls_context(tenant_id)
-            yield
+            self._tx_depth += 1
+            try:
+                yield
+            finally:
+                self._tx_depth -= 1
             return
-        self._in_tx = True
+        self._tx_depth = 1
         try:
             if tenant_id:
                 self.ensure_tenant_rls_context(tenant_id)
@@ -103,7 +107,15 @@ class PostgresAdapter(DatabaseAdapter):
             self._conn.rollback()
             raise
         finally:
-            self._in_tx = False
+            self._tx_depth = 0
+
+    def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
+        safe_table = table.replace('"', '""')
+        cur = self._conn.cursor()
+        cur.execute(
+            f'SELECT id FROM "{safe_table}" WHERE tenant_id = %s AND id = %s FOR UPDATE',
+            (tenant_id, row_id),
+        )
 
     def ensure_tenant_rls_context(self, tenant_id: str) -> None:
         cur = self._conn.cursor()

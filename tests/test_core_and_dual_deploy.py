@@ -18,6 +18,8 @@ class TestCoreAndDualDeploy(unittest.TestCase):
             deployment_mode="saas",
             db_path=os.path.join(self.tmp.name, "erp.db"),
             storage_dir=os.path.join(self.tmp.name, "storage"),
+            jwt_secret="x9K2mP7qR4tV8wY1zB5nL3jH6fD0sA2cE4gU7iO9pQ",
+            license_secret="m3N8bV2cX7zL1kJ6hG4fD9sA5pO0iU3yT8rE2wQ6aZ",
             enforce_license=True,
         )
         self.app = ERPApplication(cfg)

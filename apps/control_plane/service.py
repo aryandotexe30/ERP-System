@@ -39,9 +39,11 @@ class ControlPlaneService:
             "queue_backend": self.config.queue_backend,
             "ai_provider": self.config.ai_provider,
             "table_count": len(tables),
-            "tenant_count": len(self.tenancy.list_tenants()),
             "checked_at": utc_now_iso(),
         }
+
+    def platform_diagnostics(self) -> Dict[str, Any]:
+        return {**self.diagnostics(), "tenant_count": len(self.tenancy.list_tenants())}
 
     def usage_metering(self, tenant_id: str) -> Dict[str, Any]:
         users = self.db.fetchone("SELECT COUNT(*) AS c FROM core_users WHERE tenant_id = ?", (tenant_id,))

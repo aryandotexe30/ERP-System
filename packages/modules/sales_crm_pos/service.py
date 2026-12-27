@@ -266,81 +266,87 @@ class SalesCRMPOSService:
         tracking_no: str = "",
         actor_id: str = "system",
     ) -> Dict[str, Any]:
-        so = self.get_sales_order(tenant_id, order_id)
-        cust = self.db.fetchone("SELECT * FROM sales_customers WHERE id = ?", (so["customer_id"],))
-        did = new_id("dlv")
-        cno = self.custom_fields.next_number(tenant_id, company_id, "DC")
-        total_cogs = Decimal("0.00")
-        inv_lines: List[Dict[str, Any]] = []
+        with self.db.transaction(tenant_id):
+            so = self.get_sales_order(tenant_id, order_id)
+            cust = self.db.fetchone("SELECT * FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, so["customer_id"]))
+            did = new_id("dlv")
+            cno = self.custom_fields.next_number(tenant_id, company_id, "DC")
+            total_cogs = Decimal("0.00")
+            inv_lines: List[Dict[str, Any]] = []
 
-        for ln in so["lines"]:
-            remaining = to_decimal(ln["qty"]) - to_decimal(ln["delivered_qty"])
-            if remaining <= 0:
-                continue
-            if ln.get("reservation_id"):
-                self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
-            mv = self.inventory.record_stock_movement(
-                tenant_id, company_id, ln["item_id"], warehouse_id, -float(remaining),
-                movement_type="sale", ref_type="delivery", ref_id=did, actor_id=actor_id,
+            for ln in so["lines"]:
+                remaining = to_decimal(ln["qty"]) - to_decimal(ln["delivered_qty"])
+                if remaining <= 0:
+                    continue
+                if ln.get("reservation_id"):
+                    self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+                mv = self.inventory.record_stock_movement(
+                    tenant_id, company_id, ln["item_id"], warehouse_id, -float(remaining),
+                    movement_type="sale", ref_type="delivery", ref_id=did, actor_id=actor_id,
+                )
+                total_cogs += abs(to_decimal(mv["total_value"]))
+                self.db.execute(
+                    "UPDATE sales_order_lines SET delivered_qty = ? WHERE tenant_id = ? AND id = ?",
+                    (str(ln["qty"]), tenant_id, ln["id"]),
+                )
+                inv_lines.append({
+                    "item_id": ln["item_id"], "description": ln["description"],
+                    "qty": float(remaining), "unit_price": float(ln["unit_price"]), "tax_rate": float(ln["tax_rate"]),
+                })
+
+            if not inv_lines:
+                raise ValueError("Sales order is already fully delivered")
+
+            ar_inv = self.finance.create_ar_invoice(
+                tenant_id, company_id, so["customer_id"], so["customer_name"], inv_lines,
+                ref_type="sales_order", ref_id=order_id, actor_id=actor_id,
+                place_of_supply=cust["state_code"] if cust else "27",
+                customer_gstin=cust["gstin"] if cust else "",
             )
-            total_cogs += abs(to_decimal(mv["total_value"]))
-            self.db.execute("UPDATE sales_order_lines SET delivered_qty = ? WHERE id = ?", (str(ln["qty"]), ln["id"]))
-            inv_lines.append({
-                "item_id": ln["item_id"], "description": ln["description"],
-                "qty": float(remaining), "unit_price": float(ln["unit_price"]), "tax_rate": float(ln["tax_rate"]),
-            })
+            cogs_jrn_id = None
+            if total_cogs > 0:
+                cj = self.finance.post_journal_entry(
+                    tenant_id, company_id,
+                    [{"account_code": "5000", "debit": float(total_cogs), "credit": 0}, {"account_code": "1200", "debit": 0, "credit": float(total_cogs)}],
+                    description=f"COGS for Delivery {cno} / SO {so['order_no']}", ref_type="delivery", ref_id=did, actor_id=actor_id,
+                )
+                cogs_jrn_id = cj["id"]
 
-        if not inv_lines:
-            raise ValueError("Sales order is already fully delivered")
-
-        ar_inv = self.finance.create_ar_invoice(
-            tenant_id, company_id, so["customer_id"], so["customer_name"], inv_lines,
-            ref_type="sales_order", ref_id=order_id, actor_id=actor_id,
-            place_of_supply=cust["state_code"] if cust else "27",
-            customer_gstin=cust["gstin"] if cust else "",
-        )
-        cogs_jrn_id = None
-        if total_cogs > 0:
-            cj = self.finance.post_journal_entry(
-                tenant_id, company_id,
-                [{"account_code": "5000", "debit": float(total_cogs), "credit": 0}, {"account_code": "1200", "debit": 0, "credit": float(total_cogs)}],
-                description=f"COGS for Delivery {cno} / SO {so['order_no']}", ref_type="delivery", ref_id=did, actor_id=actor_id,
+            self.db.execute(
+                "INSERT INTO sales_deliveries (id, tenant_id, company_id, challan_no, order_id, warehouse_id, dispatch_date, carrier, tracking_no, invoice_id, cogs_journal_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (did, tenant_id, company_id, cno, order_id, warehouse_id, today_iso(), carrier, tracking_no, ar_inv["id"], cogs_jrn_id, utc_now_iso()),
             )
-            cogs_jrn_id = cj["id"]
+            self.db.execute("UPDATE sales_orders SET status = 'invoiced' WHERE tenant_id = ? AND id = ?", (tenant_id, order_id))
+            dlv = self.db.fetchone("SELECT * FROM sales_deliveries WHERE tenant_id = ? AND id = ?", (tenant_id, did))
+            assert dlv is not None
+            result = {"delivery": dlv, "invoice": ar_inv, "cogs_amount": money_float(total_cogs)}
 
-        self.db.execute(
-            "INSERT INTO sales_deliveries (id, tenant_id, company_id, challan_no, order_id, warehouse_id, dispatch_date, carrier, tracking_no, invoice_id, cogs_journal_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (did, tenant_id, company_id, cno, order_id, warehouse_id, today_iso(), carrier, tracking_no, ar_inv["id"], cogs_jrn_id, utc_now_iso()),
-        )
-        self.db.execute("UPDATE sales_orders SET status = 'invoiced' WHERE id = ?", (order_id,))
-        dlv = self.db.fetchone("SELECT * FROM sales_deliveries WHERE id = ?", (did,))
-        assert dlv is not None
-        result = {"delivery": dlv, "invoice": ar_inv, "cogs_amount": money_float(total_cogs)}
         self.events.publish(events_schema.SALES_DELIVERY_DISPATCHED, result, tenant_id=tenant_id)
         return result
 
     def process_rma(self, tenant_id: str, company_id: str, customer_id: str, item_id: str, warehouse_id: str, qty: float, refund_unit_price: float, reason: str = "", order_id: Optional[str] = None, actor_id: str = "system") -> Dict[str, Any]:
-        cust = self.db.fetchone("SELECT name FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, customer_id))
-        cname = cust["name"] if cust else customer_id
-        rid = new_id("rma")
-        rno = self.custom_fields.next_number(tenant_id, company_id, "RMA")
-        self.inventory.record_stock_movement(
-            tenant_id, company_id, item_id, warehouse_id, abs(qty),
-            movement_type="return", ref_type="rma", ref_id=rid, actor_id=actor_id,
-        )
-        cn = self.finance.create_ar_invoice(
-            tenant_id, company_id, customer_id, cname,
-            [{"item_id": item_id, "description": f"RMA Return {rno}: {reason}", "qty": qty, "unit_price": refund_unit_price, "tax_rate": 18.0}],
-            invoice_type="credit_note", ref_type="rma", ref_id=rid, actor_id=actor_id,
-        )
-        self.db.execute(
-            "INSERT INTO sales_rmas (id, tenant_id, company_id, rma_no, order_id, customer_id, customer_name, item_id, warehouse_id, qty, refund_unit_price, reason, credit_note_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (rid, tenant_id, company_id, rno, order_id, customer_id, cname, item_id, warehouse_id, str(round_qty(qty)), str(round_money(refund_unit_price)), reason, cn["id"], utc_now_iso()),
-        )
-        row = self.db.fetchone("SELECT * FROM sales_rmas WHERE id = ?", (rid,))
-        assert row is not None
+        with self.db.transaction(tenant_id):
+            cust = self.db.fetchone("SELECT name FROM sales_customers WHERE tenant_id = ? AND id = ?", (tenant_id, customer_id))
+            cname = cust["name"] if cust else customer_id
+            rid = new_id("rma")
+            rno = self.custom_fields.next_number(tenant_id, company_id, "RMA")
+            self.inventory.record_stock_movement(
+                tenant_id, company_id, item_id, warehouse_id, abs(qty),
+                movement_type="return", ref_type="rma", ref_id=rid, actor_id=actor_id,
+            )
+            cn = self.finance.create_ar_invoice(
+                tenant_id, company_id, customer_id, cname,
+                [{"item_id": item_id, "description": f"RMA Return {rno}: {reason}", "qty": qty, "unit_price": refund_unit_price, "tax_rate": 18.0}],
+                invoice_type="credit_note", ref_type="rma", ref_id=rid, actor_id=actor_id,
+            )
+            self.db.execute(
+                "INSERT INTO sales_rmas (id, tenant_id, company_id, rma_no, order_id, customer_id, customer_name, item_id, warehouse_id, qty, refund_unit_price, reason, credit_note_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, tenant_id, company_id, rno, order_id, customer_id, cname, item_id, warehouse_id, str(round_qty(qty)), str(round_money(refund_unit_price)), reason, cn["id"], utc_now_iso()),
+            )
+            row = self.db.fetchone("SELECT * FROM sales_rmas WHERE tenant_id = ? AND id = ?", (tenant_id, rid))
+            assert row is not None
         self.events.publish(events_schema.SALES_RMA_PROCESSED, row, tenant_id=tenant_id)
         return row
 
@@ -369,8 +375,8 @@ class SalesCRMPOSService:
         expected = round_money(to_decimal(shift["opening_cash"]) + cash_sales)
         variance = round_money(to_decimal(counted_cash) - expected)
         self.db.execute(
-            "UPDATE sales_pos_shifts SET closing_cash=?, expected_cash=?, variance_cash=?, status='closed', closed_at=? WHERE id=?",
-            (str(round_money(counted_cash)), str(expected), str(variance), utc_now_iso(), shift_id),
+            "UPDATE sales_pos_shifts SET closing_cash=?, expected_cash=?, variance_cash=?, status='closed', closed_at=? WHERE tenant_id = ? AND id = ?",
+            (str(round_money(counted_cash)), str(expected), str(variance), utc_now_iso(), tenant_id, shift_id),
         )
         row = self.db.fetchone("SELECT * FROM sales_pos_shifts WHERE id = ?", (shift_id,))
         assert row is not None
@@ -382,71 +388,72 @@ class SalesCRMPOSService:
         skipped: List[str] = []
         for order in orders:
             ctx_id = str(order["client_txn_id"])
-            existing = self.db.fetchone("SELECT id FROM sales_pos_orders WHERE tenant_id = ? AND client_txn_id = ?", (tenant_id, ctx_id))
-            if existing:
-                skipped.append(ctx_id)
-                continue
-            items = order["items"]
-            payments = order.get("payments", [{"mode": "cash", "amount": 0}])
-            subtotal = Decimal("0.00")
-            tax_total = Decimal("0.00")
-            inv_lines = []
-            pid = new_id("pos")
-            rno = self.custom_fields.next_number(tenant_id, company_id, "POS")
+            rec = None
+            with self.db.transaction(tenant_id):
+                existing = self.db.fetchone("SELECT id FROM sales_pos_orders WHERE tenant_id = ? AND client_txn_id = ?", (tenant_id, ctx_id))
+                if existing:
+                    skipped.append(ctx_id)
+                    continue
+                items = order["items"]
+                payments = order.get("payments", [{"mode": "cash", "amount": 0}])
+                subtotal = Decimal("0.00")
+                tax_total = Decimal("0.00")
+                inv_lines = []
+                pid = new_id("pos")
+                rno = self.custom_fields.next_number(tenant_id, company_id, "POS")
 
-            for it in items:
-                qty = to_decimal(it["qty"])
-                price = to_decimal(it["unit_price"])
-                trate = to_decimal(it.get("tax_rate", 18.0))
-                base = round_money(qty * price)
-                tax = round_money(base * trate / Decimal("100"))
-                subtotal += base
-                tax_total += tax
-                inv_lines.append({"item_id": it["item_id"], "description": it.get("name", it["item_id"]), "qty": float(qty), "unit_price": float(price), "tax_rate": float(trate)})
-                self.inventory.record_stock_movement(
-                    tenant_id, company_id, it["item_id"], warehouse_id, -float(qty),
-                    movement_type="sale", ref_type="pos", ref_id=pid, actor_id=actor_id,
-                )
+                for it in items:
+                    qty = to_decimal(it["qty"])
+                    price = to_decimal(it["unit_price"])
+                    trate = to_decimal(it.get("tax_rate", 18.0))
+                    base = round_money(qty * price)
+                    tax = round_money(base * trate / Decimal("100"))
+                    subtotal += base
+                    tax_total += tax
+                    inv_lines.append({"item_id": it["item_id"], "description": it.get("name", it["item_id"]), "qty": float(qty), "unit_price": float(price), "tax_rate": float(trate)})
+                    self.inventory.record_stock_movement(
+                        tenant_id, company_id, it["item_id"], warehouse_id, -float(qty),
+                        movement_type="sale", ref_type="pos", ref_id=pid, actor_id=actor_id,
+                    )
 
-            grand = subtotal + tax_total
-            inv = self.finance.create_ar_invoice(
-                tenant_id, company_id, order.get("customer_id") or "walkin", order.get("customer_name") or "Walk-in POS Customer",
-                inv_lines, ref_type="pos", ref_id=pid, actor_id=actor_id,
-            )
-            # Mark POS payments cleared
-            total_paid = sum((to_decimal(p.get("amount", 0)) for p in payments), Decimal("0.00"))
-            if total_paid > 0:
-                self.finance.record_payment(  # type: ignore[attr-defined]
-                    tenant_id, company_id, "inbound", "customer", order.get("customer_id") or "walkin",
-                    float(min(total_paid, grand)), invoice_id=inv["id"],
-                    payment_mode=str(payments[0].get("mode", "cash")).lower(),
-                    bank_account_code="1000" if str(payments[0].get("mode", "")).lower() == "cash" else "1010",
-                    reference=rno, actor_id=actor_id,
+                grand = subtotal + tax_total
+                inv = self.finance.create_ar_invoice(
+                    tenant_id, company_id, order.get("customer_id") or "walkin", order.get("customer_name") or "Walk-in POS Customer",
+                    inv_lines, ref_type="pos", ref_id=pid, actor_id=actor_id,
                 )
-            loyalty_earned = int(grand // Decimal("100"))
-            cust_id = order.get("customer_id")
-            if cust_id and loyalty_earned > 0:
+                total_paid = sum((to_decimal(p.get("amount", 0)) for p in payments), Decimal("0.00"))
+                if total_paid > 0:
+                    self.finance.record_payment(  # type: ignore[attr-defined]
+                        tenant_id, company_id, "inbound", "customer", order.get("customer_id") or "walkin",
+                        float(min(total_paid, grand)), invoice_id=inv["id"],
+                        payment_mode=str(payments[0].get("mode", "cash")).lower(),
+                        bank_account_code="1000" if str(payments[0].get("mode", "")).lower() == "cash" else "1010",
+                        reference=rno, actor_id=actor_id,
+                    )
+                loyalty_earned = int(grand // Decimal("100"))
+                cust_id = order.get("customer_id")
+                if cust_id and loyalty_earned > 0:
+                    self.db.execute(
+                        "INSERT INTO sales_loyalty_accounts (tenant_id, company_id, customer_id, points_balance, tier, updated_at) "
+                        "VALUES (?, ?, ?, ?, 'silver', ?) "
+                        "ON CONFLICT(tenant_id, company_id, customer_id) DO UPDATE SET points_balance = points_balance + excluded.points_balance, updated_at = excluded.updated_at",
+                        (tenant_id, company_id, cust_id, loyalty_earned, utc_now_iso()),
+                    )
+
                 self.db.execute(
-                    "INSERT INTO sales_loyalty_accounts (tenant_id, company_id, customer_id, points_balance, tier, updated_at) "
-                    "VALUES (?, ?, ?, ?, 'silver', ?) "
-                    "ON CONFLICT(tenant_id, company_id, customer_id) DO UPDATE SET points_balance = points_balance + excluded.points_balance, updated_at = excluded.updated_at",
-                    (tenant_id, company_id, cust_id, loyalty_earned, utc_now_iso()),
+                    "INSERT INTO sales_pos_orders (id, tenant_id, company_id, client_txn_id, receipt_no, terminal_id, shift_id, customer_id, "
+                    "items_json, payments_json, subtotal, tax_total, grand_total, loyalty_earned, loyalty_redeemed, invoice_id, synced_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        pid, tenant_id, company_id, ctx_id, rno, order.get("terminal_id"), order.get("shift_id"), cust_id,
+                        json.dumps(items), json.dumps(payments), str(subtotal), str(tax_total), str(grand),
+                        loyalty_earned, int(order.get("loyalty_redeemed", 0)), inv["id"], utc_now_iso(),
+                    ),
                 )
-
-            self.db.execute(
-                "INSERT INTO sales_pos_orders (id, tenant_id, company_id, client_txn_id, receipt_no, terminal_id, shift_id, customer_id, "
-                "items_json, payments_json, subtotal, tax_total, grand_total, loyalty_earned, loyalty_redeemed, invoice_id, synced_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    pid, tenant_id, company_id, ctx_id, rno, order.get("terminal_id"), order.get("shift_id"), cust_id,
-                    json.dumps(items), json.dumps(payments), str(subtotal), str(tax_total), str(grand),
-                    loyalty_earned, int(order.get("loyalty_redeemed", 0)), inv["id"], utc_now_iso(),
-                ),
-            )
-            rec = self.db.fetchone("SELECT * FROM sales_pos_orders WHERE id = ?", (pid,))
-            assert rec is not None
-            synced.append(rec)
-            self.events.publish(events_schema.POS_ORDER_SYNCED, rec, tenant_id=tenant_id)
+                rec = self.db.fetchone("SELECT * FROM sales_pos_orders WHERE tenant_id = ? AND id = ?", (tenant_id, pid))
+            if rec is not None:
+                synced.append(rec)
+                self.events.publish(events_schema.POS_ORDER_SYNCED, rec, tenant_id=tenant_id)
         return {"synced_count": len(synced), "skipped_duplicates": skipped, "orders": synced}
 
     def render_thermal_receipt_html(self, tenant_id: str, pos_order_id: str) -> str:

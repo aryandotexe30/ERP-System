@@ -250,8 +250,8 @@ class ProcurementService:
                     (new_id("grnl"), tenant_id, grn_id, item_id, str(qty_rcv), str(round_money(ucost)), ln.get("batch_no"), ln.get("expiry_date")),
                 )
                 self.db.execute(
-                    "UPDATE proc_po_lines SET received_qty = ? WHERE id = ?",
-                    (str(to_decimal(pl["received_qty"]) + qty_rcv), pl["id"]),
+                    "UPDATE proc_po_lines SET received_qty = ? WHERE tenant_id = ? AND id = ?",
+                    (str(to_decimal(pl["received_qty"]) + qty_rcv), tenant_id, pl["id"]),
                 )
                 self.inventory.record_stock_movement(
                     tenant_id, company_id, item_id, warehouse_id, float(qty_rcv),
@@ -259,32 +259,33 @@ class ProcurementService:
                     expiry_date=ln.get("expiry_date"), ref_type="grn", ref_id=grn_id, actor_id=actor_id,
                 )
 
-        # Post DR Inventory / CR GRNI clearing
-        jrn_id = None
-        if total_received_value > 0:
-            jrn = self.finance.post_journal_entry(
-                tenant_id, company_id,
-                [{"account_code": "1200", "debit": float(total_received_value), "credit": 0}, {"account_code": "2010", "debit": 0, "credit": float(total_received_value)}],
-                description=f"GRN {grn_no} against PO {po['po_no']}",
-                ref_type="grn", ref_id=grn_id, entry_date=rdate, actor_id=actor_id,
+            jrn_id = None
+            if total_received_value > 0:
+                jrn = self.finance.post_journal_entry(
+                    tenant_id, company_id,
+                    [{"account_code": "1200", "debit": float(total_received_value), "credit": 0}, {"account_code": "2010", "debit": 0, "credit": float(total_received_value)}],
+                    description=f"GRN {grn_no} against PO {po['po_no']}",
+                    ref_type="grn", ref_id=grn_id, entry_date=rdate, actor_id=actor_id,
+                )
+                jrn_id = jrn["id"]
+                self.db.execute("UPDATE proc_grns SET journal_id = ? WHERE tenant_id = ? AND id = ?", (jrn_id, tenant_id, grn_id))
+
+            updated_lines = self.db.fetchall("SELECT qty, received_qty FROM proc_po_lines WHERE tenant_id = ? AND po_id = ?", (tenant_id, po_id))
+            all_done = all(to_decimal(l["received_qty"]) >= to_decimal(l["qty"]) for l in updated_lines)
+            self.db.execute(
+                "UPDATE proc_purchase_orders SET status = ? WHERE tenant_id = ? AND id = ?",
+                ("received" if all_done else "partial_received", tenant_id, po_id),
             )
-            jrn_id = jrn["id"]
-            self.db.execute("UPDATE proc_grns SET journal_id = ? WHERE id = ?", (jrn_id, grn_id))
 
-        # Update PO status
-        updated_lines = self.db.fetchall("SELECT qty, received_qty FROM proc_po_lines WHERE po_id = ?", (po_id,))
-        all_done = all(to_decimal(l["received_qty"]) >= to_decimal(l["qty"]) for l in updated_lines)
-        self.db.execute("UPDATE proc_purchase_orders SET status = ? WHERE id = ?", ("received" if all_done else "partial_received", po_id))
+            grns = self.db.fetchall("SELECT on_time FROM proc_grns WHERE tenant_id = ? AND vendor_id = ?", (tenant_id, po["vendor_id"]))
+            if grns:
+                otr = round((sum(int(g["on_time"]) for g in grns) / len(grns)) * 100.0, 2)
+                self.db.execute("UPDATE proc_vendors SET on_time_rate = ? WHERE tenant_id = ? AND id = ?", (otr, tenant_id, po["vendor_id"]))
 
-        # Update vendor on-time score
-        grns = self.db.fetchall("SELECT on_time FROM proc_grns WHERE tenant_id = ? AND vendor_id = ?", (tenant_id, po["vendor_id"]))
-        if grns:
-            otr = round((sum(int(g["on_time"]) for g in grns) / len(grns)) * 100.0, 2)
-            self.db.execute("UPDATE proc_vendors SET on_time_rate = ? WHERE id = ?", (otr, po["vendor_id"]))
+            grn = self.db.fetchone("SELECT * FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, grn_id))
+            assert grn is not None
+            grn["lines"] = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE tenant_id = ? AND grn_id = ?", (tenant_id, grn_id))
 
-        grn = self.db.fetchone("SELECT * FROM proc_grns WHERE id = ?", (grn_id,))
-        assert grn is not None
-        grn["lines"] = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE grn_id = ?", (grn_id,))
         self.events.publish(events_schema.PROCUREMENT_GRN_RECEIVED, grn, tenant_id=tenant_id)
         return grn
 
@@ -340,40 +341,42 @@ class ProcurementService:
             alloc = round_money(total * share)
             allocations.append({"item_id": g["item_id"], "allocated_cost": money_float(alloc), "per_unit_add": money_float(alloc / to_decimal(g["qty_received"]))})
 
-        lcid = new_id("lc")
-        self.db.execute(
-            "INSERT INTO proc_landed_costs (id, tenant_id, company_id, grn_id, freight_cost, customs_duty, insurance_cost, other_charges, total_landed_cost, hs_code, lc_reference, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (lcid, tenant_id, company_id, grn_id, str(round_money(freight_cost)), str(round_money(customs_duty)), str(round_money(insurance_cost)), str(round_money(other_charges)), str(total), hs_code, lc_reference, utc_now_iso()),
-        )
-        self.finance.post_journal_entry(
-            tenant_id, company_id,
-            [{"account_code": "1200", "debit": float(total), "credit": 0}, {"account_code": "2000", "debit": 0, "credit": float(total)}],
-            description=f"Landed Cost Allocation for GRN {grn['grn_no']}",
-            ref_type="landed_cost", ref_id=lcid, actor_id=actor_id,
-        )
-        res = {"id": lcid, "grn_id": grn_id, "total_landed_cost": money_float(total), "allocations": allocations, "hs_code": hs_code, "lc_reference": lc_reference}
+        with self.db.transaction(tenant_id):
+            lcid = new_id("lc")
+            self.db.execute(
+                "INSERT INTO proc_landed_costs (id, tenant_id, company_id, grn_id, freight_cost, customs_duty, insurance_cost, other_charges, total_landed_cost, hs_code, lc_reference, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (lcid, tenant_id, company_id, grn_id, str(round_money(freight_cost)), str(round_money(customs_duty)), str(round_money(insurance_cost)), str(round_money(other_charges)), str(total), hs_code, lc_reference, utc_now_iso()),
+            )
+            self.finance.post_journal_entry(
+                tenant_id, company_id,
+                [{"account_code": "1200", "debit": float(total), "credit": 0}, {"account_code": "2000", "debit": 0, "credit": float(total)}],
+                description=f"Landed Cost Allocation for GRN {grn['grn_no']}",
+                ref_type="landed_cost", ref_id=lcid, actor_id=actor_id,
+            )
+            res = {"id": lcid, "grn_id": grn_id, "total_landed_cost": money_float(total), "allocations": allocations, "hs_code": hs_code, "lc_reference": lc_reference}
         self.events.publish(events_schema.PROCUREMENT_LANDED_COST_APPLIED, res, tenant_id=tenant_id)
         return res
 
     def create_purchase_return(self, tenant_id: str, company_id: str, vendor_id: str, item_id: str, warehouse_id: str, qty: float, unit_cost: float, reason: str = "", grn_id: Optional[str] = None, actor_id: str = "system") -> Dict[str, Any]:
-        rid = new_id("pret")
-        rno = self.custom_fields.next_number(tenant_id, company_id, "PRET")
-        self.inventory.record_stock_movement(
-            tenant_id, company_id, item_id, warehouse_id, -abs(qty), unit_cost=unit_cost,
-            movement_type="return", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
-        )
-        self.db.execute(
-            "INSERT INTO proc_returns (id, tenant_id, company_id, return_no, grn_id, vendor_id, item_id, warehouse_id, qty, unit_cost, reason, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (rid, tenant_id, company_id, rno, grn_id, vendor_id, item_id, warehouse_id, str(round_qty(qty)), str(round_money(unit_cost)), reason, utc_now_iso()),
-        )
-        amt = float(round_money(to_decimal(qty) * to_decimal(unit_cost)))
-        self.finance.post_journal_entry(
-            tenant_id, company_id,
-            [{"account_code": "2000", "debit": amt, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": amt}],
-            description=f"Purchase Return / Debit Note {rno}: {reason}", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
-        )
-        row = self.db.fetchone("SELECT * FROM proc_returns WHERE id = ?", (rid,))
-        assert row is not None
-        return row
+        with self.db.transaction(tenant_id):
+            rid = new_id("pret")
+            rno = self.custom_fields.next_number(tenant_id, company_id, "PRET")
+            self.inventory.record_stock_movement(
+                tenant_id, company_id, item_id, warehouse_id, -abs(qty), unit_cost=unit_cost,
+                movement_type="return", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
+            )
+            self.db.execute(
+                "INSERT INTO proc_returns (id, tenant_id, company_id, return_no, grn_id, vendor_id, item_id, warehouse_id, qty, unit_cost, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, tenant_id, company_id, rno, grn_id, vendor_id, item_id, warehouse_id, str(round_qty(qty)), str(round_money(unit_cost)), reason, utc_now_iso()),
+            )
+            amt = float(round_money(to_decimal(qty) * to_decimal(unit_cost)))
+            self.finance.post_journal_entry(
+                tenant_id, company_id,
+                [{"account_code": "2000", "debit": amt, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": amt}],
+                description=f"Purchase Return / Debit Note {rno}: {reason}", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
+            )
+            row = self.db.fetchone("SELECT * FROM proc_returns WHERE tenant_id = ? AND id = ?", (tenant_id, rid))
+            assert row is not None
+            return row
