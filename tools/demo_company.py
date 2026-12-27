@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.documents.india import gstin_check_digit
+from packages.modules.ai_assistant.demo import load_sample_data as research_samples
 from packages.modules.dms_portals.demo import load_sample_data as document_samples
 from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
@@ -366,12 +367,33 @@ class Demo:
             project_samples(services["projects"], *k, self.user["owner"])
         if "cmms" in services:
             support_samples(services["cmms"], *k, self.user["owner"])
+        if "ai" in services:
+            research_samples(services["ai"], *k, self.user["owner"])
+        if "po_automation" in services:
+            self.customer_orders(services["po_automation"])
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
             # Nine months of notices were read as they came. The last few are still new.
             fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, self.user["owner"]))]
             marks = ", ".join("?" for _ in fresh) or "''"
             self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({marks})", (self.tid, *fresh))
+
+    def customer_orders(self, incoming: Any) -> None:
+        """Three purchase orders customers sent: one set up, one that needs a person's eye, one ready for the go-ahead."""
+        user = {k: self.app.auth.get_user(self.tid, self.user[k]) for k in ("owner", "sales")}
+        today = dt.date.today()
+
+        def add(who: Dict[str, Any], number: str, days: int, *rows: str) -> Dict[str, Any]:
+            return incoming.take_in(*self.k, {"text": "\n".join([
+                who["name"], *([f"GSTIN: {who['gstin']}"] if who["gstin"] else []), "PURCHASE ORDER", f"PO No: {number}", f"PO Date: {today:%d/%m/%Y}", f"Delivery date: {today + dt.timedelta(days=days):%d/%m/%Y}", "",
+                "Sl\tItem code\tDescription\tQty\tUnit\tRate", *(f"{n}\t{row}" for n, row in enumerate(rows, 1)), "", "Freight extra. Payment as agreed."])}, user["sales"])
+
+        agro, irrigation, _, _, hydro, _ = self.customers
+        first = add(agro, "EAT/PO/1182", 24, "FG-PUMP1\tMonoblock Pump 1HP\t90\tNos\t5250", "TR-FOOT\tFoot Valve 40mm\t60\tNos\t345")
+        if first["plan"]["possible"] and not any(c["level"] == "stop" for c in first["checks"]):
+            incoming.go_ahead(*self.k, first["id"], first["plan"]["key"], user["owner"])
+        add(irrigation, "SIS-2291", 18, "SIS-4410\t2 HP pump set, monoblock\t12\tNos\t7100", "TR-GATE25\tBrass Gate Valve 25mm\t50\tNos\t490")
+        add(hydro, "IHS/26/077", 30, "FG-PUMP2\tMonoblock Pump 2HP\t125\tNos\t7100", "TR-BALL50\tSS Ball Valve 50mm\t40\tNos\t1190")
 
     def build_stock(self) -> None:
         if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:

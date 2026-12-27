@@ -373,6 +373,31 @@ class SalesCRMPOSService:
             self.audit.log(tenant_id, actor_id, "sales.order_cancelled", "sales_order", order_id, old_values={"status": order["status"]}, new_values={"status": "cancelled", "reason": reason})
         return self.get_sales_order(tenant_id, order_id)
 
+    def reserve_order_stock(self, tenant_id: str, company_id: str, order_id: str, warehouse_id: str, limits: Optional[Dict[str, float]] = None, actor_id: str = "system") -> Dict[str, float]:
+        """Set aside what is free for an order that is still to be sent, as far as the stock goes.
+
+        `limits` maps order line ids to the most to hold for them. Lines left out of it are not touched. Returns what each line now holds.
+        """
+        held: Dict[str, float] = {}
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_orders", tenant_id, order_id)
+            order = self.get_sales_order(tenant_id, order_id)
+            if order["company_id"] != company_id or order["status"] not in ("confirmed", "partial_delivered"):
+                return held
+            for ln in order["lines"]:
+                if limits is not None and ln["id"] not in limits:
+                    continue
+                want = to_decimal(ln["qty"]) - to_decimal(ln["delivered_qty"])
+                if limits is not None:
+                    want = min(want, to_decimal(limits[ln["id"]]))
+                if ln["reservation_id"]:
+                    self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+                qty = round_qty(min(want, to_decimal(self.inventory.get_stock_balance(tenant_id, company_id, ln["item_id"], warehouse_id)["available"])))
+                res = self.inventory.reserve_stock(tenant_id, company_id, ln["item_id"], warehouse_id, float(qty), "sales_order", order_id, actor_id) if qty > 0 else None
+                self.db.execute("UPDATE sales_order_lines SET reservation_id = ? WHERE tenant_id = ? AND id = ?", (res["id"] if res else None, tenant_id, ln["id"]))
+                held[ln["id"]] = float(qty)
+        return held
+
     def list_deliveries(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall(
             "SELECT d.*, o.order_no, o.customer_id, o.customer_name, i.invoice_no FROM sales_deliveries d JOIN sales_orders o ON o.id = d.order_id "

@@ -32,6 +32,7 @@ const GROUPS = { Overview: "", "Core ERP": "Business", Operations: "Operations" 
 
 const CREATE = [
   ["Quote", "sales", "#/sales/quotes?do=create", "sales.write"],
+  ["Customer's PO", "tasks", "#/module/po_automation/incoming?do=create", "sales.write"],
   ["Sales order", "sales", "#/sales/orders?do=create", "sales.write"],
   ["Counter bill", "counter", "#/pos", "sales.write"],
   ["Purchase order", "truck", "#/procurement/orders?do=create", "procurement.write"],
