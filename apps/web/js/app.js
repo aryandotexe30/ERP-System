@@ -1,105 +1,226 @@
-import { api, clearAuth, escapeHtml, setAuth, state, toast } from "./api.js";
+import { api, can, clearAuth, escapeHtml, setAuth, state, toast } from "./api.js";
+import { openFinder } from "./finder.js";
+import { renderExternalModule } from "./module_loader.js";
+import { html, icon, openForm, startUi } from "./ui.js";
+import { renderAdmin } from "./views_admin.js";
 import { renderDashboard } from "./views_dashboard.js";
 import { renderFinance } from "./views_finance.js";
 import { renderInventory } from "./views_inventory.js";
+import { renderCounter, showQueue } from "./views_pos.js";
 import { renderProcurement } from "./views_procurement.js";
-import { renderSalesPOS } from "./views_sales_pos.js";
-import { renderAdmin } from "./views_admin.js";
-import { renderExternalModule } from "./module_loader.js";
+import { renderSales } from "./views_sales.js";
 
-const BUILTIN_ROUTES = {
-  "#/dashboard": { title: "Dashboard & AI Copilot", render: renderDashboard },
-  "#/finance": { title: "Finance & Accounting", render: renderFinance },
-  "#/inventory": { title: "Inventory & WMS", render: renderInventory },
-  "#/procurement": { title: "Procurement & SCM", render: renderProcurement },
-  "#/sales": { title: "Sales, CRM & Offline POS", render: renderSalesPOS },
-  "#/admin": { title: "Admin, Audit & Control Plane", render: renderAdmin },
+const $ = (id) => document.getElementById(id);
+
+const BUILTIN = {
+  "#/dashboard": renderDashboard,
+  "#/finance": renderFinance,
+  "#/inventory": renderInventory,
+  "#/procurement": renderProcurement,
+  "#/sales": renderSales,
+  "#/pos": renderCounter,
+  "#/admin": renderAdmin,
 };
 
-let navItems = [];
+// Plain names for the core areas. Modules keep the label from their manifest.
+const NAMES = {
+  dashboard: ["Home", "home"], finance: ["Accounts", "wallet"], inventory: ["Stock", "boxes"],
+  procurement: ["Purchases", "truck"], sales: ["Sales", "sales"], manufacturing_kiosk: ["Shop floor", "tablet"], qms: ["Quality", "shield"],
+};
+const GROUPS = { Overview: "", "Core ERP": "Business", Operations: "Operations" };
 
-async function navigate(route) {
-  const root = document.getElementById("view-root");
-  const titleEl = document.getElementById("page-title");
-  document.querySelectorAll(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.route === route));
+const CREATE = [
+  ["Sales order", "sales", "#/sales/orders?do=create", "sales.write"],
+  ["Counter bill", "counter", "#/pos", "sales.write"],
+  ["Purchase order", "truck", "#/procurement/orders?do=create", "procurement.write"],
+  ["Item", "boxes", "#/inventory/items?do=create", "inventory.write"],
+  ["Customer", "users", "#/sales/customers?do=create", "sales.write"],
+  ["Supplier", "factory", "#/procurement/suppliers?do=create", "procurement.write"],
+];
 
-  const builtin = BUILTIN_ROUTES[route];
+let nav = [];
+
+// ── Addresses: #/area/tab?do=action&q=search ────────────────────────────
+function parse(hash) {
+  const [path, search = ""] = (hash || "").split("?");
+  const item = nav.filter((n) => path === n.route || path.startsWith(`${n.route}/`)).sort((a, b) => b.route.length - a.route.length)[0];
+  return { item, sub: item ? path.slice(item.route.length + 1) : "", query: Object.fromEntries(new URLSearchParams(search)) };
+}
+
+export function navigate(route) {
+  if (location.hash === route) show();
+  else location.hash = route;
+}
+
+async function show() {
+  if (!state.bootstrap) return;
+  const { item, sub, query } = parse(location.hash);
+  if (!item) {
+    // Open the first screen this person may see, which is not the dashboard for every role.
+    if (nav.length) history.replaceState(null, "", nav[0].route);
+    else $("view-root").innerHTML = html`<div class="card">Your sign-in works, but it has no screens yet. Ask your administrator to give you a role.</div>`;
+    if (nav.length) await show();
+    return;
+  }
+  $("app-shell").classList.remove("nav-open");
+  document.querySelectorAll("[data-route]").forEach((el) => {
+    const on = el.dataset.route === item.route;
+    el.classList.toggle("active", on);
+    if (on) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+  $("page-title").textContent = item.name;
+  document.title = `${item.name} · TarasAI`;
+  scrollTo(0, 0);
+
+  const box = document.createElement("div");
+  $("view-root").replaceChildren(box);
+  const { user, tenant, company } = state.bootstrap;
+  const ctx = {
+    api, toast, navigate, escapeHtml, user, tenant, company, can, sub, query,
+    // Tabs change the address without redrawing the page.
+    setSub: (tab) => history.pushState(null, "", `${item.route}/${tab}`),
+  };
   try {
-    if (builtin) {
-      titleEl.textContent = builtin.title;
-      await builtin.render(root);
-      return;
-    }
-    const ext = navItems.find((n) => n.route === route);
-    if (ext) {
-      titleEl.textContent = ext.label;
-      await renderExternalModule(root, ext, navigate);
-      return;
-    }
-    await renderDashboard(root);
+    if (BUILTIN[item.route]) await BUILTIN[item.route](box, ctx);
+    else await renderExternalModule(box, item, ctx);
   } catch (err) {
-    root.innerHTML = `<div class="error-box">Failed to load view: ${escapeHtml(err.message)}</div>`;
+    box.innerHTML = html`<div class="error-box" role="alert">This screen did not open. ${err.message}</div>`;
   }
 }
 
-function buildSidebar(items) {
-  const nav = document.getElementById("sidebar-nav");
-  const groups = {};
+// ── Navigation ──────────────────────────────────────────────────────────
+function buildNav(items) {
+  nav = [];
   for (const it of items) {
-    const g = it.group || "Modules";
-    groups[g] = groups[g] || [];
-    groups[g].push(it);
+    const [name, pic] = NAMES[it.id] || [it.label, it.icon];
+    nav.push({ ...it, name, icon: pic, group: GROUPS[it.group] ?? it.group ?? "Operations" });
+    if (it.id === "sales" && can("sales.write")) nav.push({ id: "pos", name: "Billing counter", icon: "counter", route: "#/pos", group: "Business" });
   }
-  groups["Platform"] = [{ id: "admin", label: "Admin & Control Plane", route: "#/admin" }];
-  nav.innerHTML = Object.entries(groups)
-    .map(([g, list]) => `<div class="nav-group">${escapeHtml(g)}</div>` + list.map((it) => `<button class="nav-item" data-route="${escapeHtml(it.route)}">${escapeHtml(it.label)}</button>`).join(""))
-    .join("");
-  nav.querySelectorAll(".nav-item").forEach((btn) => (btn.onclick = () => navigate(btn.dataset.route)));
+  if (can("core.admin")) nav.push({ id: "admin", name: "Settings", icon: "settings", route: "#/admin", group: "Company" });
+  const groups = [...new Set(nav.map((n) => n.group))];
+  $("sidebar-nav").innerHTML = html`${groups.map((g) => html`${g && html`<div class="nav-group">${g}</div>`}${nav.filter((n) => n.group === g).map((n) =>
+    html`<button class="nav-item" data-route="${n.route}">${icon(n.icon)}${n.name}</button>`)}`)}`;
+  const quick = ["dashboard", "sales", "pos", "inventory", "finance", "manufacturing_kiosk", "manufacturing", "procurement", "qms"]
+    .map((id) => nav.find((n) => n.id === id)).filter(Boolean).slice(0, 4);
+  $("bottom-nav").innerHTML = html`${quick.map((n) => html`<button data-route="${n.route}">${icon(n.icon)}${n.name.replace("Billing counter", "Counter")}</button>`)}
+    <button data-menu>${icon("menu")}More</button>`;
+  const create = CREATE.filter(([, , route, permission]) => can(permission) && parse(route).item);
+  $("new-menu").classList.toggle("hidden", !create.length);
+  $("new-list").innerHTML = html`${create.map(([label, pic, route]) => html`<button data-go="${route}">${icon(pic)}${label}</button>`)}`;
 }
+
+function toggleNew(on) {
+  $("new-list").classList.toggle("hidden", !on);
+  $("new-btn").setAttribute("aria-expanded", String(on));
+  if (on) $("new-list").querySelector("button")?.focus();
+}
+
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-route], [data-go], [data-menu], #menu-btn, #new-btn, #find-btn");
+  if (!e.target.closest("#new-btn")) toggleNew(false);
+  if ($("app-shell").classList.contains("nav-open") && !e.target.closest("#sidebar")) $("app-shell").classList.remove("nav-open");
+  if (!el) return;
+  if (el.id === "menu-btn" || "menu" in el.dataset) $("app-shell").classList.add("nav-open");
+  else if (el.id === "new-btn") toggleNew($("new-list").classList.contains("hidden"));
+  else if (el.id === "find-btn") openFinder(nav, navigate);
+  else navigate(el.dataset.route || el.dataset.go);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { toggleNew(false); $("app-shell").classList.remove("nav-open"); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.bootstrap) {
+    e.preventDefault();
+    if (!document.querySelector("dialog[open]")) openFinder(nav, navigate);
+  }
+});
+window.addEventListener("hashchange", show);
+
+// ── Theme ───────────────────────────────────────────────────────────────
+function paintTheme() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("theme-toggle").innerHTML = icon(dark ? "sun" : "moon");
+  $("theme-toggle").title = dark ? "Use light colours" : "Use dark colours";
+  $("theme-toggle").setAttribute("aria-label", $("theme-toggle").title);
+}
+$("theme-toggle").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("erp_theme", next);
+  paintTheme();
+};
+
+// ── Signing in and out ──────────────────────────────────────────────────
+/** Resolves once the form is closed, whether or not the password was changed. */
+const changePassword = (note = "") => new Promise((done) => {
+  openForm({
+    title: note ? "Choose your own password" : "Change your password", note, submit: "Change password",
+    fields: [{ name: "old_password", label: "Current password", type: "password", required: true, wide: true }, { name: "new_password", label: "New password", type: "password", required: true, wide: true, help: "At least 8 characters" }],
+    onSubmit: async (d) => {
+      await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify(d) });
+      toast("Password changed");
+    },
+  }).addEventListener("close", done);
+});
 
 async function bootApp() {
   try {
-    const boot = await api("/api/v1/core/bootstrap");
-    state.bootstrap = boot;
-    navItems = boot.nav_items || [];
-    document.getElementById("login-screen").classList.add("hidden");
-    document.getElementById("app-shell").classList.remove("hidden");
-    document.getElementById("mode-badge").textContent = boot.deployment_mode === "saas" ? "CLOUD SAAS" : "ON-PREMISE";
-    document.getElementById("company-subtitle").textContent = `${boot.company.name} • Tenant: ${boot.tenant.slug} • DB: ${boot.db_backend.toUpperCase()}`;
-    document.getElementById("user-info").textContent = `${boot.user.full_name} (${boot.user.roles.join(", ")})`;
-    buildSidebar(navItems);
-    await navigate("#/dashboard");
-  } catch {
-    clearAuth();
-    document.getElementById("login-screen").classList.remove("hidden");
-    document.getElementById("app-shell").classList.add("hidden");
+    state.bootstrap = await api("/api/v1/core/bootstrap");
+  } catch (err) {
+    // Only a refused sign-in signs you out. If the server is just unreachable, keep it and say so.
+    if (err.status === 401 || err.status === 403) clearAuth();
+    else showLoginError(err.message);
+    $("login-screen").classList.remove("hidden");
+    $("app-shell").classList.add("hidden");
+    return;
   }
+  const { user, company } = state.bootstrap;
+  $("login-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+  $("user-info").innerHTML = html`<b>${user.full_name}</b><span class="small">${company.name}</span>`;
+  buildNav(state.bootstrap.nav_items || []);
+  showQueue();
+  await show();
 }
 
-document.getElementById("login-form").onsubmit = async (e) => {
+function showLoginError(message) {
+  $("login-error").textContent = message;
+  $("login-error").classList.remove("hidden");
+}
+
+$("login-form").onsubmit = async (e) => {
   e.preventDefault();
-  const errBox = document.getElementById("login-error");
-  errBox.classList.add("hidden");
+  $("login-error").classList.add("hidden");
+  const submit = e.target.querySelector("[type=submit]");
+  submit.disabled = true;
   try {
-    const tenantId = document.getElementById("login-tenant").value.trim() || "default";
-    const email = document.getElementById("login-email").value.trim();
-    const password = document.getElementById("login-password").value;
-    const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email, password }) });
+    const tenantId = $("login-tenant").value.trim() || "default";
+    const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email: $("login-email").value.trim(), password: $("login-password").value }) });
     setAuth(res.access_token, tenantId);
-    toast("Signed in");
+    if (res.must_change_password) await changePassword("You signed in with a starting password. Set one that only you know, or cancel to do it later.");
     await bootApp();
   } catch (err) {
-    errBox.textContent = err.message;
-    errBox.classList.remove("hidden");
+    showLoginError(err.message === "Invalid credentials" ? "That email and password don't match." : err.message);
+  } finally {
+    submit.disabled = false;
   }
 };
-
-document.getElementById("logout-btn").onclick = () => {
+$("demo-fill").onclick = () => {
+  $("login-email").value = "admin@msme-erp.local";
+  $("login-password").value = "Admin@1234";
+  $("login-form").querySelector("[type=submit]").focus();
+};
+$("user-info").onclick = () => changePassword();
+$("logout-btn").onclick = () => {
   clearAuth();
+  location.hash = "";
   location.reload();
 };
-document.getElementById("theme-toggle").onclick = () => {
-  document.body.classList.toggle("light");
-};
 
+$("menu-btn").innerHTML = icon("menu");
+$("logout-btn").innerHTML = icon("logout");
+$("new-btn").innerHTML = html`${icon("plus")}New`;
+$("find-btn").innerHTML = html`${icon("search")}<span>Find anything</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd>`;
+paintTheme();
+startUi();
 if (state.token) bootApp();
+else $("login-screen").classList.remove("hidden");

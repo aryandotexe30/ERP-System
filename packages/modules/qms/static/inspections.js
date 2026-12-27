@@ -70,13 +70,13 @@ export async function inspectionScreen(view, id) {
   view.show(html`
     <div class="card">
       <div class="row between wrap gap-12"><div><h3>${i.insp_no} · ${i.item_name}</h3><div class="muted small">${gateName(i.gate)}${i.template_name && ` · ${i.template_name}, version ${i.template_version}`}</div></div>${badge(i.status)}</div>
-      <div class="qms-facts">
+      <div class="facts">
         ${fact("Quantity", `${qty(i.qty)} ${i.uom}`)}${fact("Check at least", `${qty(i.sample_qty)} ${i.uom}`)}${fact("Batch", i.batch_no)}${fact("For", i.ref_no)}
         ${fact(i.party_type === "customer" ? "Customer" : "Supplier", i.party_name)}${fact("Serials", i.serial_nos.join(", "))}
         ${open ? fact("On hold in quarantine", i.held_qty ? qty(i.held_qty) : "") : html`${fact("Accepted", qty(i.qty_accepted))}${fact("Rejected", qty(i.qty_rejected))}${fact("Decided", `${i.inspected_by_name} · ${when(i.inspected_at)}`)}`}
       </div>
       ${i.remarks && html`<p class="small mb-12">${i.remarks}</p>`}
-      <div class="qms-actions">${button("← All inspections", "back")}
+      <div class="actions">${button("← All inspections", "back")}
         ${open && i.checks.length > 0 && button("Save readings", "save")}
         ${open && button("Decide", "decide", {}, "primary")}
         ${open && i.ref_type !== "qms_ncr" && button("Skip inspection", "waive")}

@@ -2,72 +2,79 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MSME ERP — Dual-Deployment Enterprise Suite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>TarasAI · MSME ERP</title>
+  <meta name="theme-color" content="#191e49">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/anek-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <script>
+    // Set before the first paint, so the page never flashes the other theme.
+    document.documentElement.dataset.theme = localStorage.getItem("erp_theme") || "light";
+  </script>
 </head>
 <body>
-  <div id="login-screen" class="login-wrapper">
-    <div class="login-card">
-      <div class="brand-row">
-        <div class="brand-mark">E</div>
-        <div>
-          <h1>MSME ERP</h1>
-          <p class="muted">Unified Cloud SaaS &amp; On-Premise Suite</p>
-        </div>
+  <div id="login-screen" class="login-wrapper hidden">
+    <div class="login-art">
+      <div class="brand"><img src="/logo.svg" alt="" width="36" height="36">TarasAI</div>
+      <div>
+        <h1>Know where your business stands today.</h1>
+        <p>Sales, stock, purchases, accounts and the shop floor, in one place.</p>
       </div>
-      <form id="login-form">
-        <label>Tenant ID (SaaS mode)
-          <input type="text" id="login-tenant" value="default" placeholder="default">
-        </label>
-        <label>Email
-          <input type="email" id="login-email" value="admin@msme-erp.local" required>
-        </label>
-        <label>Password
-          <input type="password" id="login-password" value="Admin@1234" required>
-        </label>
-        <div id="login-error" class="error-box hidden"></div>
-        <button type="submit" class="btn btn-primary w-full">Sign In</button>
-      </form>
-      <p class="muted small mt-12">Demo admin: <code>admin@msme-erp.local</code> / <code>Admin@1234</code></p>
+      <p>Made for India's small and medium businesses.</p>
     </div>
+    <main class="login-side">
+      <div class="login-card">
+        <h2>Sign in</h2>
+        <form id="login-form">
+          <label>Email
+            <input type="email" id="login-email" autocomplete="username" required>
+          </label>
+          <label>Password
+            <input type="password" id="login-password" autocomplete="current-password" required>
+          </label>
+          <details id="login-tenant-box">
+            <summary>Signing in to a cloud account?</summary>
+            <label>Company ID
+              <input type="text" id="login-tenant" value="default">
+            </label>
+          </details>
+          <div id="login-error" class="error-box hidden" role="alert"></div>
+          <button type="submit" class="btn btn-primary w-full">Sign in</button>
+        </form>
+        <p class="muted small mt-16">Trying the sample company? <button type="button" class="link" id="demo-fill">Fill in the demo sign-in</button></p>
+      </div>
+    </main>
   </div>
 
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <div class="brand-mark sm">E</div>
-        <div>
-          <div class="brand-name">MSME ERP</div>
-          <span id="mode-badge" class="badge badge-info">ON-PREMISE</span>
-        </div>
-      </div>
-      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header brand"><img src="/logo.svg" alt="" width="32" height="32">TarasAI</div>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main"></nav>
       <div class="sidebar-footer">
-        <div id="user-info" class="small muted"></div>
-        <div class="row gap-6 mt-8">
-          <button id="theme-toggle" class="btn btn-ghost sm">Theme</button>
-          <button id="logout-btn" class="btn btn-ghost sm">Logout</button>
-        </div>
+        <button id="user-info" class="who link" title="Change your password"></button>
+        <button id="theme-toggle" class="btn btn-ghost btn-icon"></button>
+        <button id="logout-btn" class="btn btn-ghost btn-icon" aria-label="Sign out" title="Sign out"></button>
       </div>
     </aside>
 
     <main class="main-area">
       <header class="topbar">
-        <div>
-          <h2 id="page-title">Dashboard &amp; AI Copilot</h2>
-          <div id="company-subtitle" class="muted small"></div>
-        </div>
-        <div class="row gap-8">
-          <span id="offline-queue-pill" class="badge badge-warn hidden">0 POS Queued Offline</span>
-          <span id="books-status-pill" class="badge badge-ok">Books Balanced</span>
+        <button id="menu-btn" class="btn btn-ghost btn-icon menu-btn" aria-label="Open the menu" aria-controls="sidebar"></button>
+        <div class="topbar-title"><h2 id="page-title"></h2></div>
+        <button id="offline-queue-pill" class="btn sm hidden"></button>
+        <button id="find-btn" class="find" aria-label="Find anything"></button>
+        <div class="menu" id="new-menu">
+          <button id="new-btn" class="btn btn-primary" aria-haspopup="true" aria-expanded="false"></button>
+          <div class="menu-list hidden" id="new-list"></div>
         </div>
       </header>
       <section id="view-root" class="view-root"></section>
     </main>
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Shortcuts"></nav>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="/js/app.js"></script>
 </body>
 </html>

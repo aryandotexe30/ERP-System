@@ -33,14 +33,14 @@ export async function ncrScreen(view, id) {
   const n = await view.get(`/ncrs/${id}`);
   view.show(html`<div class="card">
     <div class="row between wrap gap-12"><div><h3>${n.ncr_no} · ${n.defect}</h3><div class="muted small">Raised by ${n.created_by_name}, ${when(n.created_at)}</div></div><div>${badge(n.severity)} ${badge(n.status)}</div></div>
-    <div class="qms-facts">${fact("Item", n.item_id && itemCell(n))}${fact("Quantity", n.item_id && `${qty(n.qty)} ${n.uom}`)}${fact("In quarantine", n.held_qty ? qty(n.held_qty) : "")}${fact("Batch", n.batch_no)}
+    <div class="facts">${fact("Item", n.item_id && itemCell(n))}${fact("Quantity", n.item_id && `${qty(n.qty)} ${n.uom}`)}${fact("In quarantine", n.held_qty ? qty(n.held_qty) : "")}${fact("Batch", n.batch_no)}
       ${fact("Gate", gateName(n.gate))}${fact("From", n.ref_no)}${fact(n.party_type === "customer" ? "Customer" : "Supplier", n.party_name)}</div>
     ${n.batch_blocked && n.status !== "closed" ? html`<p class="small mb-12">The whole batch is blocked in Inventory.</p>` : ""}
     ${n.description && html`<p class="small mb-12">${n.description}</p>`}
-    <div class="qms-actions">${button("← All reports", "back")}${n.insp_no && button(`Open ${n.insp_no}`, "inspection", { id: n.inspection_id })}${n.status === "open" && button("Settle", "decide", {}, "primary")}
+    <div class="actions">${button("← All reports", "back")}${n.insp_no && button(`Open ${n.insp_no}`, "inspection", { id: n.inspection_id })}${n.status === "open" && button("Settle", "decide", {}, "primary")}
       ${n.reinspections.map((r) => button(`Open re-inspection ${r.insp_no}`, "inspection", { id: r.id }))}</div></div>
     ${n.disposition && html`<div class="card"><h3>Outcome: ${words(n.disposition)}</h3><p class="small">${n.disposition_note}</p>
-      <div class="qms-facts">${fact("Decided by", n.decided_by_name)}${fact("When", when(n.decided_at))}${fact("Loss booked", n.loss_value ? money(n.loss_value) : "")}</div></div>`}`);
+      <div class="facts">${fact("Decided by", n.decided_by_name)}${fact("When", when(n.decided_at))}${fact("Loss booked", n.loss_value ? money(n.loss_value) : "")}</div></div>`}`);
   view.actions = {
     back: () => view.go(ncrsTab),
     inspection: ({ id: insp }) => view.jump("inspections", inspectionScreen, insp),

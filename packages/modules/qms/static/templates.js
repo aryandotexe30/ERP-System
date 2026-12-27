@@ -12,7 +12,7 @@ export async function templatesTab(view) {
       ["Applies to", (t) => html`${target(t)}${t.operation && html`<div class="muted small">Operation: ${t.operation}</div>`}`], ["Sample", sample],
       ["Checks", (t) => t.checks.map((c) => html`<div class="small">${c.name}: <span class="muted">${limits(c)}</span>${c.is_critical ? " (critical)" : ""}</div>`)],
       ["Stock", (t) => (t.hold_stock ? "Held until passed" : "Not held")], ["Status", (t) => badge(t.status)],
-      ["", (t) => html`<div class="qms-actions">${button("Edit", "edit", { id: t.id })}${button(t.status === "active" ? "Retire" : "Use again", "status", { id: t.id, status: t.status === "active" ? "retired" : "active" })}</div>`],
+      ["", (t) => html`<div class="actions">${button("Edit", "edit", { id: t.id })}${button(t.status === "active" ? "Retire" : "Use again", "status", { id: t.id, status: t.status === "active" ? "retired" : "active" })}</div>`],
     ], templates, "No templates yet. Items without one are not inspected.")}</div>`);
   const form = (title, values, onSubmit) => openForm({
     title, values, onSubmit: (d) => onSubmit(d).then(view.reload),

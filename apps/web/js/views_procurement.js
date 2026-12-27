@@ -1,48 +1,153 @@
-import { api, escapeHtml, fmtMoney, toast } from "./api.js";
+import { can, state } from "./api.js";
+import { GSTIN } from "./india.js";
+import { badge, button, card, date, dueNote, facts, figures, html, money, openForm, openSheet, qty, rupees, screens, table, today } from "./ui.js";
+import { fillPrice, itemLines, lineTotals, nextCode, toLines } from "./order_lines.js";
 
-export async function renderProcurement(root) {
-  const [vendors, pos, grns] = await Promise.all([
-    api("/api/v1/procurement/vendors"),
-    api("/api/v1/procurement/purchase-orders"),
-    api("/api/v1/procurement/grns"),
-  ]);
+const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
+const write = () => can("procurement.write");
+const left = (l) => Math.max(0, Number(l.qty) - Number(l.received_qty));
+const canReceive = (p) => !["pending_approval", "cancelled", "draft"].includes(p.status) && p.lines.some((l) => left(l) > 0);
+const STATUS = { approved: "Ordered", pending_approval: "Waiting for approval", partial_received: "Part received", received: "Received", billed: "Billed" };
+const poBadge = (p) => badge(p.status === "approved" ? "ordered" : p.status, STATUS[p.status]);
 
-  root.innerHTML = `
-    <div class="card">
-      <div class="row between mb-12">
-        <h3>Vendors &amp; Performance Scorecards (${vendors.vendors.length})</h3>
-        <button id="auto-pr-btn" class="btn btn-primary sm">Auto-Generate Reorder PR</button>
-      </div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Code</th><th>Name</th><th>GSTIN</th><th>MSME Reg</th><th>On-Time %</th><th>Quality %</th></tr></thead>
-        <tbody>
-          ${vendors.vendors.map((v) => `<tr><td>${escapeHtml(v.code)}</td><td>${escapeHtml(v.name)}</td><td>${escapeHtml(v.gstin_tax_id)}</td><td>${escapeHtml(v.msme_reg_no)}</td><td>${escapeHtml(v.on_time_rate)}%</td><td>${escapeHtml(v.quality_score)}%</td></tr>`).join("")}
-        </tbody>
-      </table></div>
-    </div>
-    <div class="grid-2">
-      <div class="card">
-        <h3>Purchase Orders (${pos.purchase_orders.length})</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>PO No</th><th>Vendor</th><th>Total</th><th>Status</th></tr></thead>
-          <tbody>
-            ${pos.purchase_orders.map((p) => `<tr><td>${escapeHtml(p.po_no)}</td><td>${escapeHtml(p.vendor_name)}</td><td>${fmtMoney(p.grand_total)}</td><td><span class="badge badge-info">${escapeHtml(p.status)}</span></td></tr>`).join("")}
-          </tbody>
-        </table></div>
-      </div>
-      <div class="card">
-        <h3>Goods Receipt Notes (${grns.grns.length})</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>GRN No</th><th>Receipt Date</th><th>QC Hold</th></tr></thead>
-          <tbody>
-            ${grns.grns.map((g) => `<tr><td>${escapeHtml(g.grn_no)}</td><td>${escapeHtml(g.receipt_date)}</td><td>${g.qc_hold ? "YES" : "NO"}</td></tr>`).join("")}
-          </tbody>
-        </table></div>
-      </div>
-    </div>
-  `;
-  document.getElementById("auto-pr-btn").onclick = async () => {
-    const res = await api("/api/v1/procurement/requisitions/auto-reorder", { method: "POST", body: "{}" });
-    toast(res.requisition ? `Created ${res.requisition.req_no}` : "No low-stock items to reorder");
+async function ordersTab(view) {
+  const [{ purchase_orders: orders }, { vendors }] = await Promise.all([view.get("/purchase-orders"), view.get("/vendors")]);
+  const coming = orders.filter(canReceive);
+  const late = coming.filter((p) => p.expected_date < today());
+  view.show(html`
+    ${figures([["On order", coming.length], ["Late", late.length, late.slice(0, 2).map((p) => p.vendor_name).join(", "), late.length > 0], ["Waiting for approval", orders.filter((p) => p.status === "pending_approval").length], ["Suppliers", vendors.length]])}
+    ${card("Purchase orders", table([
+      ["Order", (p) => button(p.po_no, "open", { id: p.id })], ["Supplier", (p) => p.vendor_name], ["Items", (p) => html`${p.lines[0]?.description}${p.lines.length > 1 && html`<span class="sub">and ${p.lines.length - 1} more</span>`}`],
+      ["Expected", (p) => html`${date(p.expected_date)}${canReceive(p) && html`<span class="sub">${dueNote(p.expected_date)}</span>`}`], ["Total", (p) => money(p.grand_total), "num"], ["Status", poBadge],
+      ["", (p) => write() && canReceive(p) && button("Receive goods", "receive", { id: p.id }), "do"],
+    ], orders, { search: "Find an order or supplier", export: "Purchase orders", empty: "No purchase orders yet." }), { actions: write() && html`${button("Reorder low stock", "reorder")}${button("New purchase order", "create", {}, "primary")}` })}`);
+  const find = (id) => orders.find((p) => p.id === id);
+  view.actions = {
+    open: ({ id }) => view.go(orderScreen, id), receive: ({ id }) => receiveForm(view, find(id)),
+    create: () => orderForm(view, vendors),
+    // Start an order with everything that is low, enough to bring it back to twice the reorder level.
+    reorder: async () => {
+      const { items } = await view.api("/api/v1/inventory/low-stock");
+      if (!items.length) { view.toast("Nothing is low. Every item is above its reorder level."); return; }
+      await orderForm(view, vendors, items.map((i) => ({ item_id: i.id, qty: Math.max(1, i.reorder_level * 2 - i.available), unit_cost: Number(i.standard_cost), tax_rate: Number(i.tax_rate) })));
+    },
   };
 }
+
+async function orderForm(view, vendors, initial) {
+  if (!vendors.length) return supplierForm(view, vendors);
+  const { items } = await view.api("/api/v1/inventory/items");
+  if (!items.length) throw new Error("Add an item in Stock first.");
+  const week = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-CA");
+  return openForm({
+    title: initial ? "Reorder low stock" : "New purchase order", submit: "Place order", note: initial && "Quantities bring each item to twice its reorder level. Change anything you like.",
+    fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: vendors.length === 1 ? vendors[0].id : "", options: vendors.map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
+      itemLines(items, "unit_cost", "Cost ₹ each", initial)],
+    onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_cost", "standard_cost"),
+    live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && html`<span class="sub">Someone else must approve orders of ${rupees(APPROVAL_LIMIT)} or more</span>`}`; },
+    onSubmit: async (d) => {
+      const po = await view.post("/purchase-orders", { ...d, lines: toLines(d.lines, items, "unit_cost") });
+      view.toast(`${po.po_no} ${po.status === "pending_approval" ? "sent for approval" : "placed"}`);
+      view.go(orderScreen, po.id);
+    },
+  });
+}
+
+async function receiveForm(view, po) {
+  const [{ warehouses }, { items }] = await Promise.all([view.api("/api/v1/inventory/warehouses"), view.api("/api/v1/inventory/items")]);
+  const waiting = po.lines.filter((l) => left(l) > 0);
+  const item = (id) => items.find((i) => i.id === id) || {};
+  const tracked = waiting.some((l) => item(l.item_id).track_batch);
+  openForm({
+    title: `Receive goods for ${po.po_no}`, submit: "Receive into stock", note: `From ${po.vendor_name}. Remove a line that has not come yet.`,
+    fields: [{ name: "warehouse_id", label: "Put them in", type: "select", required: true, value: warehouses.find((w) => w.warehouse_type === "standard")?.id, options: warehouses.map((w) => [w.id, w.name]) },
+      { name: "lines", label: "What came", initial: waiting.map((l) => ({ item_id: l.item_id, qty_received: left(l) })), rows: [
+        { name: "item_id", label: "Item", type: "select", required: true, lead: true, options: waiting.map((l) => [l.item_id, l.description]) }, { name: "qty_received", label: "Quantity", type: "number", required: true },
+        ...(tracked ? [{ name: "batch_no", label: "Batch" }, { name: "expiry_date", label: "Expiry", type: "date" }] : [])] }],
+    onSubmit: async (d) => {
+      if (!d.lines.length) throw new Error("Add at least one line.");
+      for (const l of d.lines) {
+        if (!(Number(l.qty_received) > 0)) throw new Error("Quantities must be above zero.");
+        if (item(l.item_id).track_batch && !l.batch_no) throw new Error(`Enter the batch number for ${item(l.item_id).name}.`);
+      }
+      const grn = await view.post("/grns", { ...d, po_id: po.id });
+      view.toast(`${grn.grn_no} received into stock`);
+      view.go(orderScreen, po.id);
+    },
+  });
+}
+
+function billForm(view, grn, name) {
+  openForm({
+    title: `Enter the bill for ${grn.grn_no}`, submit: "Save bill", note: `Amounts come from what ${name} delivered and the order's prices.`,
+    fields: [{ name: "vendor_invoice_no", label: "Supplier's invoice number", required: true }, { name: "tds_rate", label: "TDS to deduct, %", type: "number", value: 0 }],
+    onSubmit: async (d) => {
+      const bill = await view.post(`/grns/${grn.id}/match-bill`, d);
+      view.toast(`${bill.bill_no} saved. ${money(bill.grand_total)} to pay by ${date(bill.due_date)}.`);
+      view.reload();
+    },
+  });
+}
+
+/** Receipts with their bill, where this person may see bills. */
+const receiptsTable = (grns, bills, orders) => table([
+  ["Receipt", (g) => html`<b>${g.grn_no}</b>`], ["Date", (g) => date(g.receipt_date)], ["Order", (g) => { const p = orders.find((o) => o.id === g.po_id); return html`${p?.po_no}<span class="sub">${p?.vendor_name}</span>`; }],
+  ["Bill", (g) => (!bills ? "–" : (bills.find((b) => b.grn_id === g.id)?.bill_no || html`<span class="late">Not entered</span>`))],
+  ["", (g) => write() && bills && !bills.some((b) => b.grn_id === g.id) && button("Enter bill", "bill", { id: g.id }), "do"],
+], grns, { search: grns.length > 8 && "Find a receipt", empty: "Nothing received yet." });
+
+const billsOrNull = async (view) => (can("finance.read") ? (await view.api("/api/v1/finance/ap/bills").catch(() => null))?.bills || null : null);
+
+async function orderScreen(view, id) {
+  const [{ purchase_orders: orders }, { grns }, bills] = await Promise.all([view.get("/purchase-orders"), view.get("/grns"), billsOrNull(view)]);
+  const p = orders.find((o) => o.id === id);
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${button("Print", "print")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
+      ${facts([["Status", poBadge(p)], ["Ordered", date(p.order_date)], ["Expected", date(p.expected_date)], ["Before GST", money(p.subtotal)], ["GST", money(p.tax_total)], ["Total", money(p.grand_total)]])}
+      ${p.status === "pending_approval" && html`<div class="note">Someone other than the person who placed it must approve this order before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
+      ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>
+    ${card("Goods received", receiptsTable(grns.filter((g) => g.po_id === id), bills, orders))}`);
+  view.actions = {
+    back: () => view.go(ordersTab), receive: () => receiveForm(view, p), bill: ({ id: g }) => billForm(view, grns.find((x) => x.id === g), p.vendor_name),
+    print: () => {
+      const { company } = state.bootstrap;
+      openSheet(html`<header><div><h2>${company.legal_name || company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><h2>Purchase order</h2><div>${p.po_no}</div><div>${date(p.order_date)}</div></div></header>
+        <div class="parties"><div>To<br><b>${p.vendor_name}</b></div><div class="num">Deliver by<br><b>${date(p.expected_date)}</b></div></div>
+        <table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th></tr></thead><tbody>${p.lines.map((l) => html`<tr><td>${l.description}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_cost)}</td><td class="num">${qty(l.tax_rate)}%</td><td class="num">${money(l.line_total)}</td></tr>`)}</tbody></table>
+        <table class="sums"><tbody><tr><td>Before GST</td><td class="num">${money(p.subtotal)}</td></tr><tr><td>GST</td><td class="num">${money(p.tax_total)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(p.grand_total)}</td></tr></tbody></table>`);
+    },
+  };
+}
+
+async function receiptsTab(view) {
+  const [{ grns }, { purchase_orders: orders }, bills] = await Promise.all([view.get("/grns"), view.get("/purchase-orders"), billsOrNull(view)]);
+  view.show(card("Goods received", receiptsTable(grns, bills, orders), { note: "Enter the supplier's bill once their invoice arrives" }));
+  view.actions = { bill: ({ id }) => { const g = grns.find((x) => x.id === id); billForm(view, g, orders.find((o) => o.id === g.po_id)?.vendor_name); } };
+}
+
+function supplierForm(view, vendors) {
+  return openForm({
+    title: "New supplier", submit: "Add supplier",
+    fields: [{ name: "name", label: "Business name", required: true, wide: true }, { name: "code", label: "Code", required: true, value: nextCode("VND", vendors) }, { name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" },
+      { name: "gstin_tax_id", label: "GSTIN", ...GSTIN }, { name: "msme_reg_no", label: "Udyam number", placeholder: "UDYAM-MH-01-0012345" }, { name: "payment_terms_days", label: "Days to pay", type: "number", value: 30 }],
+    onSubmit: async (d) => {
+      if (vendors.some((v) => v.code === d.code.toUpperCase())) throw new Error("That code is already used.");
+      await view.post("/vendors", { ...d, gstin_tax_id: (d.gstin_tax_id || "").toUpperCase() });
+      view.toast(`${d.name} added`);
+      view.reload();
+    },
+  });
+}
+
+async function suppliersTab(view) {
+  const { vendors } = await view.get("/vendors");
+  view.show(card("Suppliers", table([
+    ["Supplier", (v) => html`<b>${v.name}</b><span class="sub">${v.code}</span>`], ["Contact", (v) => html`${v.phone && html`<a href="tel:${v.phone}">${v.phone}</a>`}${v.email && html`<span class="sub">${v.email}</span>`}`],
+    ["GSTIN", (v) => html`${v.gstin_tax_id || "–"}${v.msme_reg_no && html`<span class="sub">${v.msme_reg_no}</span>`}`], ["Days to pay", (v) => v.payment_terms_days, "num"], ["On time", (v) => `${qty(v.on_time_rate)}%`, "num"], ["Good quality", (v) => `${qty(v.quality_score)}%`, "num"],
+  ], vendors, { search: "Find a supplier", export: "Suppliers", empty: "No suppliers yet." }), { actions: write() && button("New supplier", "create", {}, "primary") }));
+  view.actions = { create: () => supplierForm(view, vendors) };
+}
+
+export const renderProcurement = screens({
+  base: "/api/v1/procurement",
+  tabs: [["orders", "Orders", ordersTab], ["receipts", "Goods received", receiptsTab], ["suppliers", "Suppliers", suppliersTab]],
+});

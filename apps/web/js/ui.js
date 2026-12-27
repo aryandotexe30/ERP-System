@@ -1,5 +1,5 @@
 // Shared interface kit for the core screens and every module. How to use it: apps/web/UI_GUIDE.md.
-import { fmtMoney, toast } from "./api.js";
+import { escapeHtml, fmtMoney, toast } from "./api.js";
 import { iconMarkup } from "./icons.js";
 
 // ── Markup ──────────────────────────────────────────────────────────────
@@ -8,13 +8,11 @@ class Safe {
   toString() { return this.text; }
 }
 
-const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-
 function toMarkup(value) {
   if (value === null || value === undefined || value === false) return "";
   if (value instanceof Safe) return value.text;
   if (Array.isArray(value)) return value.map(toMarkup).join("");
-  return String(value).replace(/[&<>"']/g, (c) => ENTITIES[c]);
+  return escapeHtml(value);
 }
 
 /** html`…` escapes every value it is given, except markup made by html`` itself. */
@@ -54,9 +52,9 @@ export function dueNote(iso) {
 const TONES = {};
 for (const [tone, list] of Object.entries({
   ok: "active completed closed implemented approved passed available received converted paid delivered invoiced billed won posted cleared matched",
-  warn: "running in_progress submitted pending pending_approval pending_receipt paused firm partial partial_received partial_delivered on_hold quarantined low expiring",
-  danger: "cancelled rejected failed down overdue obsolete lost bounced variance expired",
-  muted: "draft inactive archived",
+  warn: "running in_progress submitted pending pending_approval pending_receipt paused firm partial partial_received partial_delivered on_hold quarantined low expiring open major rework waived",
+  danger: "cancelled rejected failed down overdue obsolete lost bounced variance expired critical missed",
+  muted: "draft inactive archived retired",
 })) for (const status of list.split(" ")) TONES[status] = tone;
 
 export const badge = (status, label) => html`<span class="badge badge-${TONES[status] || "info"}">${sentence(label || status)}</span>`;
@@ -90,6 +88,9 @@ export function table(columns, rows, options = {}) {
     <tbody>${rows.map((row) => html`<tr>${columns.map(([label, cell, kind]) => html`<td class="${kind}" data-label="${label}">${cell(row)}</td>`)}</tr>`)}</tbody>
   </table></div></div>`;
 }
+
+/** Details of one record: [[label, value], …]. Empty values are left out. */
+export const facts = (list) => html`<dl class="facts">${list.filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false).map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`;
 
 /** Lines of a statement: [label, amount, "total"?]. A total closes with the ledger's double rule. */
 export const statement = (lines, format = money) => html`<table class="statement"><tbody>${lines.filter(Boolean).map(([label, amount, kind]) =>
@@ -126,7 +127,7 @@ function input(field, value) {
   }
   if (field.type === "checkbox") return html`<input type="checkbox" name="${field.name}" ${attr(value, "checked")}>`;
   if (field.type === "textarea") return html`<textarea name="${field.name}" placeholder="${field.placeholder}" ${required}>${value}</textarea>`;
-  const step = attr(field.type === "number", 'step="any" min="0" inputmode="decimal"');
+  const step = attr(field.type === "number", field.signed ? 'step="any"' : 'step="any" min="0" inputmode="decimal"');
   const pattern = field.pattern && html`pattern="${field.pattern}" title="${field.patternHelp}"`;
   return html`<input type="${field.type || "text"}" name="${field.name}" value="${value ?? ""}" placeholder="${field.placeholder}" ${step} ${pattern} ${required}>`;
 }
@@ -257,6 +258,11 @@ async function open(root, ctx, set, screen, tab, args) {
     current: () => root.viewToken === token,
     reload: () => open(root, ctx, set, screen, tab, args),
     go: (next, nextArgs) => open(root, ctx, set, next, tab, nextArgs),
+    /** Open a screen that belongs to another tab. */
+    jump: (nextTab, next, nextArgs) => {
+      ctx.setSub?.(nextTab);
+      return open(root, ctx, set, next, nextTab, nextArgs);
+    },
     show(body) {
       if (!view.current()) return;
       const bar = set.tabs.length > 1 && html`<div class="tabs" role="tablist">${set.tabs.map(([id, label]) =>
@@ -265,6 +271,7 @@ async function open(root, ctx, set, screen, tab, args) {
       root.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     },
   };
+  root.oninput = null;
   root.onclick = async (e) => {
     const tabButton = e.target.closest("[data-tab]");
     if (tabButton) {
