@@ -17,15 +17,19 @@ from typing import Any, Callable, Dict, List, Optional
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.documents.india import gstin_check_digit
+from packages.modules.fleet.demo import load_sample_data as fleet_samples
+from packages.modules.hrms.demo import load_sample_data as hr_samples
+from packages.modules.projects.demo import load_sample_data as project_samples
 
 DAYS = 272
 PASSWORD = "Admin@1234"
-PEOPLE = [
-    ("owner", "admin@msme-erp.local", "Nikhil Rane", "Admin", "Management"),
-    ("accounts", "accounts@navrang.example", "Farida Shaikh", "Accountant", "Accounts"),
-    ("sales", "sales@navrang.example", "Joseph Dsouza", "SalesManager", "Sales"),
-    ("buyer", "purchase@navrang.example", "Lakshmi Iyer", "ProcurementManager", "Purchase"),
-    ("stores", "stores@navrang.example", "Gurpreet Singh", "WarehouseManager", "Stores"),
+PEOPLE = [  # the last column is the same person in the staff list
+    ("owner", "admin@msme-erp.local", "Anand Rane", "Admin", "Management", ""),
+    ("plant", "plant@navrang.example", "Meera Kulkarni", "ProductionManager", "Production", "TA-01"),
+    ("accounts", "accounts@navrang.example", "Kavita Rao", "Accountant", "Accounts", "TA-06"),
+    ("sales", "sales@navrang.example", "Nikhil Joshi", "SalesManager", "Sales", "TA-07"),
+    ("stores", "stores@navrang.example", "Farida Khan", "WarehouseManager", "Stores", "TA-08"),
+    ("buyer", "purchase@navrang.example", "Lakshmi Iyer", "ProcurementManager", "Purchase", ""),
 ]
 
 
@@ -78,6 +82,7 @@ class Demo:
         self.later: List[Any] = []  # (day, what to do)
         self.count = 0
         self.returned = False
+        self.months_left = 0
         self.items: Dict[str, str] = {}
         self.price: Dict[str, float] = {}
 
@@ -92,35 +97,38 @@ class Demo:
     def company(self) -> None:
         app, k = self.app, self.k
         app.auth.ensure_system_roles(self.tid)
-        self.user = {key: app.auth.create_user(self.tid, email, name, PASSWORD, roles=[role], department=team)["id"] for key, email, name, role, team in PEOPLE}
+        self.mfg.setup(*k)
+        self.qms.setup(*k)
+        roles = {row["name"] for row in app.auth.list_roles(self.tid)}
+        self.user = {key: app.auth.create_user(self.tid, email, name, PASSWORD, roles=[role], department=team)["id"] for key, email, name, role, team, _ in PEOPLE if role in roles}
         app.services["documents"].update_profile(*k, {
             "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Sample Industrial Estate", "line2": "Bhosari",
             "city": "Pune", "pincode": "411026", "phone": "00000 00000", "email": "accounts@navrang.example", "pan": "ZZZNP0001Z", "udyam_no": "UDYAM-MH-00-0000000",
             "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari",
-            "signatory_name": "Nikhil Rane", "invoice_terms": "Goods once sold are taken back within 15 days in original packing.\nInterest at 18% a year is charged on late payment.",
+            "signatory_name": "Anand Rane", "invoice_terms": "Goods once sold are taken back within 15 days in original packing.\nInterest at 18% a year is charged on late payment.",
             "quotation_terms": "Delivery within 10 days of order. Freight extra at actuals.", "purchase_terms": "Send the test certificate with the goods.",
         }, self.user["owner"])
         app.licensing.issue_license(self.tid, ["*"], max_users=25, days_valid=365, customer_name="Navrang Pumps (Demo)")
         self.fin.ensure_default_coa(*k)
         self.main = self.inv.ensure_default_warehouses(*k)["MAIN"]["id"]
         self.shop = self.inv.create_warehouse(*k, "SHOP", "Station Road Shop", city="Pune")["id"]
-        self.fin.post_journal_entry(*k, [{"account_code": "1010", "debit": 3200000, "credit": 0}, {"account_code": "1000", "debit": 40000, "credit": 0}, {"account_code": "3000", "debit": 0, "credit": 3240000}],
+        self.fin.post_journal_entry(*k, [{"account_code": "1010", "debit": 5200000, "credit": 0}, {"account_code": "1000", "debit": 40000, "credit": 0}, {"account_code": "3000", "debit": 0, "credit": 5240000}],
                                     description="Opening bank and cash balance", ref_type="opening", actor_id=self.user["owner"])
 
     def catalogue(self) -> None:
         rows = [  # code, name, group, unit, HSN, cost, price, opening stock, reorder at, sold
-            ("RM-SHEET", "MS Sheet 2mm", "Raw material", "KG", "7208", 68, 0, 1800, 600, 0),
-            ("RM-ROD", "SS Shaft Rod 20mm", "Raw material", "MTR", "7222", 305, 0, 90, 40, 0),
-            ("BO-MOTOR1", "Motor 1HP", "Bought out", "PCS", "8501", 2350, 0, 90, 35, 0),
-            ("BO-MOTOR2", "Motor 2HP", "Bought out", "PCS", "8501", 3480, 0, 40, 15, 0),
-            ("BO-SEAL", "Mechanical Seal 20mm", "Bought out", "PCS", "8484", 138, 240, 260, 100, 1),
-            ("BO-BOLT", "Hex Bolt M8 x 40", "Hardware", "PCS", "7318", 3.2, 0, 4000, 1500, 0),
+            ("RM-SHEET", "MS Sheet 2mm", "Raw material", "KG", "7208", 68, 0, 3600, 1200, 0),
+            ("RM-ROD", "SS Shaft Rod 20mm", "Raw material", "MTR", "7222", 305, 0, 180, 80, 0),
+            ("BO-MOTOR1", "Motor 1HP", "Bought out", "PCS", "8501", 2350, 0, 180, 70, 0),
+            ("BO-MOTOR2", "Motor 2HP", "Bought out", "PCS", "8501", 3480, 0, 80, 30, 0),
+            ("BO-SEAL", "Mechanical Seal 20mm", "Bought out", "PCS", "8484", 138, 240, 500, 200, 1),
+            ("BO-BOLT", "Hex Bolt M8 x 40", "Hardware", "PCS", "7318", 3.2, 0, 8000, 3000, 0),
             ("SA-CASING", "Pump Casing", "Sub-assembly", "PCS", "8413", 0, 1150, 0, 0, 1),
             ("FG-PUMP1", "Monoblock Pump 1HP", "Pumps", "PCS", "8413", 0, 5250, 0, 0, 1),
             ("FG-PUMP2", "Monoblock Pump 2HP", "Pumps", "PCS", "8413", 0, 7100, 0, 0, 1),
-            ("TR-GATE25", "Brass Gate Valve 25mm", "Valves", "PCS", "8481", 340, 520, 220, 80, 1),
-            ("TR-BALL50", "SS Ball Valve 50mm", "Valves", "PCS", "8481", 790, 1190, 120, 40, 1),
-            ("TR-FOOT", "Foot Valve 40mm", "Valves", "PCS", "8481", 210, 345, 160, 50, 1),
+            ("TR-GATE25", "Brass Gate Valve 25mm", "Valves", "PCS", "8481", 340, 520, 440, 160, 1),
+            ("TR-BALL50", "SS Ball Valve 50mm", "Valves", "PCS", "8481", 790, 1190, 240, 80, 1),
+            ("TR-FOOT", "Foot Valve 40mm", "Valves", "PCS", "8481", 210, 345, 320, 100, 1),
             ("SC-SCRAP", "MS Scrap", "Scrap", "KG", "7204", 0, 28, 0, 0, 1),
         ]
         for sku, name, group, unit, hsn, cost, price, stock, reorder, sold in rows:
@@ -135,11 +143,11 @@ class Demo:
             *self.k, f"C-{i:03d}", name, phone="", email=f"{name.split()[0].lower()}@customer.example", gstin=gstin(state, "CU", i) if taxed else "", state_code=state,
             credit_limit=limit, billing_address=address, payment_terms_days=days) | {"delay": delay, "weight": weight}
             for i, (name, state, taxed, limit, address, days, delay, weight) in enumerate([
-                ("Example Agro Traders", "27", True, 900000, "Market Yard, Pune", 30, 4, 5),
-                ("Sample Irrigation Stores", "27", True, 700000, "Station Road, Satara", 30, 12, 4),
-                ("Placeholder Builders", "27", True, 600000, "Baner, Pune", 45, 35, 3),
-                ("Specimen Farm Supplies", "29", True, 600000, "Hubballi, Karnataka", 30, 8, 3),
-                ("Imaginary Hydro Systems", "24", True, 800000, "Vatva, Ahmedabad", 45, -5, 3),
+                ("Example Agro Traders", "27", True, 2200000, "Market Yard, Pune", 30, 4, 5),
+                ("Sample Irrigation Stores", "27", True, 1700000, "Station Road, Satara", 30, 12, 4),
+                ("Placeholder Builders", "27", True, 1500000, "Baner, Pune", 45, 35, 3),
+                ("Specimen Farm Supplies", "29", True, 1500000, "Hubballi, Karnataka", 30, 8, 3),
+                ("Imaginary Hydro Systems", "24", True, 2000000, "Vatva, Ahmedabad", 45, -5, 3),
                 ("Fictional Housing Society", "27", False, 0, "Kothrud, Pune", 7, 2, 1)], 1)]
         self.vendors = {key: self.proc.create_vendor(
             *self.k, f"S-{i:03d}", name, email=f"{key}@supplier.example", gstin_tax_id=gstin(state, "SU", i), msme_reg_no=msme, payment_terms_days=days, address=address, state_code=state)
@@ -147,13 +155,11 @@ class Demo:
                 ("steel", "Example Steel Centre", "27", "", 30, "Chakan, Pune"), ("motor", "Sample Motors and Drives", "33", "", 45, "Coimbatore, Tamil Nadu"),
                 ("valve", "Placeholder Valve Works", "24", "UDYAM-GJ-00-0000000", 30, "Rajkot, Gujarat"), ("coat", "Specimen Powder Coaters", "27", "UDYAM-MH-00-0000001", 15, "Bhosari, Pune")], 1)}
         self.buys = {"steel": ("RM-SHEET", "RM-ROD", "BO-BOLT"), "motor": ("BO-MOTOR1", "BO-MOTOR2"), "valve": ("TR-GATE25", "TR-BALL50", "TR-FOOT", "BO-SEAL")}
-        self.level = {"RM-SHEET": 2600, "RM-ROD": 130, "BO-BOLT": 6000, "BO-MOTOR1": 120, "BO-MOTOR2": 50, "BO-SEAL": 320, "TR-GATE25": 260, "TR-BALL50": 130, "TR-FOOT": 180}
+        self.level = {"RM-SHEET": 5200, "RM-ROD": 260, "BO-BOLT": 12000, "BO-MOTOR1": 240, "BO-MOTOR2": 100, "BO-SEAL": 600, "TR-GATE25": 520, "TR-BALL50": 260, "TR-FOOT": 360}
         self.cost = {r[0]: r[5] for r in rows}
 
     def factory(self) -> None:
         m, t, c, who = self.mfg, self.tid, self.cid, self.user["owner"]
-        m.setup(t, c)
-        self.qms.setup(t, c)
         i = self.items
         shift = m.create_shift(t, c, {"code": "GEN", "name": "General shift", "start_time": "09:00", "end_time": "17:30", "break_minutes": 30}, who)["id"]
         centre = {code: m.create_work_center(t, c, {"code": code, "name": name, "center_type": kind, "labour_rate": labour, "machine_rate": machine, "overhead_rate": over, "efficiency_pct": 90, "shift_ids": [shift]}, who)["id"]
@@ -167,9 +173,9 @@ class Demo:
             {"seq": 20, "name": "Assemble", "work_center_id": centre["ASM"], "setup_minutes": 5, "run_minutes": 14, "instructions": "Fit the seal dry. Tighten the casing bolts to 22 Nm in a cross pattern."},
             {"seq": 30, "name": "Pressure test", "work_center_id": centre["ASM"], "run_minutes": 4, "qc_required": True}]}, who)["id"]
         # Written per usual batch, so that machine setting time is shared over the batch in the standard cost.
-        recipes = [{"item_id": i["SA-CASING"], "routing_id": casing, "base_qty": 60, "lines": [{"item_id": i["RM-SHEET"], "qty": 390, "scrap_pct": 4, "operation_seq": 10}],
-                    "outputs": [{"item_id": i["SC-SCRAP"], "output_type": "scrap", "qty": 15, "unit_value": 28}]}]
-        for size, lot in ((1, 30), (2, 14)):
+        recipes = [{"item_id": i["SA-CASING"], "routing_id": casing, "base_qty": 120, "lines": [{"item_id": i["RM-SHEET"], "qty": 780, "scrap_pct": 4, "operation_seq": 10}],
+                    "outputs": [{"item_id": i["SC-SCRAP"], "output_type": "scrap", "qty": 30, "unit_value": 28}]}]
+        for size, lot in ((1, 60), (2, 28)):
             recipes.append({"item_id": i[f"FG-PUMP{size}"], "routing_id": pump, "base_qty": lot, "lines": [
                 {"item_id": i["RM-ROD"], "qty": 0.35 * lot, "operation_seq": 10}, {"item_id": i["SA-CASING"], "qty": lot, "operation_seq": 20}, {"item_id": i[f"BO-MOTOR{size}"], "qty": lot, "operation_seq": 20},
                 {"item_id": i["BO-SEAL"], "qty": lot, "operation_seq": 20}, {"item_id": i["BO-BOLT"], "qty": 8 * lot, "operation_seq": 20}]})
@@ -277,7 +283,10 @@ class Demo:
                                                            "payments": [{"mode": self.rng.choice(("cash", "upi", "upi")), "amount": 10**6}]}], actor_id=self.user["sales"])
 
     def month_end(self) -> None:
-        for code, amount, what in (("6000", 168000, "Salaries and wages"), ("6100", 42000, "Factory rent"), ("6100", self.rng.randint(17000, 24000), "Electricity bill"), ("6300", self.rng.randint(9000, 15000), "Diesel and local transport"), ("6400", self.rng.randint(5000, 9000), "Telephone, internet and office costs")):
+        self.months_left -= 1
+        for code, amount, what in (("6000", 338000, "Salaries and wages"), ("6100", 60000, "Factory rent"), ("6100", self.rng.randint(26000, 34000), "Electricity bill"), ("6300", self.rng.randint(6000, 9000), "Courier and outside transport"), ("6400", self.rng.randint(5000, 9000), "Telephone, internet and office costs")):
+            if code == "6000" and self.months_left < 2 and "hrms" in self.app.services:
+                continue  # these two months are paid through HR
             self.fin.record_expense(*self.k, code, amount, what, actor_id=self.user["accounts"])
         balance = {code: float(self.fin.get_account_balance(*self.k, code)["balance"]) for code in ("1000", "1300", "2110", "2120", "2130")}
         if balance["1000"] > 40000:
@@ -298,6 +307,7 @@ class Demo:
     # ── Nine months, then today ───────────────────────────────────────────
     def run(self, today: Any, days: int = DAYS) -> None:
         start = today - dt.timedelta(days=days)
+        self.months_left = (today.year - start.year) * 12 + today.month - start.month
         self.clock.go(start)
         self.company()
         self.catalogue()
@@ -315,7 +325,7 @@ class Demo:
                 for key in self.buys:
                     self.buy(key)
             self.build_stock()
-            for _ in range(self.rng.choice((0, 1, 1))):
+            for _ in range(self.rng.choice((1, 1, 2, 2))):
                 self.sell()
             if self.rng.random() < 0.45:
                 self.counter()
@@ -327,11 +337,28 @@ class Demo:
         self.fin.run_depreciation(*self.k, machine["id"], actor_id=self.user["accounts"])
         self.clock.go(today)
         self.today()
+        self.other_modules()
+
+    def other_modules(self) -> None:
+        """People, vehicles and projects bring their own sample data. Each is skipped if its module is not installed."""
+        services, k = self.app.services, self.k
+        if "hrms" in services:
+            hr = services["hrms"]
+            hr_samples(hr, *k, self.user["plant"])
+            staff = {e["employee_no"]: e["id"] for e in self.app.db.fetchall("SELECT id, employee_no FROM hrms_employees WHERE tenant_id = ?", (self.tid,))}
+            for key, _, _, _, _, number in PEOPLE:
+                if number and key != "plant":
+                    hr.link_login(*k, staff[number], {"user_id": self.user[key]}, self.user["owner"])
+        if "fleet" in services:
+            fleet_samples(services["fleet"], *k, self.user["owner"])
+            self.app.db.execute("UPDATE fleet_drivers SET phone = '0000000000' WHERE tenant_id = ?", (self.tid,))  # numbers that reach no one
+        if "projects" in services:
+            project_samples(services["projects"], *k, self.user["owner"])
 
     def build_stock(self) -> None:
-        if self.free("SA-CASING") < 25 and self.free("RM-SHEET") > 450:
-            self.make("SA-CASING", 60, self.rng.choice((0, 0, 1, 2)))
-        for sku, motor, low, lot in (("FG-PUMP1", "BO-MOTOR1", 20, 30), ("FG-PUMP2", "BO-MOTOR2", 10, 14)):
+        if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:
+            self.make("SA-CASING", 120, self.rng.choice((0, 0, 1, 2)))
+        for sku, motor, low, lot in (("FG-PUMP1", "BO-MOTOR1", 36, 60), ("FG-PUMP2", "BO-MOTOR2", 18, 28)):
             if self.free(sku) < low and min(self.free(motor), self.free("SA-CASING"), self.free("BO-SEAL"), self.free("RM-ROD") / 0.36, self.free("BO-BOLT") / 8) >= lot:
                 self.make(sku, lot)
 
