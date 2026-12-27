@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from packages.modules.projects.common import (
     BILLING_METHODS, CATEGORIES, HUNDRED, ZERO, choice, day, flag, iso_date, money, new_id, next_workday, number, optional_date, percent,
-    present, required, shift_workdays, text, to_decimal, today_iso, workdays,
+    present, required, rupees, shift_workdays, text, to_decimal, today_iso, workdays,
 )
 from packages.modules.projects.people import PeopleMixin
 
@@ -180,7 +180,7 @@ class PlanningMixin(PeopleMixin):
             return
         total = to_decimal(values["bill_amount"]) + sum((to_decimal(t["bill_amount"]) for t in tasks if t["id"] != task_id), ZERO)
         if total > to_decimal(project["contract_value"]):
-            raise ValueError(f"The milestones would add up to ₹{total:,.2f}, more than the agreed price of ₹{to_decimal(project['contract_value']):,.2f}")
+            raise ValueError(f"The milestones would add up to {rupees(total, 2)}, more than the agreed price of {rupees(project['contract_value'], 2)}")
 
     def update_task(self, tid: str, cid: str, task_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         with self.db.transaction(tid):

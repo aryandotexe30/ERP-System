@@ -33,6 +33,7 @@ export const sections = (list, current) => html`<div class="tabs" role="tablist"
 const STYLES = `
 .proj-progress { display: flex; align-items: center; gap: 8px; min-width: 116px; }
 .proj-progress .meter { flex: 1; min-width: 56px; }
+.proj-nowrap { white-space: nowrap; }
 .proj-indent { display: inline-block; }
 .proj-wbs { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
 .proj-sum > td { font-weight: 650; }
@@ -68,7 +69,7 @@ const STYLES = `
 .proj-board .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .proj-board select { min-height: 32px; margin: 0; padding: 2px 6px; font-size: 0.88rem; width: auto; }
 .proj-week input { width: 62px; min-height: 38px; margin: 0; padding: 4px 6px; text-align: center; }
-.proj-week th, .proj-week td.day { text-align: center; }
+.proj-week th:not(:first-child), .proj-week td.day { text-align: center; }
 .proj-week .sent { display: block; font-size: 0.85rem; color: var(--ok); font-weight: 600; }
 .proj-week .sent.is-waiting { color: var(--warn); }
 .proj-week tfoot td { font-weight: 650; border-top: 1px solid var(--border-strong); }
@@ -82,9 +83,12 @@ const STYLES = `
 .proj-budget .is-over .meter > i { background: var(--danger); }
 .proj-lines-preview { margin-top: 10px; }
 @media (max-width: 640px) {
-  .proj-week .day { align-items: center; }
+  .proj-week td.day { text-align: right; }
+  .proj-week .day > span { display: inline-block; }
   .proj-week tfoot { display: none !important; }
   .proj-progress { min-width: 150px; }
+  .proj-board { grid-auto-columns: minmax(250px, 1fr); }
+  .proj-figures .kpi-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 `;
 export function addStyles() {

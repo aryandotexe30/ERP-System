@@ -30,7 +30,7 @@ export async function myWeekTab(view, args = {}) {
   const back = lines.flatMap((l) => l.cells.flat()).filter((e) => e.status === "rejected");
   const day = (d) => html`${new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short" })} ${shortDate(d)}`;
   view.show(card(`Hours of ${person.name}`, html`
-    ${back.length > 0 && html`<p class="note">Sent back: ${[...new Set(back.map((e) => e.reject_reason))].join(" ")} Correct the hours and send them again.</p>`}
+    ${back.length > 0 && html`<p class="note">Sent back: ${[...new Set(back.map((e) => e.reject_reason.replace(/[.\s]*$/, ".")))].join(" ")} Correct the hours and send them again.</p>`}
     <div class="row wrap gap-8 mb-12">${button("← Week before", "week", { week: addDays(days[0], -7) })}<b>${shortDate(days[0])} to ${date(days[6])}</b>${days[0] < addDays(today(), -6) && button("Week after →", "week", { week: addDays(days[0], 7) })}
       ${people.length > 1 && html`<label style="margin:0 0 0 auto"><span class="sr-only">Person</span><select data-person style="margin:0">${people.map((p) => (p.id === person.id ? html`<option value="${p.id}" selected>${p.name}</option>` : html`<option value="${p.id}">${p.name}</option>`))}</select></label>`}</div>
     ${lines.length ? html`<div class="table-wrap"><table class="stack proj-week"><thead><tr><th>Work</th>${days.map((d) => html`<th>${day(d)}</th>`)}<th class="num">Total</th></tr></thead>
@@ -61,7 +61,7 @@ export async function myWeekTab(view, args = {}) {
     });
     view.root.querySelector("[data-total]").textContent = hrs(all);
   };
-  if (lines.length && view.current()) { sum(); view.root.oninput = sum; }
+  if (lines.length && view.current()) { sum(); view.root.querySelector(".proj-week").oninput = sum; }
   const chooser = view.root.querySelector("[data-person]");
   if (chooser) chooser.onchange = () => view.go(myWeekTab, { week: days[0], person: chooser.value });
   const save = (submit) => view.post("/week", { person_id: person.id, week: days[0], lines: read(), submit });

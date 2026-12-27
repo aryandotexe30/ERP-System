@@ -22,7 +22,10 @@ export async function projectScreen(view, args) {
     ${sections(list, current)}`;
   const page = {
     p, live, write: plans() && live, reload: view.reload,
-    show: (body) => view.show(html`${head}${body}`),
+    show: (body) => {
+      view.show(html`${head}${body}`);
+      view.root.querySelector("[data-act=section].active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    },
     actions: (more) => { view.actions = { ...common, ...more }; },
     open: (section) => view.go(projectScreen, { id: p.id, section }),
   };
@@ -41,25 +44,25 @@ async function overview(view, page) {
   const plan = p.plan;
   const paid = p.billing_method !== "non_billable";
   page.show(html`
-    ${figures([
+    <div class="proj-figures">${figures([
       ["Work done", pct(plan.progress_pct), `${plan.tasks_done} of ${plan.tasks_total} tasks${plan.tasks_overdue ? `, ${plan.tasks_overdue} late` : ""}`, plan.tasks_overdue > 0],
       ["Finish by", p.end_date ? date(p.end_date) : "Not set", page.live && p.end_date ? dueNote(p.end_date) : ""],
       seesMoney() && paid && ["Profit so far", rupees(m.margin), m.margin_pct === null ? "Nothing earned yet" : `${pct(m.margin_pct)} of ${rupees(m.earned)} earned`, m.margin < 0],
       seesMoney() && ["Spent so far", rupees(m.cost), m.budget ? `of ${rupees(m.budget)} budget` : "No budget set", m.budget > 0 && m.cost > m.budget],
       ["Hours", hrs(plan.actual_hours), plan.est_hours ? `of ${hrs(plan.est_hours)} planned` : ""],
-    ])}
+    ])}</div>
     <div class="grid-main"><div>
       ${p.alerts.length > 0 && card("Needs attention", alertList(p.alerts))}
       ${seesMoney() && paid && card("Profit", html`${statement([
         [p.billing_method === "time_materials" ? "Earned: hours and costs charged to the customer" : `Earned: ${pct(plan.progress_pct)} of the agreed price`, m.earned],
         ...m.budgets.filter((b) => b.spent).map((b) => [nameOf(CATEGORIES, b.category), -b.spent]),
         ["Profit so far", m.margin, "total"]])}
-        <p class="mt-16">At the end you can expect about <b class="${m.forecast_margin < 0 ? "late" : ""}">${rupees(m.forecast_margin)}</b> ${m.forecast_margin < 0 ? "loss" : "profit"}: ${rupees(m.forecast_income)} income less ${rupees(m.forecast_cost)} cost.</p>
+        <p class="mt-16">At the end you can expect about <b class="${m.forecast_margin < 0 ? "late" : ""}">${rupees(Math.abs(m.forecast_margin))}</b> ${m.forecast_margin < 0 ? "loss" : "profit"}: ${rupees(m.forecast_income)} income less ${rupees(m.forecast_cost)} cost.</p>
         <p class="muted small">Counts what is spent, the hours still planned at each person's cost, and budgets not used yet.</p>`)}
       ${!seesMoney() && !p.alerts.length && card("Next up", nextUp(plan))}</div>
     <div>
       ${seesMoney() && card("Budget", budgetBars(m, page.write), { actions: page.write && button(m.budget ? "Change" : "Set budget", "budget") })}
-      ${seesMoney() && paid && card("Invoices", statement([["Agreed price", p.contract_value], ["Invoiced, before GST", m.billed], ["Received, with GST", m.received], m.advance ? ["Invoiced ahead of the work", m.advance] : ["Done but not invoiced", m.unbilled], ["Customer owes, with GST", m.owed, "total"]].filter((l) => l[0] !== "Agreed price" || l[1])),
+      ${seesMoney() && paid && card("Invoices", statement([["Agreed price", p.billing_method === "time_materials" ? 0 : p.contract_value], ["Invoiced, before GST", m.billed], ["Received, with GST", m.received], m.advance ? ["Invoiced ahead of the work", m.advance] : ["Done but not invoiced", m.unbilled], ["Customer owes, with GST", m.owed, "total"]].filter((l) => l[0] !== "Agreed price" || l[1])),
         { actions: bills() && button("Invoice", "section", { to: "invoices" }, m.ready_to_invoice >= 1 && p.status !== "planned" ? "primary" : "") })}
       ${card("Team", table([["Person", (a) => html`${a.person_name}<span class="sub">${a.role}</span>`], ["Booked", (a) => html`${hrs(a.hours_per_week)} a week<span class="sub">${shortDate(a.start_date)} to ${shortDate(a.end_date)}</span>`],
         ["", (a) => page.write && html`${button("Change", "rebook", { id: a.id })}${button("Remove", "unbook", { id: a.id })}`, "do"]], p.team, "Nobody is booked for whole weeks. People also count as busy for the tasks given to them."), { actions: page.write && button("Book someone", "book") })}

@@ -1,5 +1,5 @@
-import { GST_RATES, amountInWords } from "/js/india.js";
-import { badge, button, card, confirmAction, date, empty, html, money, openForm, openSheet, qty, statement, table, today } from "/js/ui.js";
+import { GST_RATES } from "/js/india.js";
+import { badge, button, card, confirmAction, date, empty, html, money, openForm, printLink, qty, statement, table, today } from "/js/ui.js";
 import { CATEGORIES, nameOf, seesMoney, shortDate } from "./shared.js";
 
 // ── Materials and expenses ──────────────────────────────────────────────
@@ -77,9 +77,9 @@ export async function invoicesSection(view, page) {
       { note: worth + extras > 0 && `${money(worth + extras)} to invoice in all, before GST`, actions: active && (b.hours.length > 0 || b.costs.length > 0) && button("Invoice hours and costs", "used", {}, "primary") });
   }
   page.show(html`${next}${costsCard}
-    ${card("Invoices sent", table([["Invoice", (i) => button(i.invoice_no, "print", { id: i.id })], ["Date", (i) => date(i.issue_date)], ["Payment due", (i) => date(i.due_date)], ["Before GST", (i) => money(i.amount), "num"], ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.status === "credited" ? "" : money(i.balance_due)), "num"],
+    ${card("Invoices sent", table([["Invoice", (i) => printLink("invoice", i.invoice_id, i.invoice_no, "")], ["Date", (i) => date(i.issue_date)], ["Payment due", (i) => date(i.due_date)], ["Before GST", (i) => money(i.amount), "num"], ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.status === "credited" ? "" : money(i.balance_due)), "num"],
       ["Status", (i) => (i.status === "credited" ? html`${badge("cancelled")}<span class="sub">${i.credit_note_no}</span>` : i.balance_due > 0 && i.due_date < today() ? badge("overdue") : badge(i.invoice_status))],
-      ["", (i) => i.status !== "credited" && i.balance_due === i.grand_total && button("Cancel", "cancel", { id: i.id, no: i.invoice_no }, "ghost"), "do"]], b.billings, { export: `${p.project_no} invoices`, empty: "No invoices yet." }), { note: "Record payments against these under Accounts" })}`);
+      ["", (i) => i.status !== "credited" && i.balance_due === i.grand_total && button("Cancel", "cancel", { id: i.id, no: i.invoice_no }, "ghost"), "do"]], b.billings, { export: `${p.project_no} invoices`, empty: "No invoices yet." }), { note: "Click a number to print it. Record payments under Accounts." })}`);
 
   const propose = async (body) => {
     const d = await view.post(`/projects/${p.id}/invoice-preview`, body);
@@ -100,21 +100,5 @@ export async function invoicesSection(view, page) {
     extras: () => ask("Invoice costs", [], (d) => ({ ...d, cost_ids: "all" })),
     used: () => ask("Invoice hours and costs", [{ name: "hours_until", label: "Hours up to", type: "date", required: true, value: today() }, ...(b.costs.length ? [{ name: "costs", label: `Also charge the costs of ${money(extras)}`, type: "checkbox", value: true }] : [])], ({ costs, ...d }) => ({ ...d, include_hours: true, cost_ids: costs ? "all" : [] })),
     cancel: ({ id, no }) => openForm({ title: `Cancel ${no}?`, tone: "primary", submit: "Cancel invoice", note: "A credit note is made for the full amount. The work on it can be invoiced again.", fields: [{ name: "reason", label: "Reason", required: true, wide: true }], onSubmit: (d) => view.post(`/invoices/${id}/cancel`, d).then(view.reload) }),
-    print: ({ id }) => printInvoice(view, id),
   });
-}
-
-async function printInvoice(view, id) {
-  const d = await view.get(`/invoices/${id}`);
-  const place = d.company.address;
-  openSheet(html`
-    <header><div><h2>${d.company.name}</h2><div>${[place.line1, place.city, place.state, place.pincode].filter(Boolean).join(", ")}</div><div>GSTIN ${d.company.gstin}</div></div>
-      <div class="num"><h2>Tax invoice</h2><div>${d.invoice_no}</div><div>${date(d.issue_date)}</div>${d.status === "credited" && html`<b>Cancelled</b>`}</div></header>
-    <div class="parties"><div>Billed to<br><b>${d.customer_name}</b>${d.customer_gstin && html`<br>GSTIN ${d.customer_gstin}`}<br>Place of supply: state code ${d.place_of_supply}</div><div class="num">Payment due<br><b>${date(d.due_date)}</b></div></div>
-    <div class="table-wrap"><table><thead><tr><th>For</th><th>SAC / HSN</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>
-      <tbody>${d.lines.map((l) => html`<tr><td>${l.description}</td><td>${l.hsn_sac}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${qty(l.tax_rate)}%</td><td class="num">${money(l.line_total)}</td></tr>`)}</tbody></table></div>
-    <table class="sums"><tbody><tr><td>Before GST</td><td class="num">${money(d.subtotal)}</td></tr>
-      ${d.igst_total > 0 ? html`<tr><td>IGST</td><td class="num">${money(d.igst_total)}</td></tr>` : html`<tr><td>CGST</td><td class="num">${money(d.cgst_total)}</td></tr><tr><td>SGST</td><td class="num">${money(d.sgst_total)}</td></tr>`}
-      <tr class="total"><td>Total</td><td class="num">${money(d.grand_total)}</td></tr>${d.paid_amount > 0 && html`<tr><td>Received</td><td class="num">${money(d.paid_amount)}</td></tr>`}</tbody></table>
-    <p class="mt-16">${amountInWords(d.grand_total)}</p><p class="num" style="margin-top:56px">For ${d.company.name}<br><br><br>Authorised signatory</p>`);
 }

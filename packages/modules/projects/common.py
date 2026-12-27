@@ -233,9 +233,17 @@ class ProjectsBase:
         return self.finance.post_journal_entry(tid, cid, lines, description, ref_type=ref[0], ref_id=ref[1], entry_date=date, actor_id=actor)["id"]
 
 
+def rupees(value: Any, places: int = 0) -> str:
+    """An amount the way it is written in India: ₹5,80,000."""
+    whole, _, paise = f"{abs(to_decimal(value)):.{places}f}".partition(".")
+    head, tail = whole[:-3], whole[-3:]
+    pairs = [head[max(i - 2, 0):i] for i in range(len(head), 0, -2)][::-1]
+    return "₹" + ",".join([*pairs, tail]) + (f".{paise}" if paise else "")
+
+
 __all__ = [
     "ACC_ADVANCE", "ACC_BANK", "ACC_CASH", "ACC_INPUT_GST", "ACC_INVENTORY", "ACC_PROJECT_COST", "ACC_REVENUE", "ACC_UNBILLED", "BILLING_METHODS",
     "CATEGORIES", "HUNDRED", "PROJECT_ROLES", "ProjectsBase", "ZERO", "choice", "day", "flag", "iso_date", "monday", "money", "new_id",
-    "next_workday", "number", "optional_date", "percent", "present", "required", "round_money", "round_qty", "shift_workdays", "text",
-    "to_decimal", "today_iso", "utc_now_iso", "workdays",
+    "next_workday", "number", "optional_date", "percent", "present", "required", "round_money", "round_qty", "rupees", "shift_workdays",
+    "text", "to_decimal", "today_iso", "utc_now_iso", "workdays",
 ]

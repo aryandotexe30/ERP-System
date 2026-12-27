@@ -3,10 +3,12 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from packages.modules.projects.common import CATEGORIES, HUNDRED, ZERO, day, present, round_money, to_decimal, today_iso
+from packages.modules.projects.common import CATEGORIES, HUNDRED, ZERO, day, present, round_money, rupees, to_decimal, today_iso
 from packages.modules.projects.costs import CostsMixin
 
 NEAR_BUDGET = Decimal("85")
+BUDGET_FOR = {"labour": "team hours", "material": "materials", "expense": "expenses", "subcontract": "contractors"}
+SPENT_ON = {"labour": "Team hours are", "material": "Materials are", "expense": "Expenses are", "subcontract": "Contractors are"}
 
 
 def _group(rows: Iterable[Dict[str, Any]], key: str = "project_id") -> Dict[str, List[Dict[str, Any]]]:
@@ -138,6 +140,8 @@ class EconomicsMixin(CostsMixin):
                 cost += spent[category] + labour_left
             else:
                 cost += max(spent[category], budgets.get(category, ZERO))
+                if category != "labour":  # by the hour, the customer also pays for the costs still to come
+                    income_left += self._with_markup(project, max(budgets.get(category, ZERO) - spent[category], ZERO))
         if project["billing_method"] in ("fixed", "milestone"):
             return cost, to_decimal(project["contract_value"]) + extras
         return cost, earned + (ZERO if finished or project["billing_method"] == "non_billable" else income_left)
@@ -150,12 +154,12 @@ class EconomicsMixin(CostsMixin):
     def _alerts(self, project: Dict[str, Any], money: Dict[str, Any], plan: Dict[str, Any]) -> List[Dict[str, str]]:
         """What the owner should act on, most urgent first. `kind` money is hidden from people who may not see costs."""
         if project["status"] in ("completed", "cancelled"):
-            return [{"kind": "money", "level": "warn", "text": f"₹{money['unbilled']:,.0f} finished but not invoiced"}] if money["unbilled"] >= 1 and project["status"] == "completed" else []
+            return [{"kind": "money", "level": "warn", "text": f"{rupees(money['unbilled'])} finished but not invoiced"}] if money["unbilled"] >= 1 and project["status"] == "completed" else []
         out = []
         add = lambda kind, level, text: out.append({"kind": kind, "level": level, "text": text})  # noqa: E731
         plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"  # noqa: E731
         if money["forecast_cost"] > 0 and money["forecast_margin"] < 0 and project["billing_method"] != "non_billable":
-            add("money", "danger", f"Heading for a loss of ₹{-money['forecast_margin']:,.0f}")
+            add("money", "danger", f"Heading for a loss of {rupees(money['forecast_margin'])}")
         if project["end_date"] and project["end_date"] < today_iso():
             add("plan", "danger", f"{plural((day(today_iso()) - day(project['end_date'])).days, 'day')} past its end date")
         elif project["end_date"] and plan["end_date"] and plan["end_date"] > project["end_date"]:
@@ -164,13 +168,13 @@ class EconomicsMixin(CostsMixin):
             add("plan", "danger", f"{plural(plan['tasks_overdue'], 'task')} late")
         for b in money["budgets"]:
             if b["budget"] and b["spent"] > b["budget"]:
-                add("money", "danger", f"{b['category'].capitalize()} is ₹{b['spent'] - b['budget']:,.0f} over budget")
+                add("money", "danger", f"{SPENT_ON[b['category']]} {rupees(b['spent'] - b['budget'])} over budget")
             elif b["budget"] and b["used_pct"] >= NEAR_BUDGET and plan["progress_pct"] < NEAR_BUDGET:
-                add("money", "warn", f"{b['used_pct']:.0f}% of the {b['category']} budget is used")
+                add("money", "warn", f"{b['used_pct']:.0f}% of the {BUDGET_FOR[b['category']]} budget is used")
         if money["overdue_invoices"]:
             add("money", "danger", f"{plural(money['overdue_invoices'], 'invoice')} not paid on time")
         if money["ready_to_invoice"] >= 1:
-            add("money", "info", f"₹{money['ready_to_invoice']:,.0f} ready to invoice")
+            add("money", "info", f"{rupees(money['ready_to_invoice'])} ready to invoice")
         if money["hours_waiting"]:
             add("plan", "info", f"{money['hours_waiting']:g} hours wait for approval")
         if money["unpriced_people"]:

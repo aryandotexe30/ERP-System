@@ -341,6 +341,13 @@ class TestProfit(ProjectsCase):
         self.assertEqual((self.gl("1110"), self.gl("2050"), self.gl("4100")), (30000, 0, 30000))
         self.assertTrue(self.fin.trial_balance(*self.ctx)["balanced"])
 
+    def test_budgeted_costs_of_an_hourly_job_are_income_too(self) -> None:
+        p = self.project("time_materials", 0, markup_pct=10)
+        self.svc.update_project(*self.ctx, p, {"budgets": {"material": 1000}}, self.user)
+        p = self.svc.get_project(*self.ctx, p)
+        self.assertEqual((p["money"]["forecast_cost"], p["money"]["forecast_income"], p["money"]["forecast_margin"]), (1000, 1100, 100))
+        self.assertFalse([a for a in p["alerts"] if a["kind"] == "money"])
+
     def test_forecast_and_budget_alerts(self) -> None:
         p = self.project("fixed", 10000, budgets={"labour": 1000, "material": 5000})
         t = self.task(p, assignee_id=self.asha, est_hours=40)
@@ -351,7 +358,7 @@ class TestProfit(ProjectsCase):
         self.assertEqual((m["cost"], m["forecast_cost"], m["forecast_margin"], m["earned"], m["margin"]), (4000, 13000, -3000, 5000, 1000))
         alerts = " / ".join(a["text"] for a in self.svc.get_project(*self.ctx, p)["alerts"])
         self.assertIn("loss of ₹3,000", alerts)
-        self.assertIn("Labour is ₹3,000 over budget", alerts)
+        self.assertIn("Team hours are ₹3,000 over budget", alerts)
 
     def test_capacity(self) -> None:
         monday = TODAY + dt.timedelta(days=7 - TODAY.weekday())

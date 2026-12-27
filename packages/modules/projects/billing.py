@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from packages.contracts import events_schema
 from packages.modules.projects.common import (
-    ACC_ADVANCE, ACC_REVENUE, ACC_UNBILLED, HUNDRED, ZERO, day, iso_date, money, new_id, percent, present, required, round_money, text, to_decimal,
+    ACC_ADVANCE, ACC_REVENUE, ACC_UNBILLED, HUNDRED, ZERO, day, iso_date, money, new_id, percent, present, required, round_money, rupees, text, to_decimal,
     today_iso, utc_now_iso,
 )
 from packages.modules.projects.economics import EconomicsMixin
@@ -83,7 +83,7 @@ class BillingMixin(EconomicsMixin):
             contract += add(text(data.get("note")) or f"{project['name']}: part payment", Decimal(1), share)
         left = to_decimal(project["contract_value"]) - to_decimal(items["money"]["billed_contract"])
         if contract > left:
-            raise ValueError(f"Only ₹{left:,.2f} of the agreed price is left to invoice")
+            raise ValueError(f"Only {rupees(left, 2)} of the agreed price is left to invoice")
 
         # Charged as used
         extras = ZERO

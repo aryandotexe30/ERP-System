@@ -1,4 +1,7 @@
 import { badge, button, card, confirmAction, date, dueNote, empty, figures, html, meter, money, openForm, rupees, table, today } from "/js/ui.js";
+import { api, can, state } from "/js/api.js";
+import { GSTIN, STATES } from "/js/india.js";
+import { nextCode } from "/js/order_lines.js";
 import { METHODS, alertList, bills, methodName, pct, plans, seesMoney } from "./shared.js";
 import { projectScreen } from "./project.js";
 
@@ -11,15 +14,15 @@ export async function projectsTab(view) {
   const m = s.money;
   const urgent = projects.filter((p) => p.alerts.some((a) => a.level === "danger"));
   view.show(html`
-    ${projects.length > 0 && figures([
+    ${projects.length > 0 && seesMoney() && figures([
       ["Running projects", s.active, s.late ? `${s.late} running late` : "All on time", s.late > 0],
-      seesMoney() && ["Ready to invoice", rupees(m.ready_to_invoice), "Finished and not billed yet"],
-      seesMoney() && ["Customers owe", rupees(m.owed), "On project invoices"],
-      seesMoney() && ["Expected profit", rupees(m.forecast_margin), m.at_loss ? `${m.at_loss} heading for a loss` : "On all open projects", m.at_loss > 0],
+      ["Ready to invoice", rupees(m.ready_to_invoice), "Finished and not billed yet"],
+      ["Customers owe", rupees(m.owed), "On project invoices"],
+      ["Expected profit", rupees(m.forecast_margin), m.at_loss ? `${m.at_loss} heading for a loss` : "On all open projects", m.at_loss > 0],
     ])}
     ${urgent.length > 0 && html`<div class="grid-3">${urgent.slice(0, 3).map((p) => card(p.name, alertList(p.alerts.filter((a) => a.level === "danger").slice(0, 3)), { note: p.customer_name, actions: button("Open", "open", { id: p.id }) }))}</div>`}
     ${card("Projects", table([
-      ["Project", (p) => html`${button(p.name, "open", { id: p.id })}<span class="sub">${p.project_no}${p.customer_name && ` · ${p.customer_name}`}</span>`],
+      ["Project", (p) => html`<button type="button" class="link" data-act="open" data-args="${JSON.stringify({ id: p.id })}">${p.name}</button><span class="sub">${p.project_no}${p.customer_name && ` · ${p.customer_name}`}</span>`],
       ["Status", (p) => badge(p.status)],
       ["Progress", (p) => progressCell(p.progress_pct)],
       ["Finish by", (p) => html`${date(p.end_date)}${isOpen(p) && p.end_date && html`<span class="sub">${dueNote(p.end_date)}</span>`}`],
@@ -31,7 +34,7 @@ export async function projectsTab(view) {
       empty: empty("No projects yet. Start one from a ready-made plan, then follow its work, cost and profit here.", plans() && html`<div class="actions" style="justify-content:center">${button("New project", "create", {}, "primary")}${button("Show me an example", "sample")}</div>`, "tasks"),
     }), { actions: projects.length > 0 && html`${bills() && button("Month end", "wip")}${plans() && button("New project", "create", {}, "primary")}` })}`);
   view.actions = {
-    open: ({ id }) => view.go(projectScreen, { id }),
+    open: ({ id }) => { window.scrollTo(0, 0); return view.go(projectScreen, { id }); },
     create: () => newProject(view),
     sample: () => confirmAction("Add example projects?", "This adds four projects with a team, stock items, hours and invoices to this company, and posts them to your accounts. Use it to try things out, not in a company you already run.", "Add examples", () => view.post("/sample-data").then(view.reload)),
     wip: () => confirmAction("Update your accounts for unfinished work?", html`Work worth <b>${money(m.unbilled)}</b> is done but not invoiced, and <b>${money(m.advance)}</b> is invoiced ahead of the work. This puts both in your accounts as they stand today, so this month's profit is right. You can repeat it any time.`, "Update accounts", async () => {
@@ -47,13 +50,18 @@ async function newProject(view) {
     await view.post("/setup");
     options = await view.get("/options");
   }
-  const customer = options.customers.length
-    ? { name: "customer_id", label: "Customer", type: "select", options: options.customers.map((c) => [c.id, c.name]), blank: "No customer, internal work" }
-    : { name: "customer_name", label: "Customer" };
-  openForm({
+  // With the Sales module, a new customer is saved there, so its GSTIN and state decide the tax on every invoice.
+  const adds = can("sales.write") && state.bootstrap.nav_items.some((n) => n.module_id === "sales_crm_pos");
+  const choose = adds || options.customers.length;
+  const customer = choose
+    ? [{ name: "customer_id", label: "Customer", type: "select", options: [...(adds ? [["new", "Add a new customer"]] : []), ...options.customers.map((c) => [c.id, c.name])], blank: "No customer, internal work" },
+      ...(adds ? [{ name: "new_name", label: "New customer's business name", wide: true }, { name: "gstin", label: "Their GSTIN, if they have one", ...GSTIN }, { name: "state_code", label: "Their state", type: "select", required: true, value: state.bootstrap.company.state_code || "27", options: STATES, help: "Decides CGST and SGST, or IGST." }] : [])]
+    : [{ name: "customer_name", label: "Customer" }];
+  const showNew = (form) => ["new_name", "gstin", "state_code"].forEach((n) => { form.querySelector(`[name=${n}]`).closest("label").style.display = form.querySelector("[name=customer_id]").value === "new" ? "" : "none"; });
+  const dialog = openForm({
     title: "New project", submit: "Create project",
     fields: [
-      { name: "name", label: "Project name", required: true, wide: true, placeholder: "Pump house at Baramati" }, customer,
+      { name: "name", label: "Project name", required: true, wide: true, placeholder: "Pump house at Baramati" }, ...customer,
       { name: "template_id", label: "Start from a ready-made plan", type: "select", options: options.templates.map((t) => [t.id, t.name]), blank: "Empty plan" },
       { name: "billing_method", label: "How the customer pays", type: "select", required: true, value: "milestone", options: METHODS },
       { name: "contract_value", label: "Agreed price before GST (₹)", type: "number", help: "Leave empty when you charge by the hour." },
@@ -63,12 +71,26 @@ async function newProject(view) {
     onChange: (name, form) => {
       const chosen = name === "template_id" && options.templates.find((t) => t.id === form.querySelector("[name=template_id]").value);
       if (chosen) form.querySelector("[name=billing_method]").value = chosen.billing_method;
+      if (name === "customer_id" && adds) showNew(form);
+      const code = name === "gstin" && form.querySelector("[name=gstin]").value.trim().slice(0, 2);
+      if (code && STATES.some(([id]) => id === code)) form.querySelector("[name=state_code]").value = code;
     },
-    onSubmit: async (d) => {
+    onSubmit: async ({ new_name, gstin, state_code, ...d }) => {
+      if (d.customer_id === "new") {
+        if (!new_name) throw new Error("Enter the new customer's business name.");
+        const { customers } = await api("/api/v1/sales/customers");
+        const added = await api("/api/v1/sales/customers", { method: "POST", body: JSON.stringify({ name: new_name, code: nextCode("CUST", customers), state_code, gstin: (gstin || "").toUpperCase() }) });
+        d.customer_id = added.id;
+        // Kept in the list, so a second try after an error does not add the customer twice.
+        const list = dialog.querySelector("[name=customer_id]");
+        list.add(new Option(added.name, added.id));
+        list.value = added.id;
+        showNew(dialog);
+      }
       const chosen = options.templates.find((t) => t.id === d.template_id);
       const made = await view.post("/projects", { ...d, work_week: chosen?.work_week });
       view.go(projectScreen, { id: made.id });
     },
   });
+  if (adds) showNew(dialog);
 }
-

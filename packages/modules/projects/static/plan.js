@@ -12,8 +12,8 @@ export async function planSection(view, page) {
       ["Task", (t) => html`<span class="proj-indent" style="width:${t.depth * 18}px"></span><span class="proj-wbs">${t.wbs}</span>${write ? html`<button type="button" class="link" data-act="edit" data-args="${JSON.stringify({ id: t.id })}">${t.name}</button>` : html`<b>${t.name}</b>`}
         ${t.kind === "milestone" && html`<span class="sub">Milestone${staged && t.bill_amount ? ` · ${money(t.bill_amount)}${t.billing_id ? ", invoiced" : ""}` : ""}</span>`}
         ${t.blocked_by.length > 0 && html`<span class="sub">Waits for ${t.blocked_by.join(", ")}</span>`}`],
-      ["For", (t) => t.assignee_name], ["Starts", (t) => date(t.start_date)],
-      ["Finishes", (t) => html`${date(t.end_date)}${t.overdue && html`<span class="sub">${dueNote(t.end_date)}</span>`}${!t.overdue && t.slip_days > 0 && t.status !== "done" && html`<span class="sub">${t.slip_days} days after first plan</span>`}`],
+      ["For", (t) => t.assignee_name], ["Starts", (t) => html`<span class="proj-nowrap">${date(t.start_date)}</span>`],
+      ["Finishes", (t) => html`<span class="proj-nowrap">${date(t.end_date)}</span>${t.overdue && html`<span class="sub">${dueNote(t.end_date)}</span>`}${!t.overdue && t.slip_days > 0 && t.status !== "done" && html`<span class="sub">${t.slip_days} days after first plan</span>`}`],
       ["Hours", (t) => (t.est_hours || t.actual_hours ? `${hrs(t.actual_hours)} of ${hrs(t.est_hours)}` : ""), "num"],
       ["Progress", (t) => (t.is_summary ? progressCell(t.progress_pct) : html`${taskBadge(t)}${t.status === "in_progress" && t.progress_pct > 0 && html`<span class="sub">${Math.round(t.progress_pct)}%</span>`}`)],
       ["", (t) => write && html`${!t.is_summary && t.status !== "done" && button("Update", "progress", { id: t.id })}${t.kind === "task" && button("Add under", "add", { parent: t.id }, "ghost")}`, "do"],

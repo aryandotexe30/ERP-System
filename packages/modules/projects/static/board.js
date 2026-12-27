@@ -13,7 +13,7 @@ export async function boardSection(view, page) {
     ${t.priority === "high" && t.status !== "done" && html`<span class="sub late">High priority</span>`}
     ${t.blocked_by.length > 0 && html`<span class="sub">Waits for ${t.blocked_by.join(", ")}</span>`}
     ${t.end_date && t.status !== "done" && html`<span class="sub">${t.kind === "milestone" ? "Milestone, " : ""}${date(t.end_date)}, ${dueNote(t.end_date)}</span>`}
-    <div class="foot"><span class="small">${t.assignee_name || html`<span class="muted">Nobody yet</span>`}${t.est_hours > 0 && html` <span class="muted">${hrs(t.est_hours)}</span>`}</span>
+    <div class="foot"><span class="small">${t.assignee_name || html`${t.status !== "done" && html`<span class="muted">Nobody yet</span>`}`}${t.est_hours > 0 && html` <span class="muted proj-nowrap">${hrs(t.est_hours)}</span>`}</span>
       ${movable && html`<select data-status="${t.id}" aria-label="Status of ${t.name}">${TASK_STATUS.map(([id, label]) => (id === t.status ? html`<option value="${id}" selected>${label}</option>` : html`<option value="${id}">${label}</option>`))}</select>`}</div></article>`;
   page.show(tasks.length ? html`<div class="board proj-board">${TASK_STATUS.map(([id, label]) => {
     const list = tasks.filter((t) => t.status === id);
