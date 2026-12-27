@@ -14,6 +14,7 @@ from packages.modules.books.migrations import MIGRATIONS
 from packages.modules.books.regular import RegularEntries
 from packages.modules.books.reverse import ReverseCharge
 from packages.modules.books.routes import register_routes
+from packages.modules.books.small import SmallSuppliers
 from packages.modules.books.tds import TdsService
 
 
@@ -27,6 +28,7 @@ def _register_services(services: Dict[str, Any]) -> None:
     services["assets"] = AssetService(services)
     services["budgets"] = BudgetService(services)
     services["regular"] = RegularEntries(services)
+    services["small_suppliers"] = SmallSuppliers(services)
     services["closing"] = ClosingService(services)
 
 

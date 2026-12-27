@@ -8,6 +8,7 @@ from packages.core.http_router import Request, Router
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
     gstr2b = services["gstr2b"]
+    small = services["small_suppliers"]
     assets, budgets, regular = services["assets"], services["budgets"], services["regular"]
     tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
@@ -74,6 +75,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _write("/budgets", lambda r: budgets.save(*_key(r), r.json_dict(), r.require_user()["id"]))
     _read("/cost-centres", lambda r: {**budgets.by_centre(*_key(r), *_span(r)), "centres": budgets.centres(*_key(r))})
     _write("/cost-centres", lambda r: budgets.add_centre(*_key(r), r.json_dict(), r.require_user()["id"]))
+
+    _read("/small-suppliers", lambda r: small.list(*_key(r)))
+    _write("/small-suppliers/{vendor_id}", lambda r: small.save(*_key(r), r.path_params["vendor_id"], r.json_dict(), r.require_user()["id"]))
 
     _read("/closing", lambda r: closing.status(*_key(r)))
     _read("/closing/year/{year}", lambda r: closing.year(*_key(r), r.path_params["year"]))

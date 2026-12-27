@@ -165,4 +165,18 @@ MIGRATIONS = [
         );
         """,
     ),
+    (
+        "books_007_small_suppliers",
+        """
+        CREATE TABLE IF NOT EXISTS books_supplier_kinds (
+            vendor_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            kind TEXT NOT NULL, -- micro|small|other
+            agreed_days INTEGER NOT NULL DEFAULT 0, -- 0 when nothing is agreed in writing
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        """,
+    ),
 ]

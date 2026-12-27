@@ -11,6 +11,7 @@ from unittest.mock import patch
 from packages.modules.books.assets import charged_by
 from packages.modules.books.gstr2b import loose, match, read_2b
 from packages.modules.books.regular import due_dates
+from packages.modules.books.small import pay_by
 from packages.modules.documents.india import gstin_check_digit
 from tests.books_base import BooksCase, b64, gstin
 
@@ -256,6 +257,38 @@ class TestRegularAndBudgets(BooksCase):
             self.assertEqual(self.budgets.compare(*self.k, "2026")["rows"][0]["plan"], 1000)
         with self.assertRaisesRegex(ValueError, "income or cost"):
             self.budgets.save(*self.k, {"year": "2026", "account_code": "1010", "amount": 1}, "t")
+
+
+class TestSmallSuppliers(BooksCase):
+    def test_last_day_to_pay(self) -> None:
+        self.assertEqual([pay_by("2026-12-01", d) for d in (0, 30, 45, 60)], ["2026-12-16", "2026-12-31", "2027-01-15", "2027-01-15"])
+
+    def test_only_unpaid_bills_of_micro_and_small_suppliers(self) -> None:
+        small = self.app.services["small_suppliers"]
+        medium = self.proc.create_vendor(*self.k, "M", "Medium", msme_reg_no="UDYAM-1")["id"]
+        ago = lambda n: (dt.date.today() - dt.timedelta(days=n)).isoformat()
+        bill = lambda vendor, on, kind="bill": self.fin.create_ap_bill(*self.k, vendor, "S", [{"qty": 1, "unit_cost": 100, "tax_rate": 18}], bill_date=on, bill_type=kind)
+        late, soon, paid = bill(self.vendor, ago(16)), bill(self.vendor, ago(15)), bill(self.vendor, ago(20))
+        bill(medium, ago(90))
+        bill(self.vendor, ago(30), "debit_note")
+        self.fin.record_payment(*self.k, "outbound", "vendor", self.vendor, 118, bill_id=paid["id"])
+        self.fin.record_payment(*self.k, "outbound", "vendor", self.vendor, 18, bill_id=late["id"])
+        first = small.list(*self.k)
+        self.assertEqual((first["bills"], [s["name"] for s in first["suppliers"] if s["ask"]]), ([], ["Medium"]))
+        small.save(*self.k, medium, {"kind": "other"}, "t")
+        got = small.save(*self.k, self.vendor, {"kind": "micro"}, "t")
+        self.assertEqual([(b["no"], b["days"], b["state"], b["left"]) for b in got["bills"]], [(late["bill_no"], -1, "late", 100), (soon["bill_no"], 0, "soon", 118)])
+        self.assertEqual([(b["days"], b["state"]) for b in small.save(*self.k, self.vendor, {"kind": "small", "agreed_days": 45}, "t")["bills"]], [(29, "open"), (30, "open")])
+        with self.assertRaises(ValueError):
+            small.save(*self.k, self.vendor, {"kind": "big"}, "t")
+        with self.assertRaises(KeyError):
+            small.save(self.tid, "cmp_other", self.vendor, {"kind": "micro"}, "t")
+
+    def test_days_are_counted_from_the_goods_receipt(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.proc.create_3way_matched_bill(*self.k, grn["id"], "A-1")
+        got = self.app.services["small_suppliers"].save(*self.k, self.vendor, {"kind": "micro"}, "t")
+        self.assertEqual(got["bills"][0]["delivered"], self.app.services["db"].fetchone("SELECT receipt_date FROM proc_grns WHERE id = ?", (grn["id"],))["receipt_date"][:10])
 
 
 del BooksCase  # not to be collected here
