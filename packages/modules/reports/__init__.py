@@ -21,7 +21,7 @@ def get_manifest() -> ModuleManifest:
         db_prefix="rep_",
         description="GST figures by month, registers, customer and supplier statements, profit by item, and bringing in data from Excel",
         dependencies=["finance", "inventory", "procurement", "sales"],
-        nav_items=[NavItem(id="reports", label="Reports", icon="ledger", route="#/module/reports", permission="finance.read", group="Core ERP", order=55)],
+        nav_items=[NavItem(id="reports", label="Reports", icon="report", route="#/module/reports", permission="finance.read", group="Core ERP", order=55)],
         register_routes=register_routes,
         register_services=_register_services,
         frontend_script="/modules/reports/ui.js",
