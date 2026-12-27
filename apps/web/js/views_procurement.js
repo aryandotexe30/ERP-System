@@ -6,8 +6,8 @@ import { fillPrice, inUse, itemLines, lineTotals, nextCode, stores, toLines } fr
 const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
 const write = () => can("procurement.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.received_qty));
-const canReceive = (p) => !["pending_approval", "cancelled", "draft"].includes(p.status) && p.lines.some((l) => left(l) > 0);
-const STATUS = { approved: "Ordered", pending_approval: "Waiting for approval", partial_received: "Part received", received: "Received", billed: "Billed" };
+const canReceive = (p) => !["pending_approval", "rejected", "cancelled", "draft"].includes(p.status) && p.lines.some((l) => left(l) > 0);
+const STATUS = { approved: "Ordered", pending_approval: "Waiting for approval", partial_received: "Part received", rejected: "Refused", cancelled: "Cancelled", received: "Received", billed: "Billed" };
 const poBadge = (p) => badge(p.status === "approved" ? "ordered" : p.status, STATUS[p.status]);
 
 async function ordersTab(view) {
@@ -45,7 +45,7 @@ async function orderForm(view, vendors, initial) {
     fields: [{ name: "vendor_id", label: "Supplier", type: "select", required: true, value: vendors.length === 1 ? vendors[0].id : "", options: inUse(vendors).map((v) => [v.id, v.name]) }, { name: "expected_date", label: "Expected by", type: "date", required: true, value: week },
       itemLines(buyable, "unit_cost", "Cost ₹ each", initial)],
     onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_cost", "standard_cost"),
-    live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && html`<span class="sub">Someone else must approve orders of ${rupees(APPROVAL_LIMIT)} or more</span>`}`; },
+    live: (d) => { const t = lineTotals(d.lines, "unit_cost"); return html`<b>${money(t.total)}</b> <span class="muted">with GST</span>${t.total >= APPROVAL_LIMIT && !can("approvals.write") && html`<span class="sub">Orders of ${rupees(APPROVAL_LIMIT)} or more go to the owner for approval</span>`}`; },
     onSubmit: async (d) => {
       const po = await view.post("/purchase-orders", { ...d, lines: toLines(d.lines, items, "unit_cost") });
       view.toast(`${po.po_no} ${po.status === "pending_approval" ? "sent for approval" : "placed"}`);
@@ -104,7 +104,7 @@ async function orderScreen(view, id) {
   const p = orders.find((o) => o.id === id);
   view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
       ${facts([["Status", poBadge(p)], ["Ordered", date(p.order_date)], ["Expected", date(p.expected_date)], ["Before GST", money(p.subtotal)], ["GST", money(p.tax_total)], ["Total", money(p.grand_total)]])}
-      ${p.status === "pending_approval" && html`<div class="note">Someone other than the person who placed it must approve this order before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
+      ${p.status === "pending_approval" && html`<div class="note">This order must be approved before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>
     ${card("Goods received", receiptsTable(grns.filter((g) => g.po_id === id), bills, orders))}`);
   view.actions = {
@@ -133,11 +133,7 @@ function supplierForm(view, vendors, vendor) {
       if (vendors.some((v) => v !== vendor && v.code === d.code.toUpperCase())) throw new Error("That code is already used.");
       const data = { ...d, gstin_tax_id: (d.gstin_tax_id || "").toUpperCase() };
       if (vendor) await view.patch(`/vendors/${vendor.id}`, changed(fields, vendor, data));
-      else {
-        const added = await view.post("/vendors", data);
-        const more = changed([{ name: "address" }, { name: "state_code" }], added, data); // the add route may not take these
-        if (Object.keys(more).length) await view.patch(`/vendors/${added.id}`, more);
-      }
+      else await view.post("/vendors", data);
       view.toast(vendor ? "Changes saved" : `${d.name} added`);
       view.reload();
     },

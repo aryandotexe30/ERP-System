@@ -338,7 +338,7 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
 .stepper button { width: 34px; height: 34px; border: 0; background: none; color: var(--text); font-size: 1.2rem; cursor: pointer; }
 .stepper input { width: 46px; min-height: 34px; margin: 0; padding: 0; border: 0; background: none; text-align: center; appearance: textfield; -moz-appearance: textfield; }
 .stepper input::-webkit-inner-spin-button { appearance: none; }
-.pay-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 10px; border: 0; }
+.pay-modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 10px; border: 0; }
 .pay-modes label { display: grid; place-items: center; min-height: 44px; margin: 0; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 1rem; }
 .pay-modes input { position: absolute; opacity: 0; width: 0; height: 0; min-height: 0; }
 .pay-modes label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }

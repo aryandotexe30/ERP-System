@@ -6,7 +6,7 @@ import { badge, button, card, changed, date, facts, figures, html, icon, money, 
 const write = () => can("sales.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.delivered_qty));
 const canDeliver = (o) => o.status !== "cancelled" && o.lines.some((l) => left(l) > 0);
-const STATUS = { confirmed: ["pending", "To deliver"], invoiced: ["invoiced", "Delivered and billed"] };
+const STATUS = { confirmed: ["pending", "To deliver"], partial_delivered: ["partial_delivered", "Part delivered"], invoiced: ["invoiced", "Delivered and billed"] };
 const soBadge = (o) => badge(...(STATUS[o.status] || [o.status]));
 
 // ── Orders ───────────────────────────────────────────────────
@@ -127,15 +127,44 @@ async function quoteScreen(view, id) {
 // ── Deliveries ──────────────────────────────────────────────────────────
 async function deliverForm(view, order) {
   const { warehouses } = await view.api("/api/v1/inventory/warehouses");
+  const waiting = order.lines.filter((l) => left(l) > 0);
   openForm({
-    title: `Deliver ${order.order_no}`, submit: "Deliver and create invoice", note: `Takes ${order.lines.filter((l) => left(l) > 0).map((l) => `${qty(left(l))} ${l.description}`).join(", ")} out of stock and bills ${order.customer_name}.`,
-    fields: [storeField(warehouses, "warehouse_id", "Send from"), { name: "carrier", label: "Transporter" }, { name: "tracking_no", label: "Vehicle or LR number" }],
-    onSubmit: async (d) => {
-      const res = await view.post(`/sales/orders/${order.id}/deliver`, d);
+    title: `Deliver ${order.order_no}`, submit: "Deliver and create invoice", note: `What you send now leaves your stock and is billed to ${order.customer_name}. Send less to deliver the rest later.`,
+    fields: [...waiting.map((l) => ({ name: l.id, label: l.description, type: "number", required: true, value: left(l), wide: waiting.length === 1, help: `${qty(left(l))} to send` })), { heading: "How it goes" }, storeField(warehouses, "warehouse_id", "Send from"), { name: "carrier", label: "Transporter" }, { name: "tracking_no", label: "Vehicle or LR number" }],
+    onSubmit: async ({ warehouse_id, carrier, tracking_no, ...sent }) => {
+      const quantities = Object.fromEntries(waiting.map((l) => [l.id, Number(sent[l.id])]).filter(([, n]) => n > 0));
+      if (!Object.keys(quantities).length) throw new Error("Enter how many you are sending.");
+      const over = waiting.find((l) => quantities[l.id] > left(l));
+      if (over) throw new Error(`Only ${qty(left(over))} of ${over.description} are left to send.`);
+      const res = await view.post(`/sales/orders/${order.id}/deliver`, { warehouse_id, carrier, tracking_no, quantities });
       view.toast(`Delivered. Invoice ${res.invoice.invoice_no} is ready.`);
       view.go(orderScreen, order.id);
     },
   });
+}
+
+/** Take goods back: they return to stock and the customer gets a credit note at the price they paid. */
+export async function returnForm(view, { title, customer_id, lines, ...from }) {
+  const { warehouses } = await view.api("/api/v1/inventory/warehouses");
+  openForm({
+    title, submit: "Take back and credit", note: "Goods go back into stock. A credit note is made at the price and GST they were sold at.",
+    fields: [{ name: "item_id", label: "Item", type: "select", required: true, value: lines.length === 1 ? lines[0][0] : "", options: lines, wide: true }, { name: "qty", label: "Quantity", type: "number", required: true }, storeField(warehouses, "warehouse_id", "Put it back in"), { name: "reason", label: "Reason", required: true, wide: true, placeholder: "Damaged, wrong item, not needed" }],
+    onSubmit: async (d) => {
+      if (!(Number(d.qty) > 0)) throw new Error("Enter a quantity above zero.");
+      const back = await view.api("/api/v1/sales/rmas", { method: "POST", body: JSON.stringify({ ...from, customer_id, ...d, qty: Number(d.qty) }) });
+      view.toast(`${back.rma_no} recorded, and the credit note is ready`);
+      view.reload();
+    },
+  });
+}
+
+async function returnsTab(view) {
+  const [{ returns }, stock] = await Promise.all([view.get("/sales/rmas"), can("inventory.read") ? view.maybe("/inventory/items") : null]);
+  const item = (r) => stock?.items.find((i) => i.id === r.item_id)?.name || "–";
+  view.show(card("Returns", table([
+    ["Return", (r) => html`<b>${r.rma_no}</b>`], ["Date", (r) => date(r.created_at)], ["Customer", (r) => r.customer_name], ["Item", item], ["Quantity", (r) => qty(r.qty), "num"], ["Refund each", (r) => money(r.refund_unit_price), "num"], ["Reason", (r) => r.reason],
+    ["", (r) => r.credit_note_id && printLink("invoice", r.credit_note_id, "Credit note"), "do"],
+  ], returns, { search: "Find a return or customer", export: "Returns", empty: "No returns. To record one, open the sales order, or the bill at the billing counter." })));
 }
 
 const deliveryTable = (deliveries, withCustomer) => table([
@@ -154,12 +183,13 @@ async function orderScreen(view, id) {
   const o = orders.find((x) => x.id === id);
   const sent = deliveries.filter((d) => d.order_id === id);
   const canCancel = o.status !== "cancelled" && !o.lines.some((l) => Number(l.delivered_qty) > 0);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
       ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
   view.actions = {
-    back: () => view.go(ordersTab), deliver: () => deliverForm(view, o),
+    back: () => view.go(ordersTab), giveBack: () => returnForm(view, { title: `Return from ${o.order_no}`, customer_id: o.customer_id, order_id: id, lines: o.lines.filter((l) => Number(l.delivered_qty) > 0).map((l) => [l.item_id, `${l.description}, ${qty(l.delivered_qty)} sent`]) }),
+    deliver: () => deliverForm(view, o),
     cancel: () => openForm({
       title: `Cancel ${o.order_no}?`, note: "Stock set aside for it is freed. This can't be undone.", submit: "Cancel the order", fields: [{ name: "reason", label: "Reason", wide: true, required: true }],
       onSubmit: async (d) => { await view.post(`/sales/orders/${id}/cancel`, d); view.toast(`${o.order_no} cancelled`); view.reload(); },
@@ -244,4 +274,4 @@ async function leadsTab(view) {
   };
 }
 
-export const renderSales = screens({ base: "/api/v1", tabs: [["orders", "Orders", ordersTab], ["quotes", "Quotes", quotesTab], ["deliveries", "Deliveries", deliveriesTab], ["customers", "Customers", customersTab], ["enquiries", "Enquiries and deals", leadsTab]] });
+export const renderSales = screens({ base: "/api/v1", tabs: [["orders", "Orders", ordersTab], ["quotes", "Quotes", quotesTab], ["deliveries", "Deliveries", deliveriesTab], ["returns", "Returns", returnsTab], ["customers", "Customers", customersTab], ["enquiries", "Enquiries and deals", leadsTab]] });
