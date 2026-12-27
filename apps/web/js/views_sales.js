@@ -33,6 +33,7 @@ async function itemsForSale(view, customers) {
   if (!forSale.length) throw new Error("Add an item you sell in Stock first.");
   return forSale;
 }
+const customerPo = [{ name: "customer_po_no", label: "Customer's PO number", help: "Printed on the invoice" }, { name: "customer_po_date", label: "Date of their PO", type: "date" }];
 const customerField = (customers) => ({ name: "customer_id", label: "Customer", type: "select", required: true, value: customers.length === 1 ? customers[0].id : "", options: inUse(customers).map((c) => [c.id, c.name]) });
 const totalNote = (d) => { const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total)}</b> <span class="muted">with ${money(t.tax)} GST</span>`; };
 
@@ -42,7 +43,7 @@ async function orderForm(view, customers) {
   openForm({
     title: "New sales order", submit: "Confirm order",
     fields: [customerField(customers), storeField(warehouses, "warehouse_id", "Deliver from"),
-      itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }],
+      itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...customerPo],
     onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
     live: (d) => {
       const short = d.reserve_stock ? d.lines.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
@@ -103,7 +104,7 @@ async function convertForm(view, quote) {
   const { warehouses } = await view.api("/api/v1/inventory/warehouses");
   openForm({
     title: `Make ${quote.quote_no} an order`, submit: "Confirm order", note: `${quote.customer_name}, ${money(quote.grand_total)} at the quoted prices.`,
-    fields: [storeField(warehouses, "warehouse_id", "Deliver from"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }],
+    fields: [storeField(warehouses, "warehouse_id", "Deliver from"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...customerPo],
     onSubmit: async (d) => {
       const order = await view.post(`/sales/quotations/${quote.id}/convert`, d);
       view.toast(`${order.order_no} confirmed`);
@@ -191,7 +192,7 @@ async function orderScreen(view, id) {
   const sent = deliveries.filter((d) => d.order_id === id);
   const canCancel = o.status !== "cancelled" && !o.lines.some((l) => Number(l.delivered_qty) > 0);
   view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
-      ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
+      ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Customer's PO", o.customer_po_no && `${o.customer_po_no}${o.customer_po_date && `, ${date(o.customer_po_date)}`}`], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
   view.actions = {

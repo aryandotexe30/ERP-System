@@ -279,7 +279,8 @@ class SalesCRMPOSService:
         rows = self.db.fetchall("SELECT * FROM sales_quotations WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC, quote_no DESC", (tenant_id, company_id))
         return [self._with_lines(tenant_id, r) for r in rows]
 
-    def convert_quotation(self, tenant_id: str, company_id: str, quotation_id: str, warehouse_id: Optional[str] = None, reserve_stock: bool = True, actor_id: str = "system") -> Dict[str, Any]:
+    def convert_quotation(self, tenant_id: str, company_id: str, quotation_id: str, warehouse_id: Optional[str] = None, reserve_stock: bool = True, actor_id: str = "system",
+                          customer_po_no: str = "", customer_po_date: str = "") -> Dict[str, Any]:
         """Make a sales order from an accepted quote, at the quoted prices after discount."""
         with self.db.transaction(tenant_id):
             self.db.lock_row("sales_quotations", tenant_id, quotation_id)
@@ -290,7 +291,8 @@ class SalesCRMPOSService:
                 raise ValueError(f"The discount on {quote['quote_no']} is not approved")
             keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
             lines = [{**ln, "unit_price": qty_float(to_decimal(ln["unit_price"]) * keep)} for ln in quote["lines"]]
-            order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id)
+            order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id,
+                                            customer_po_no=customer_po_no, customer_po_date=customer_po_date)
             self.db.execute("UPDATE sales_quotations SET status = 'converted', order_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], tenant_id, quotation_id))
         return order
 
@@ -308,8 +310,16 @@ class SalesCRMPOSService:
         sales_rep_id: Optional[str] = None,
         is_recurring: bool = False,
         actor_id: str = "system",
+        customer_po_no: str = "",
+        customer_po_date: str = "",
     ) -> Dict[str, Any]:
         cust = self._active_customer(tenant_id, customer_id)
+        po_no, po_date = str(customer_po_no or "").strip()[:60], str(customer_po_date or "").strip()
+        if po_date:
+            try:
+                po_date = dt.date.fromisoformat(po_date).isoformat()
+            except ValueError:
+                raise ValueError("Enter the date of the customer's PO again") from None
         self._check_sellable(tenant_id, [ln["item_id"] for ln in lines])
 
         parsed, subtotal, tax_total = self._price_lines(tenant_id, company_id, cust, lines)
@@ -331,9 +341,9 @@ class SalesCRMPOSService:
 
         with self.db.transaction(tenant_id):
             self.db.execute(
-                "INSERT INTO sales_orders (id, tenant_id, company_id, order_no, customer_id, customer_name, order_date, subtotal, tax_total, grand_total, status, is_recurring, sales_rep_id, commission_amount, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)",
-                (oid, tenant_id, company_id, ono, customer_id, cust["name"], today_iso(), str(subtotal), str(tax_total), str(grand), 1 if is_recurring else 0, sales_rep_id, str(comm), utc_now_iso()),
+                "INSERT INTO sales_orders (id, tenant_id, company_id, order_no, customer_id, customer_name, order_date, subtotal, tax_total, grand_total, status, is_recurring, sales_rep_id, commission_amount, customer_po_no, customer_po_date, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)",
+                (oid, tenant_id, company_id, ono, customer_id, cust["name"], today_iso(), str(subtotal), str(tax_total), str(grand), 1 if is_recurring else 0, sales_rep_id, str(comm), po_no, po_date, utc_now_iso()),
             )
             for p in parsed:
                 res_id = None
