@@ -306,6 +306,7 @@ td:first-child > .btn:only-child:hover { text-decoration: underline; text-underl
 .todo .mark { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 9px; background: var(--warn-soft); color: var(--warn); }
 .todo .is-danger .mark { background: var(--danger-soft); color: var(--danger); }
 .todo .is-info .mark { background: var(--accent-soft); color: var(--accent); }
+.todo .is-ok .mark { background: var(--ok-soft); color: var(--ok); }
 .todo .what { flex: 1; min-width: 0; }
 .todo .what b { font-weight: 600; }
 .ask { display: flex; gap: 8px; }

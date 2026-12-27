@@ -4,6 +4,9 @@ import { bindPeriod, button, card, date, figures, html, icon, lastDay, money, op
 let side = "customer";
 
 export async function accountsTab(view) {
+  // Other screens link here with ?side=vendor, or with ?side=customer&id=… for one statement.
+  if (view.query.side) side = view.query.side;
+  if (view.query.id) return view.go(statementScreen, view.query.id);
   const { accounts } = await view.get(`/balances/${side}`);
   const theirs = side === "customer";
   const [label, owe, ahead] = theirs ? ["Customer", "Owes you", "Has paid ahead"] : ["Supplier", "You owe", "You have paid ahead"];

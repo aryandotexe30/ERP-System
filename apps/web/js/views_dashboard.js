@@ -1,6 +1,6 @@
 import { can, state } from "./api.js";
 import { barChart, button, card, columnChart, date, daysUntil, empty, html, icon, meter, money, qty, rupees, rupeesShort, screens, statement, table } from "./ui.js";
-import { payInvoice, remindLink } from "./views_finance.js";
+import { isCredit, payInvoice, remindLink } from "./views_finance.js";
 
 const AGES = [["current", "Not due yet"], ["1_30", "1 to 30 days late"], ["31_60", "31 to 60 days"], ["61_90", "61 to 90 days"], ["90_plus", "Over 90 days"]];
 const ages = (buckets) => AGES.map(([key, label]) => ({ label, value: buckets[key] || 0, late: key !== "current" }));
@@ -22,14 +22,14 @@ function monthlySales(invoices) {
 function todos({ cockpit, invoices, bills, approvals, customers, profile }) {
   const list = [];
   if (!cockpit.kpis.books_balanced) list.push(["danger", "alert", "Your books don't balance", "Total debits and credits differ. Show this to your accountant.", html`<a class="btn sm" href="#/finance/ledger">Open the ledger</a>`]);
-  const late = invoices.filter((i) => i.balance_due > 0 && i.invoice_type !== "credit_note" && daysUntil(i.due_date) < 0).sort((a, b) => a.due_date.localeCompare(b.due_date));
+  const late = invoices.filter((i) => i.balance_due > 0 && !isCredit(i) && daysUntil(i.due_date) < 0).sort((a, b) => a.due_date.localeCompare(b.due_date));
   for (const inv of late.slice(0, 3)) {
     const remind = remindLink(inv, customers.find((c) => c.id === inv.customer_id), state.bootstrap.company);
     list.push(["danger", "clock", html`${inv.customer_name} owes you <b>${rupees(inv.balance_due)}</b>`, `${inv.invoice_no}, ${-daysUntil(inv.due_date)} days late`,
       html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}Remind</a>`}${can("finance.write") && button("Record payment", "pay", { id: inv.id }, "primary")}`]);
   }
   if (late.length > 3) list.push(["danger", "clock", `${late.length - 3} more late invoices`, "", html`<a class="btn sm" href="#/finance/invoices">See all</a>`]);
-  const owed = bills.filter((b) => b.balance_due > 0 && daysUntil(b.due_date) <= 7);
+  const owed = bills.filter((b) => b.balance_due > 0 && !isCredit(b) && daysUntil(b.due_date) <= 7);
   if (owed.length) list.push(["warn", "wallet", html`<b>${rupees(owed.reduce((s, b) => s + b.balance_due, 0))}</b> to pay suppliers this week`, owed.map((b) => b.vendor_name).slice(0, 3).join(", "), html`<a class="btn sm" href="#/finance/bills">See bills</a>`]);
   if (approvals.length) list.push(["info", "check", `${approvals.length} ${approvals.length === 1 ? "request needs" : "requests need"} your approval`, approvals[0].summary, html`<a class="btn sm" href="#/admin/approvals">Review</a>`]);
   const low = cockpit.low_stock_items;
@@ -38,6 +38,18 @@ function todos({ cockpit, invoices, bills, approvals, customers, profile }) {
     can("procurement.write") ? html`<a class="btn sm" href="#/procurement/orders?do=reorder">Order more</a>` : html`<a class="btn sm" href="#/inventory/items">See stock</a>`]);
   if (profile?.missing.length) list.push(["info", "print", "Finish your company details", `Your invoices still need your ${profile.missing.join(", ")}`, html`<a class="btn sm" href="#/admin/company?do=details">Add them</a>`]);
   return list;
+}
+
+/** The first steps for a company that has not billed anyone yet. */
+function firstSteps(profile, items, customers) {
+  const steps = [
+    ["Enter your company details", "Your GSTIN, address and bank account print on every invoice", !profile.missing.length, "#/admin/company?do=details", "Enter details"],
+    ["Bring in your items, customers and suppliers", "From Excel or Tally, with today's stock and what people still owe you", items.length > 0 && customers.length > 0, "#/module/reports/import", "Bring in data"],
+    ["Make your first sale", "Take an order and deliver it, or bill at the counter", false, "#/sales/orders?do=create", "New sale"],
+  ];
+  const next = steps.findIndex(([, , done]) => !done);
+  return card("Start here", html`<ul class="todo">${steps.map(([what, detail, done, href, label], i) =>
+    html`<li class="${done ? "is-ok" : "is-info"}"><span class="mark">${done ? icon("check") : i + 1}</span><div class="what"><b>${what}</b><span class="sub">${detail}</span></div><div class="actions">${done ? "Done" : html`<a class="btn sm ${i === next && "btn-primary"}" href="${href}">${label}</a>`}</div></li>`)}</ul>`, { note: "Three steps to your first invoice" });
 }
 
 async function home(view) {
@@ -49,13 +61,16 @@ async function home(view) {
     can("sales.read") ? view.maybe("/api/v1/sales/customers") : null,
     can("core.admin") ? view.maybe("/api/v1/core/company-profile") : null,
   ]);
+  const isNew = company && ar && !ar.invoices.length;
+  const stock = isNew ? await view.maybe("/api/v1/inventory/items") : null;
   const k = cockpit.kpis;
   const pl = cockpit.financial_statements.profit_and_loss;
   const invoices = ar?.invoices || [];
-  const list = todos({ cockpit, invoices, bills: ap?.bills || [], approvals: pending?.requests || [], customers: buyers?.customers || [], profile: company?.profile });
+  const list = todos({ cockpit, invoices, bills: ap?.bills || [], approvals: pending?.requests || [], customers: buyers?.customers || [], profile: isNew ? null : company?.profile });
   const chips = ["Who owes me money?", "What is low in stock?", "How much GST is due?", "How much profit did I make?", "Anything unusual?"];
 
   view.show(html`
+    ${isNew && firstSteps(company.profile, stock?.items || [], buyers?.customers || [])}
     <section class="standing" aria-label="Where your money stands">
       <a href="#/finance/overview"><div class="kpi-label">Cash and bank</div><div class="figure">${rupees(k.cash_position)}</div></a>
       <span class="op" aria-label="plus">+</span>
