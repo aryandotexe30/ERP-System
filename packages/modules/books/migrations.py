@@ -110,4 +110,18 @@ MIGRATIONS = [
         );
         """,
     ),
+    (
+        "books_005_assets",
+        """
+        CREATE TABLE IF NOT EXISTS books_assets (
+            asset_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            starts_on TEXT NOT NULL, -- the first day that is charged here
+            opening TEXT NOT NULL DEFAULT '0.00', -- charged before that day, in earlier books
+            sold_on TEXT,
+            sold_for TEXT
+        );
+        """,
+    ),
 ]

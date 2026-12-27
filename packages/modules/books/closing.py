@@ -86,6 +86,9 @@ class ClosingService:
         add("What customers owe", self.books.balance(*k, "1100"), sum((e["amount"] for e in entries(*k, "customer")), ZERO), "The ledger against the customers' statements")
         add("What you owe suppliers", -self.books.balance(*k, "2000"), sum((e["amount"] for e in entries(*k, "vendor")), ZERO), "The ledger against the suppliers' statements")
         add("Value of stock", self.books.balance(*k, "1200"), total("SELECT total_value AS amount FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ?"), "The ledger against the stock records")
+        kept = self.db.fetchall("SELECT purchase_cost, accumulated_depreciation FROM fin_fixed_assets WHERE tenant_id = ? AND company_id = ? AND status = 'active'", k)
+        add("Machines and other assets", self.books.balance(*k, "1400"), sum((to_decimal(a["purchase_cost"]) for a in kept), ZERO), "The ledger against the list of assets, at cost")
+        add("Depreciation so far", -self.books.balance(*k, "1410"), sum((to_decimal(a["accumulated_depreciation"]) for a in kept), ZERO), "The ledger against the list of assets")
         return out
 
     # ── Locking ───────────────────────────────────────────────────────────

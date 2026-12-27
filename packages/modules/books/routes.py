@@ -8,6 +8,7 @@ from packages.core.http_router import Request, Router
 def register_routes(router: Router, services: Dict[str, Any]) -> None:
     books, gst, bank = services["books"], services["gst_returns"], services["bank_matching"]
     gstr2b = services["gstr2b"]
+    assets = services["assets"]
     tds, closing = services["tds"], services["closing"]
     base = "/api/v1/books"
 
@@ -54,6 +55,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     _read("/tds/suggest", lambda r: tds.suggest(*_key(r), r.query.get("vendor_id", ""), r.query.get("kind", ""), r.query.get("amount", "0"), r.query.get("on", "")))
     _write("/bills", lambda r: tds.save_bill(*_key(r), r.json_dict(), r.require_user()["id"]))
     _write("/receipts", lambda r: tds.receive(*_key(r), r.json_dict(), r.require_user()["id"]))
+
+    _read("/assets", lambda r: assets.register(*_key(r), r.query.get("on", "")))
+    _write("/assets", lambda r: assets.add(*_key(r), r.json_dict(), r.require_user()["id"]))
+    _write("/assets/depreciation", lambda r: assets.depreciate(*_key(r), str(r.json_dict().get("on", "")), r.require_user()["id"]))
+    _write("/assets/{asset_id}/sold", lambda r: assets.dispose(*_key(r), r.path_params["asset_id"], r.json_dict(), r.require_user()["id"]))
 
     _read("/expenses", lambda r: closing.expenses(*_key(r), *_span(r)))
     _write("/expenses", lambda r: closing.add_expense(*_key(r), r.json_dict(), r.require_user()["id"]))
