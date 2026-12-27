@@ -27,7 +27,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             valuation_method=d.get("valuation_method", "weighted_avg"),
             reorder_level=float(d.get("reorder_level", 0)), safety_stock=float(d.get("safety_stock", 0)),
             track_batch=bool(d.get("track_batch", False)), track_serial=bool(d.get("track_serial", False)),
+            can_be_sold=bool(d.get("can_be_sold", True)), lead_time_days=int(d.get("lead_time_days", 7)),
         )
+
+    @router.patch("/api/v1/inventory/items/{item_id}", permission="inventory.write", tags=["Inventory"])
+    def update_item(req: Request) -> Any:
+        return svc.update_item(req.tenant_id, _cid(req), req.path_params["item_id"], req.json_dict(), req.require_user()["id"])
 
     @router.get("/api/v1/inventory/warehouses", permission="inventory.read", tags=["Inventory"])
     def list_warehouses(req: Request) -> Any:

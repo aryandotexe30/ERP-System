@@ -13,6 +13,7 @@ from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
+from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
 
@@ -48,12 +49,15 @@ class ProcurementService:
         gstin_tax_id: str = "",
         msme_reg_no: str = "",
         payment_terms_days: int = 30,
+        address: str = "",
+        state_code: str = "",
     ) -> Dict[str, Any]:
         vid = new_id("vnd")
+        ensure_unique(self.db, "proc_vendors", "Supplier", tenant_id, company_id, "code", code.upper().strip())
         self.db.execute(
-            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, utc_now_iso()),
+            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address, state_code, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address.strip(), state_code or gstin_tax_id[:2], utc_now_iso()),
         )
         row = self.db.fetchone("SELECT * FROM proc_vendors WHERE id = ?", (vid,))
         assert row is not None
@@ -61,6 +65,16 @@ class ProcurementService:
 
     def list_vendors(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall("SELECT * FROM proc_vendors WHERE tenant_id = ? AND company_id = ? ORDER BY name ASC", (tenant_id, company_id))
+
+    def update_vendor(self, tenant_id: str, company_id: str, vendor_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        fields = {
+            "code": lambda v: required_text("Code")(v).upper(),
+            "name": required_text("Name"),
+            "payment_terms_days": int,
+            "is_active": flag,
+            **{f: text for f in ("email", "phone", "gstin_tax_id", "msme_reg_no", "address", "state_code")},
+        }
+        return update_record(self.db, self.audit, "proc_vendors", "Supplier", tenant_id, company_id, vendor_id, changes, fields, actor_id, unique="code")
 
     def add_vendor_kyc(self, tenant_id: str, vendor_id: str, doc_type: str, doc_number: str, verified: bool = True, expiry_date: Optional[str] = None) -> Dict[str, Any]:
         kid = new_id("vkyc")
@@ -152,6 +166,12 @@ class ProcurementService:
         vendor = self.db.fetchone("SELECT * FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, vendor_id))
         if not vendor:
             raise KeyError(f"Vendor not found: {vendor_id}")
+        if not int(vendor["is_active"]):
+            raise ValueError(f"{vendor['name']} is switched off. Switch the supplier on again to buy from them")
+        for ln in lines:
+            item = self.inventory.get_item(tenant_id, ln["item_id"])
+            if item and not int(item["is_active"]):
+                raise ValueError(f"{item['name']} is switched off and can't be ordered")
         odate = today_iso()
         edate = expected_date or (dt.date.today() + dt.timedelta(days=7)).isoformat()
         subtotal = Decimal("0.00")
@@ -201,6 +221,25 @@ class ProcurementService:
         row["lines"] = self.db.fetchall("SELECT * FROM proc_po_lines WHERE tenant_id = ? AND po_id = ?", (tenant_id, po_id))
         return row
 
+    def cancel_po(self, tenant_id: str, company_id: str, po_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
+        with self.db.transaction(tenant_id):
+            po = self.get_po(tenant_id, po_id)
+            if po["company_id"] != company_id:
+                raise KeyError("Purchase order not found")
+            if po["status"] == "cancelled":
+                raise ValueError(f"{po['po_no']} is already cancelled")
+            if any(to_decimal(ln["received_qty"]) > 0 for ln in po["lines"]):
+                raise ValueError(f"Goods have already come in on {po['po_no']}. Record a return instead")
+            self.db.execute("UPDATE proc_purchase_orders SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", (tenant_id, po_id))
+            self.audit.log(tenant_id, actor_id, "procurement.po_cancelled", "purchase_order", po_id, old_values={"status": po["status"]}, new_values={"status": "cancelled", "reason": reason})
+        return self.get_po(tenant_id, po_id)
+
+    def list_requisitions(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        rows = self.db.fetchall("SELECT * FROM proc_requisitions WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+        for r in rows:
+            r["items"] = json.loads(r.pop("items_json"))
+        return rows
+
     def list_pos(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:
@@ -221,6 +260,8 @@ class ProcurementService:
         po = self.get_po(tenant_id, po_id)
         if po["status"] == "pending_approval":
             raise ValueError("PO is pending approval and cannot be received yet")
+        if po["status"] in ("cancelled", "rejected"):
+            raise ValueError(f"{po['po_no']} is {po['status']} and cannot be received")
         po_line_map = {ln["item_id"]: ln for ln in po["lines"]}
         grn_id = new_id("grn")
         grn_no = self.custom_fields.next_number(tenant_id, company_id, "GRN")
