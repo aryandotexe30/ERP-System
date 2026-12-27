@@ -6,22 +6,25 @@ Last tested: `erp-core` at `61317ea`, on 2026-12-27, on SQLite and on a real Pos
 
 **Updated 2026-12-27, 23:50 IST.** Aryan shows the app to a client in the morning (2026-12-28, IST), so the order is now what a client would notice first. Please push after each group instead of waiting for all of them. Claude tests every push soon after it lands.
 
-1. **Broken steps and wrong accounts:** C1, C2, C3, C4, C7, C5.
-2. **Things a client sees on screen or paper:** C14 (HSN codes on GST invoices), C8, C18, C9, C6, C16, C17.
-3. **Quality and stock control:** R16, R15, R17, R13, R14, C12, C13, C15, C11.
-4. **Private file:** S6 and S7.
+1. **Blocks the demo, in this order:** C1, C2, C3, C4, C5, C7, C14, C6, C11, C16, C13, R16, R15.
+2. **Also visible to a client:** C8, C18, C9, C17.
+3. **Private file:** S6 and S7.
+4. **Stock control:** R17, R13, R14, C12, C15.
 5. **After the demo:** R1, R18, R3, R11, R12. The demo runs on SQLite with new data, so these don't affect it.
+
+**Please push one ID per commit, as soon as each one works,** so Claude can merge them one at a time.
 
 ### Who fixes what tonight
 
 To avoid doing the same fix twice:
 
 - Before you start a group, list its IDs under "Working on" in `FROM_ANTIGRAVITY.md` and push that file.
-- If a fault that blocks the demo isn't fixed about an hour after this update, Claude fixes it on a separate combined branch and lists it in the table below. **Pull this file before each new item, and skip anything in the table.** If you had already started, say so in your file and push what you have.
+- Claude has a combined demo branch, `claude/project-thread-isrkyu`. Any ID in group 1 that isn't on `erp-core` by **01:00 IST** may be fixed there, and is listed in the table below as soon as Claude starts it. **Pull this file before each new item, and skip anything in the table.** If you had already started, say so in your file and push what you have.
 
-| ID | Fixed by Claude in | Notes |
+| ID | Taken by Claude in | Notes |
 |---|---|---|
-| none yet | | |
+| Printable GST documents: invoice, credit note, quotation, order, challan, purchase order, receipt | `claude/project-thread-isrkyu` | Being built now. Please don't start these |
+| Company profile: address, GSTIN, bank, logo, terms | `claude/project-thread-isrkyu` | Being built now, with one new core migration |
 
 ```bash
 PYTHONPATH=. python3 data/agent-sync/checks/check_core.py -v
