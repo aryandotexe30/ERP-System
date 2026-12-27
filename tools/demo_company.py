@@ -25,6 +25,7 @@ from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
 from packages.modules.support_cmms.demo import load_sample_data as support_samples
 from tools.demo_bank import write_statement
+from tools.demo_books import add_samples as books_samples
 from tools.demo_gstr2b import write_gstr2b
 from tools.demo_factory import add_factory_story, plan_materials
 
@@ -501,6 +502,7 @@ def build(db_path: str, days: int = DAYS, today: Any = None) -> Dict[str, Any]:
         summary = {"balanced": fin.trial_balance(*demo.k)["balanced"], "stock_account": fin.get_account_balance(*demo.k, "1200")["balance"], "stock_value": round(held, 2), "statements": fin.financial_statements(*demo.k)}
         if "bank_matching" in app.services:
             app.services["bank_matching"].add_account(*demo.k, {"name": "Current account", "bank_name": "Sample Bank", "account_no": "000000001234"}, demo.user["accounts"])
+            books_samples(app, *demo.k, demo.user["accounts"], today)
             summary["bank"] = write_statement(app, *demo.k, os.path.splitext(db_path)[0] + "-bank-statement.csv", today)
             summary["gstr2b"] = write_gstr2b(app, *demo.k, os.path.splitext(db_path)[0] + "-gstr-2b.json", today)
         app.db.close()
