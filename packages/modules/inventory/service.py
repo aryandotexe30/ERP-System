@@ -578,7 +578,7 @@ class InventoryService(InventoryContract):
         landed_cost_id: str,
         actor_id: str = "system",
     ) -> Dict[str, Any]:
-        """Add allocated landed cost into stock ledger value and GRN layer unit cost."""
+        """Add landed cost to the goods of this receipt still in stock. The returned total_value is what was added; the rest belongs to goods already sold."""
         alloc = round_money(allocated_cost)
         q_rcv = to_decimal(qty_received)
         if alloc <= 0 or q_rcv <= 0:
@@ -602,6 +602,15 @@ class InventoryService(InventoryContract):
                     (str(new_ucost), tenant_id, layer["id"]),
                 )
 
+            held: Dict[str, Any] = {}
+            for row in self.db.fetchall("SELECT warehouse_id, qty_delta FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ?", (tenant_id, company_id, item["id"])):
+                held[row["warehouse_id"]] = held.get(row["warehouse_id"], Decimal("0")) + to_decimal(row["qty_delta"])
+            in_stock = sum(held.values(), Decimal("0"))
+            if in_stock <= 0:
+                return {"id": None, "item_id": item["id"], "total_value": "0.00"}
+            alloc = round_money(alloc * min(in_stock, q_rcv) / q_rcv)
+            if held.get(warehouse_id, Decimal("0")) <= 0:  # the goods were moved on, so their cost follows them
+                warehouse_id = max(held, key=lambda w: held[w])
             cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
             cur_qty = to_decimal(cur_bal["on_hand"])
             new_val = to_decimal(cur_bal["stock_value"]) + alloc

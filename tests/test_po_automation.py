@@ -392,6 +392,21 @@ class TestLimits(Case):
         line = self.sales.get_sales_order(self.tid, self.go(order)["sales_order_id"])["lines"][0]
         self.assertEqual((float(line["qty"]), float(line["unit_price"])), (20, 500))
 
+    def test_the_customers_po_number_is_printed(self) -> None:
+        self.svc.save_settings(*self.k, {"automatic": False}, self.boss["id"])
+        order = self.go(self.add(("VALVE", "", 5, "Nos", 500), number="A/9", extra="PO Date: 03/04/2026"))
+        sent = self.sales.deliver_and_invoice(*self.k, order["sales_order_id"], self.main, "", "", self.boss["id"])
+        token = self.app.auth.issue_jwt(self.boss)
+        invoice = self.app.db.fetchone("SELECT id FROM fin_ar_invoices WHERE ref_id = ?", (order["sales_order_id"],))["id"]
+        challan = self.app.db.fetchone("SELECT id FROM sales_deliveries WHERE order_id = ?", (order["sales_order_id"],))["id"]
+        self.assertTrue(sent)
+        for doc, record in (("invoice", invoice), ("challan", challan), ("sales_order", order["sales_order_id"])):
+            meta = json.loads(self.app.handle_api("GET", f"/api/v1/documents/{doc}/{record}", {}, {"Authorization": f"Bearer {token}"}, {})[2])["meta"]
+            self.assertIn(["Your PO no.", order["po_number"], ""], meta)
+            self.assertIn(["Your PO date", "2026-04-03", "date"], meta)
+        with self.assertRaises(ValueError):
+            self.sales.create_sales_order(*self.k, self.agro, [{"item_id": self.valve, "qty": 1}], customer_po_date="soon")
+
     def test_an_item_nobody_supplied_yet_can_be_ordered_from_the_order(self) -> None:
         gasket = self.item("GASKET", 0, 90, 0, lead_time_days=4)
         self.svc.save_settings(*self.k, {"automatic": False}, self.boss["id"])

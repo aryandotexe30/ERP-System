@@ -59,11 +59,13 @@ class ReportsService:
         )
 
     @staticmethod
-    def _split(invoice: Dict[str, Any], tax: Decimal) -> Tuple[Decimal, Decimal, Decimal]:
-        """CGST, SGST and IGST in this part of an invoice."""
+    def _split(invoice: Dict[str, Any], tax: Decimal, seen: Dict[str, Decimal]) -> Tuple[Decimal, Decimal, Decimal]:
+        """CGST, SGST and IGST in this part of an invoice. The parts add up to the invoice's own split; `seen` keeps the tax so far."""
         if invoice["company_state"] != invoice["place_of_supply"]:
             return ZERO, ZERO, tax
-        half = round_money(tax / 2)
+        before = seen.get(invoice["id"], ZERO)
+        seen[invoice["id"]] = before + tax
+        half = round_money((before + tax) / 2) - round_money(before / 2)
         return half, tax - half, ZERO
 
     # ── GST ───────────────────────────────────────────────────────────────
@@ -72,6 +74,8 @@ class ReportsService:
         invoices = {i["id"]: i for i in self._invoices(tenant_id, company_id, start, end)}
         by_rate: Dict[Tuple[str, Decimal], List[Decimal]] = {}
         hsn: Dict[Tuple[str, str, Decimal], Dict[str, Any]] = {}
+        seen_hsn: Dict[str, Decimal] = {}
+        seen_rate: Dict[str, Decimal] = {}
         for line in self._invoice_lines(tenant_id, company_id, start, end):
             inv = invoices.get(line["invoice_id"])
             if not inv:
@@ -85,7 +89,7 @@ class ReportsService:
             row = hsn.setdefault((line["hsn_sac"], line["uom"] or "", rate), {"description": line["item_name"] or line["description"], "qty": ZERO, "taxable": ZERO, "cgst": ZERO, "sgst": ZERO, "igst": ZERO})
             row["qty"] += sign * to_decimal(line["qty"])
             row["taxable"] += sign * taxable
-            for key, part in zip(("cgst", "sgst", "igst"), self._split(inv, tax)):
+            for key, part in zip(("cgst", "sgst", "igst"), self._split(inv, tax, seen_hsn)):
                 row[key] += sign * part
 
         registered: List[Dict[str, Any]] = []
@@ -93,7 +97,7 @@ class ReportsService:
         consumers: Dict[Tuple[str, Decimal], Dict[str, Any]] = {}
         for (invoice_id, rate), (taxable, tax) in sorted(by_rate.items(), key=lambda kv: (invoices[kv[0][0]]["issue_date"], invoices[kv[0][0]]["invoice_no"], kv[0][1])):
             inv = invoices[invoice_id]
-            cgst, sgst, igst = self._split(inv, tax)
+            cgst, sgst, igst = self._split(inv, tax, seen_rate)
             amounts = {"rate": float(rate), "taxable": money_float(taxable), "cgst": money_float(cgst), "sgst": money_float(sgst), "igst": money_float(igst)}
             row = {
                 "id": inv["id"], "gstin": inv["customer_gstin"], "customer": inv["customer_name"], "invoice_no": inv["invoice_no"], "date": inv["issue_date"],
@@ -119,10 +123,14 @@ class ReportsService:
             purchases += sign * to_decimal(bill["subtotal"])
             credit += sign * to_decimal(bill["tax_total"])
             tds += sign * to_decimal(bill["tds_amount"])
+        # GST on running costs that reached the accounts without a supplier bill. It can't be claimed until there is one.
+        unbilled = sum((to_decimal(r["debit"]) - to_decimal(r["credit"]) for r in self.db.fetchall(
+            "SELECT l.debit, l.credit FROM fin_journal_lines l JOIN fin_journals j ON j.tenant_id = l.tenant_id AND j.id = l.journal_id WHERE j.tenant_id = ? AND j.company_id = ? "
+            "AND j.status = 'posted' AND l.account_code = '1300' AND j.entry_date >= ? AND j.entry_date <= ? AND j.ref_type NOT IN ('ap_bill', 'tax_payment')", (tenant_id, company_id, start, end))), ZERO)
         return {
             "start": start, "end": end,
             "sales": {k: money_float(v) for k, v in zip(("taxable", "cgst", "sgst", "igst", "tax"), output.values())},
-            "purchases": {"taxable": money_float(purchases), "credit": money_float(credit)},
+            "purchases": {"taxable": money_float(purchases), "credit": money_float(credit), "unbilled": money_float(unbilled)},
             "net": money_float(output["tax_total"] - credit), "tds": money_float(tds),
             "registered": registered, "consumers": sorted(consumers.values(), key=lambda r: (r["place"], r["rate"])), "credit_notes": credits,
             "hsn": [
