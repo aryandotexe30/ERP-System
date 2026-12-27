@@ -36,7 +36,7 @@ async function employeesTab(view) {
 export const render = screens({ base: BASE, tabs: [["employees", "Employees", employeesTab], ["payroll", "Payroll", payrollTab]] });
 ```
 
-For a single screen without tabs, use `screens({ base: BASE, screen: myScreen })`. A second nav item can export another function, named by `render` in its manifest.
+For a single screen without tabs, use `screens({ base: BASE, screen: myScreen })`. When a module has two nav items, `ctx.module.id` tells `render` which one was opened (see `manufacturing/static/ui.js`).
 
 ## The `view` a screen receives
 

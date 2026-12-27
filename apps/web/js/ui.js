@@ -119,6 +119,7 @@ export const meter = (value, max, low = false) =>
 
 // ── Forms ───────────────────────────────────────────────────────────────
 function input(field, value) {
+  if (field.type === "file") return html`<input type="file" name="${field.name}" accept="${field.accept}">`;
   const required = attr(field.required, "required");
   if (field.type === "select") {
     return html`<select name="${field.name}" ${required}>
@@ -132,14 +133,15 @@ function input(field, value) {
   return html`<input type="${field.type || "text"}" name="${field.name}" value="${value ?? ""}" placeholder="${field.placeholder}" ${step} ${pattern} ${required}>`;
 }
 
-const fieldMarkup = (field, value) => html`<label class="${field.type === "checkbox" ? "check" : ""} ${field.wide && "span"} ${field.lead && "lead"}">${field.label}${input(field, value)}${
-  field.help && html`<span class="help">${field.help}</span>`}</label>`;
+const fieldMarkup = (field, value) => (field.heading ? html`<h4 class="span">${field.heading}</h4>` : html`<label class="${field.type === "checkbox" ? "check" : ""} ${field.wide && "span"} ${field.lead && "lead"}">${field.label}${input(field, value)}${
+  field.help && html`<span class="help">${field.help}</span>`}</label>`);
 
 function readFields(scope, fields) {
   const out = {};
-  for (const field of fields) {
+  for (const field of fields.filter((f) => f.name)) {
     const el = scope.querySelector(`[name="${field.name}"]`);
-    if (field.type === "checkbox") out[field.name] = el.checked;
+    if (field.type === "file") out[field.name] = el.files[0];
+    else if (field.type === "checkbox") out[field.name] = el.checked;
     else if (el.value.trim() !== "") out[field.name] = el.value.trim();
   }
   return out;
@@ -211,8 +213,25 @@ export function openForm({ title, note, fields = [], values = {}, submit = "Save
   return dialog;
 }
 
+/** What a form changed in a record, for a PATCH. An emptied field is sent as "" or 0. */
+export function changed(fields, record, data) {
+  const out = {};
+  for (const { name, type } of fields.filter((f) => f.name)) {
+    const blank = type === "number" ? 0 : "";
+    const now = data[name] ?? blank;
+    const before = record[name] ?? blank;
+    const same = type === "checkbox" ? now === Boolean(Number(before)) : type === "number" ? Number(now) === Number(before) : String(now) === String(before);
+    if (!same) out[name] = now;
+  }
+  return out;
+}
+
 /** Ask before something that is hard to undo. */
 export const confirmAction = (title, note, submit, onSubmit) => openForm({ title, note, submit, onSubmit });
+
+/** A link to the printable page of a record: invoice, quotation, sales_order, challan, purchase_order or receipt. */
+export const printLink = (doc, id, label = "Print", look = "btn sm") =>
+  html`<a class="${look}" href="/print.html?${new URLSearchParams({ doc, id })}" target="_blank" rel="noopener">${label}</a>`;
 
 /** Show a printable sheet with a Print button. */
 export function openSheet(body) {
@@ -252,7 +271,7 @@ async function open(root, ctx, set, screen, tab, args) {
   const get = (path) => ctx.api(set.base + path);
   const send = (method) => (path, body = {}) => ctx.api(set.base + path, { method, body: JSON.stringify(body) });
   const view = {
-    root, get, post: send("POST"), put: send("PUT"), api: ctx.api, toast: ctx.toast, navigate: ctx.navigate, query: ctx.query || {}, actions: {},
+    root, get, post: send("POST"), put: send("PUT"), patch: send("PATCH"), api: ctx.api, toast: ctx.toast, navigate: ctx.navigate, query: ctx.query || {}, actions: {},
     /** Like get, but null when the user may not read it or it fails: for extras from another module. */
     maybe: (path) => ctx.api(set.base + path).catch(() => null),
     current: () => root.viewToken === token,

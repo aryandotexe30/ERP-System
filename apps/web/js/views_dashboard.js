@@ -19,7 +19,7 @@ function monthlySales(invoices) {
 }
 
 /** The few things worth acting on today, most urgent first. */
-function todos({ cockpit, invoices, bills, approvals, customers }) {
+function todos({ cockpit, invoices, bills, approvals, customers, profile }) {
   const list = [];
   if (!cockpit.kpis.books_balanced) list.push(["danger", "alert", "Your books don't balance", "Total debits and credits differ. Show this to your accountant.", html`<a class="btn sm" href="#/finance/ledger">Open the ledger</a>`]);
   const late = invoices.filter((i) => i.balance_due > 0 && i.invoice_type !== "credit_note" && daysUntil(i.due_date) < 0).sort((a, b) => a.due_date.localeCompare(b.due_date));
@@ -36,21 +36,23 @@ function todos({ cockpit, invoices, bills, approvals, customers }) {
   if (low.length) list.push(["warn", "boxes", low.length === 1 ? html`<b>${low[0].name}</b> is running low` : `${low.length} items are running low`,
     html`${low.slice(0, 3).map((it) => html`<span class="sub">${low.length > 1 && `${it.name}: `}${qty(it.available)} ${it.uom} left, reorder at ${qty(it.reorder_level)}</span>`)}`,
     can("procurement.write") ? html`<a class="btn sm" href="#/procurement/orders?do=reorder">Order more</a>` : html`<a class="btn sm" href="#/inventory/items">See stock</a>`]);
+  if (profile?.missing.length) list.push(["info", "print", "Finish your company details", `Your invoices still need your ${profile.missing.join(", ")}`, html`<a class="btn sm" href="#/admin/company?do=details">Add them</a>`]);
   return list;
 }
 
 async function home(view) {
-  const [cockpit, ar, ap, pending, buyers] = await Promise.all([
+  const [cockpit, ar, ap, pending, buyers, company] = await Promise.all([
     view.get("/api/v1/bi/cockpit?role=ceo"),
     can("finance.read") ? view.maybe("/api/v1/finance/ar/invoices") : null,
     can("finance.read") ? view.maybe("/api/v1/finance/ap/bills") : null,
     can("approvals.read") && can("core.admin") ? view.maybe("/api/v1/core/approvals/pending") : null,
     can("sales.read") ? view.maybe("/api/v1/sales/customers") : null,
+    can("core.admin") ? view.maybe("/api/v1/core/company-profile") : null,
   ]);
   const k = cockpit.kpis;
   const pl = cockpit.financial_statements.profit_and_loss;
   const invoices = ar?.invoices || [];
-  const list = todos({ cockpit, invoices, bills: ap?.bills || [], approvals: pending?.requests || [], customers: buyers?.customers || [] });
+  const list = todos({ cockpit, invoices, bills: ap?.bills || [], approvals: pending?.requests || [], customers: buyers?.customers || [], profile: company?.profile });
   const chips = ["Who owes me money?", "What is low in stock?", "How much GST is due?", "How much profit did I make?", "Anything unusual?"];
 
   view.show(html`

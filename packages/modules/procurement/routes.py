@@ -23,7 +23,22 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             req.tenant_id, _cid(req), d["code"], d["name"],
             d.get("email", ""), d.get("phone", ""), d.get("gstin_tax_id", ""),
             d.get("msme_reg_no", ""), int(d.get("payment_terms_days", 30)),
+            d.get("address", ""), d.get("state_code", ""),
         )
+
+    @router.patch("/api/v1/procurement/vendors/{vendor_id}", permission="procurement.write", tags=["Procurement"])
+    def update_vendor(req: Request) -> Any:
+        return svc.update_vendor(req.tenant_id, _cid(req), req.path_params["vendor_id"], req.json_dict(), req.require_user()["id"])
+
+    @router.get("/api/v1/procurement/requisitions", permission="procurement.read", tags=["Procurement"])
+    def list_requisitions(req: Request) -> Any:
+        return {"requisitions": svc.list_requisitions(req.tenant_id, _cid(req))}
+
+    @router.post("/api/v1/procurement/requisitions", permission="procurement.write", tags=["Procurement"])
+    def create_pr(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.create_requisition(req.tenant_id, _cid(req), d["items"], user["id"], d.get("department", "Procurement"), d.get("source", "manual"))
 
     @router.post("/api/v1/procurement/requisitions/auto-reorder", permission="procurement.write", tags=["Procurement"])
     def auto_pr(req: Request) -> Any:
@@ -55,9 +70,13 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         user = req.require_user()
         return svc.create_po(
             req.tenant_id, _cid(req), d["vendor_id"], d["lines"],
-            expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"),
-            approval_threshold=float(d.get("approval_threshold", 100000)), actor_id=user["id"],
+            expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"), actor_id=user["id"],
+            requisition_id=d.get("requisition_id"),
         )
+
+    @router.post("/api/v1/procurement/purchase-orders/{po_id}/cancel", permission="procurement.write", tags=["Procurement"])
+    def cancel_po(req: Request) -> Any:
+        return svc.cancel_po(req.tenant_id, _cid(req), req.path_params["po_id"], req.json_dict().get("reason", ""), req.require_user()["id"])
 
     @router.post("/api/v1/procurement/grns", permission="procurement.write", tags=["Procurement"])
     def receive_grn(req: Request) -> Any:
@@ -66,7 +85,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         try:
             return svc.receive_grn(
                 req.tenant_id, _cid(req), d["po_id"], d["warehouse_id"], d["lines"],
-                qc_hold=bool(d.get("qc_hold", False)), tolerance_pct=float(d.get("tolerance_pct", 5.0)),
+                qc_hold=bool(d.get("qc_hold", False)),
                 actor_id=user["id"],
             )
         except ValueError as exc:
@@ -91,8 +110,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             req.tenant_id, _cid(req), req.path_params["grn_id"],
             float(d.get("freight_cost", 0)), float(d.get("customs_duty", 0)),
             float(d.get("insurance_cost", 0)), float(d.get("other_charges", 0)),
-            d.get("hs_code", ""), d.get("lc_reference", ""), user["id"],
+            d.get("hs_code", ""), d.get("lc_reference", ""), user["id"], d.get("vendor_id"),
         )
+
+    @router.get("/api/v1/procurement/returns", permission="procurement.read", tags=["Procurement"])
+    def list_purchase_returns(req: Request) -> Any:
+        return {"returns": svc.list_purchase_returns(req.tenant_id, _cid(req))}
 
     @router.post("/api/v1/procurement/returns", permission="procurement.write", tags=["Procurement"])
     def purchase_return(req: Request) -> Any:
@@ -100,5 +123,6 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         user = req.require_user()
         return svc.create_purchase_return(
             req.tenant_id, _cid(req), d["vendor_id"], d["item_id"], d["warehouse_id"],
-            float(d["qty"]), float(d["unit_cost"]), d.get("reason", ""), d.get("grn_id"), user["id"],
+            float(d["qty"]), float(d["unit_cost"]) if d.get("unit_cost") is not None else None, d.get("reason", ""), d.get("grn_id"), user["id"],
+            batch_no=d.get("batch_no") or None,
         )

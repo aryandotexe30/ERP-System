@@ -2,7 +2,69 @@ from __future__ import annotations
 
 from typing import List, Tuple
 
-FINANCE_MIGRATIONS: List[Tuple[str, str]] = [
+from packages.core.db.base import DatabaseAdapter
+from packages.core.db.migrations import MigrationAction, record_migration_warning
+
+
+def _migrate_fin_003_unique_journal_no(db: DatabaseAdapter) -> None:
+    dup_groups = db.fetchall(
+        "SELECT tenant_id, company_id, journal_no, COUNT(*) AS cnt FROM fin_journals "
+        "GROUP BY tenant_id, company_id, journal_no HAVING COUNT(*) > 1"
+    )
+    if dup_groups:
+        cols = set(db.table_columns("fin_journals"))
+        if "original_journal_no" not in cols:
+            db.execute("ALTER TABLE fin_journals ADD COLUMN original_journal_no TEXT")
+        for grp in dup_groups:
+            tid = str(grp["tenant_id"])
+            cid = str(grp["company_id"])
+            orig_no = str(grp["journal_no"])
+            rows = db.fetchall(
+                "SELECT id, created_at FROM fin_journals WHERE tenant_id = ? AND company_id = ? AND journal_no = ? "
+                "ORDER BY created_at ASC, id ASC",
+                (tid, cid, orig_no),
+            )
+            for idx, row in enumerate(rows):
+                if idx == 0:
+                    record_migration_warning(
+                        db,
+                        migration_id="fin_003_unique_journal_no",
+                        table_name="fin_journals",
+                        tenant_id=tid,
+                        row_id=str(row["id"]),
+                        original_value=orig_no,
+                        resolved_value=orig_no,
+                        details="Duplicate journal_no group detected; earliest journal kept original number",
+                    )
+                    continue
+                suffix = idx
+                candidate = f"{orig_no}-DUP{suffix}"
+                while db.fetchone(
+                    "SELECT id FROM fin_journals WHERE tenant_id = ? AND company_id = ? AND journal_no = ?",
+                    (tid, cid, candidate),
+                ):
+                    suffix += 1
+                    candidate = f"{orig_no}-DUP{suffix}"
+                db.execute(
+                    "UPDATE fin_journals SET original_journal_no = COALESCE(original_journal_no, journal_no), journal_no = ? "
+                    "WHERE tenant_id = ? AND id = ?",
+                    (candidate, tid, row["id"]),
+                )
+                record_migration_warning(
+                    db,
+                    migration_id="fin_003_unique_journal_no",
+                    table_name="fin_journals",
+                    tenant_id=tid,
+                    row_id=str(row["id"]),
+                    original_value=orig_no,
+                    resolved_value=candidate,
+                    details="Duplicate journal_no disambiguated during upgrade; original_journal_no preserved",
+                )
+
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_journals_no ON fin_journals(tenant_id, company_id, journal_no)")
+
+
+FINANCE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     (
         "fin_001_initial",
         """
@@ -284,10 +346,20 @@ FINANCE_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE fin_ar_invoices ADD COLUMN irp_signed_qr TEXT;
         """,
     ),
+    ("fin_003_unique_journal_no", _migrate_fin_003_unique_journal_no),
     (
-        "fin_003_unique_journal_no",
+        "fin_004_bill_type",
         """
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_journals_no ON fin_journals(tenant_id, company_id, journal_no);
+        ALTER TABLE fin_ap_bills ADD COLUMN bill_type TEXT NOT NULL DEFAULT 'bill';
+        """,
+    ),
+    (
+        "fin_100_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_fin_journal_lines_journal_id ON fin_journal_lines (tenant_id, journal_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_ar_invoice_lines_invoice_id ON fin_ar_invoice_lines (tenant_id, invoice_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_ap_bill_lines_bill_id ON fin_ap_bill_lines (tenant_id, bill_id);
+        CREATE INDEX IF NOT EXISTS idx_fin_payments_invoice_id ON fin_payments (tenant_id, invoice_id);
         """,
     ),
 ]

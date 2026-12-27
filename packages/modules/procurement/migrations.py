@@ -164,5 +164,26 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
             created_at TEXT NOT NULL
         );
         """,
-    )
+    ),
+    (
+        "proc_002_requisition_and_grn_links",
+        """
+        ALTER TABLE proc_po_lines ADD COLUMN requisition_id TEXT;
+        ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
+        """,
+    ),
+    (
+        "proc_100_vendor_address",
+        """
+        ALTER TABLE proc_vendors ADD COLUMN address TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_vendors ADD COLUMN state_code TEXT NOT NULL DEFAULT '';
+        """,
+    ),
+    (
+        "proc_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_proc_po_lines_po_id ON proc_po_lines (tenant_id, po_id);
+        CREATE INDEX IF NOT EXISTS idx_proc_grn_lines_grn_id ON proc_grn_lines (tenant_id, grn_id);
+        """,
+    ),
 ]

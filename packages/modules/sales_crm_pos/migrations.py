@@ -233,5 +233,33 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
             PRIMARY KEY (tenant_id, company_id, customer_id)
         );
         """,
-    )
+    ),
+    (
+        "sales_002_promised_date",
+        """
+        ALTER TABLE sales_order_lines ADD COLUMN promised_date TEXT;
+        """,
+    ),
+    (
+        "sales_100_addresses_and_quotes",
+        """
+        ALTER TABLE sales_customers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE sales_customers ADD COLUMN billing_address TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_customers ADD COLUMN shipping_address TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_quotations ADD COLUMN valid_until TEXT;
+        ALTER TABLE sales_quotations ADD COLUMN order_id TEXT;
+        """,
+    ),
+    (
+        "sales_101_return_source",
+        """
+        ALTER TABLE sales_rmas ADD COLUMN invoice_id TEXT;
+        """,
+    ),
+    (
+        "sales_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_order_lines_order_id ON sales_order_lines (tenant_id, order_id);
+        """,
+    ),
 ]

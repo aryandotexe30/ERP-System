@@ -91,16 +91,16 @@ export async function inspectionScreen(view, id) {
         ${i.ncrs.map((n) => button(`Open ${n.ncr_no}`, "ncr", { id: n.id }))}</div>
     </div>
     <div class="card"><h3>Checks</h3>
-      ${i.checks.length ? html`<div class="table-wrap"><table class="qms-readings">
+      ${i.checks.length ? html`<div class="table-wrap"><table class="stack qms-readings">
         <thead><tr><th>Check</th><th>Allowed</th><th>${open ? "Readings, comma-separated" : "Readings"}</th><th>Result</th>${(usable.length > 0 || i.checks.some((c) => c.equipment)) && html`<th>Measured with</th>`}<th>Remark</th></tr></thead>
         <tbody>${i.checks.map((c, n) => html`<tr data-check="${n}">
           <td>${c.name} ${c.is_critical ? badge("critical") : ""}${c.method && html`<div class="muted small">${c.method}</div>`}</td>
-          <td class="qms-limits">${limits(c)}${c.target !== null && html`<div class="muted small">target ${qty(c.target)}</div>`}</td>
-          <td>${!open ? c.readings.join(", ") : c.kind === "numeric" ? html`<input data-readings aria-label="Readings for ${c.name}" value="${c.readings.join(", ")}">`
+          <td class="qms-limits" data-label="Allowed">${limits(c)}${c.target !== null && html`<div class="muted small">target ${qty(c.target)}</div>`}</td>
+          <td data-label="Reading">${!open ? c.readings.join(", ") : c.kind === "numeric" ? html`<input data-readings aria-label="Readings for ${c.name}" value="${c.readings.join(", ")}">`
             : html`<select data-result aria-label="Result for ${c.name}">${[["", "Not checked"], ["pass", "Pass"], ["fail", "Fail"]].map(([v, label]) => html`<option value="${v}">${label}</option>`)}</select>`}</td>
-          <td data-verdict>${shown(c)}</td>
-          ${(usable.length > 0 || i.checks.some((x) => x.equipment)) && html`<td>${open && c.kind === "numeric" ? html`<select data-equipment aria-label="Equipment for ${c.name}"><option value="">Not recorded</option>${usable.map((e) => html`<option value="${e.id}">${e.code} · ${e.name}</option>`)}</select>` : c.equipment}</td>`}
-          <td>${open ? html`<input data-remark aria-label="Remark for ${c.name}" value="${c.remark}">` : c.remark}</td></tr>`)}</tbody></table></div>`
+          <td data-verdict data-label="Result">${shown(c)}</td>
+          ${(usable.length > 0 || i.checks.some((x) => x.equipment)) && html`<td data-label="Measured with">${open && c.kind === "numeric" ? html`<select data-equipment aria-label="Equipment for ${c.name}"><option value="">Not recorded</option>${usable.map((e) => html`<option value="${e.id}">${e.code} · ${e.name}</option>`)}</select>` : c.equipment}</td>`}
+          <td data-label="Remark">${open ? html`<input data-remark aria-label="Remark for ${c.name}" value="${c.remark}">` : c.remark}</td></tr>`)}</tbody></table></div>`
         : html`<p class="muted small">No template matched, so there is no checklist. Decide on the quantity directly.</p>`}</div>`);
 
   const rows = [...view.root.querySelectorAll("[data-check]")];
