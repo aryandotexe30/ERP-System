@@ -28,7 +28,7 @@ def get_manifest() -> ModuleManifest:
         dependencies=["finance", "inventory", "procurement", "sales_crm_pos"],
         permissions=["bi.read", "bi.write", "ai.use"],
         nav_items=[
-            NavItem(id="dashboard", label="Dashboard & AI Copilot", icon="chart", route="#/dashboard", permission="bi.read", group="Overview", order=10),
+            NavItem(id="dashboard", label="Dashboard & AI Copilot", icon="chart", route="#/dashboard", permission="finance.read", group="Overview", order=10),
         ],
         migrations=BI_AI_MIGRATIONS,
         register_routes=register_routes,
