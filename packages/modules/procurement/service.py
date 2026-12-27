@@ -321,6 +321,17 @@ class ProcurementService:
             self.audit.log(tenant_id, actor_id, "procurement.po_cancelled", "purchase_order", po_id, old_values={"status": po["status"]}, new_values={"status": "cancelled", "reason": reason})
         return self.get_po(tenant_id, po_id)
 
+    def cancel_requisition(self, tenant_id: str, company_id: str, req_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
+        with self.db.transaction(tenant_id):
+            req = self.get_requisition(tenant_id, req_id)
+            if req["company_id"] != company_id:
+                raise KeyError("Requisition not found")
+            if req["status"] not in ("open", "approved"):
+                raise ValueError(f"{req['req_no']} is already {req['status']}")
+            self.db.execute("UPDATE proc_requisitions SET status = 'rejected' WHERE tenant_id = ? AND id = ?", (tenant_id, req_id))
+            self.audit.log(tenant_id, actor_id, "procurement.requisition_cancelled", "requisition", req_id, old_values={"status": req["status"]}, new_values={"status": "rejected", "reason": reason})
+        return self.get_requisition(tenant_id, req_id)
+
     def list_requisitions(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM proc_requisitions WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:

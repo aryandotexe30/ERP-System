@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from packages.contracts import events_schema
+from packages.contracts.module_manifest import ModuleManifest, NavItem
+from packages.modules.po_automation.migrations import POA_MIGRATIONS
+from packages.modules.po_automation.routes import register_routes
+from packages.modules.po_automation.service import PoAutomationService
+
+
+def _register_services(services: Dict[str, Any]) -> None:
+    svc = PoAutomationService(services)
+    services["po_automation"] = svc
+    services["events"].subscribe(events_schema.MFG_WORK_ORDER_COMPLETED, svc.on_goods_in)
+    services["events"].subscribe(events_schema.PROCUREMENT_GRN_RECEIVED, svc.on_goods_in)
+
+
+def get_manifest() -> ModuleManifest:
+    return ModuleManifest(
+        id="po_automation",
+        name="Customer orders",
+        version="1.0.0",
+        db_prefix="poa_",
+        description="Reads customers' purchase orders, plans them within real stock and capacity, and sets everything up",
+        dependencies=["sales_crm_pos", "inventory", "procurement", "manufacturing", "reports"],
+        permissions=["po_automation.limits"],
+        nav_items=[NavItem(id="po_automation", label="Customer orders", icon="tasks", route="#/module/po_automation", permission="sales.read", group="Core ERP", order=49)],
+        migrations=POA_MIGRATIONS,
+        register_routes=register_routes,
+        register_services=_register_services,
+        frontend_script="/modules/po_automation/ui.js",
+    )
