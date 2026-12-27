@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import os
 import random
+import re
 import sys
 from typing import Any, Callable, Dict, List, Optional
 
@@ -18,13 +19,14 @@ from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.documents.india import gstin_check_digit
 from packages.modules.ai_assistant.demo import load_sample_data as research_samples
-from packages.modules.dms_portals.demo import load_sample_data as document_samples
+from packages.modules.dms_portals.demo import load_portal_activity, load_sample_data as document_samples
 from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
 from packages.modules.support_cmms.demo import load_sample_data as support_samples
 from tools.demo_bank import write_statement
 from tools.demo_gstr2b import write_gstr2b
+from tools.demo_factory import add_factory_story, plan_materials
 
 DAYS = 272
 PASSWORD = "Admin@1234"
@@ -108,9 +110,9 @@ class Demo:
         roles = {row["name"] for row in app.auth.list_roles(self.tid)}
         self.user = {key: app.auth.create_user(self.tid, email, name, PASSWORD, roles=[role], department=team)["id"] for key, email, name, role, team, _ in PEOPLE if role in roles}
         app.services["documents"].update_profile(*k, {
-            "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Sample Industrial Estate", "line2": "Bhosari",
+            "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Navrang Industrial Estate", "line2": "Bhosari",
             "city": "Pune", "pincode": "411026", "phone": "00000 00000", "email": "accounts@navrang.example", "pan": "ZZZNP0001Z", "udyam_no": "UDYAM-MH-00-0000000",
-            "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari",
+            "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari", "upi_id": "navrangpumps.demo@example",  # not a real bank handle, so it pays no one
             "signatory_name": "Anand Rane", "invoice_terms": "Goods once sold are taken back within 15 days in original packing.\nInterest at 18% a year is charged on late payment.",
             "quotation_terms": "Delivery within 10 days of order. Freight extra at actuals.", "purchase_terms": "Send the test certificate with the goods.",
         }, self.user["owner"])
@@ -149,17 +151,17 @@ class Demo:
             *self.k, f"C-{i:03d}", name, phone="", email=f"{name.split()[0].lower()}@customer.example", gstin=gstin(state, "CU", i) if taxed else "", state_code=state,
             credit_limit=limit, billing_address=address, payment_terms_days=days) | {"delay": delay, "weight": weight}
             for i, (name, state, taxed, limit, address, days, delay, weight) in enumerate([
-                ("Example Agro Traders", "27", True, 2200000, "Market Yard, Pune", 30, 4, 5),
-                ("Sample Irrigation Stores", "27", True, 1700000, "Station Road, Satara", 30, 12, 4),
-                ("Placeholder Builders", "27", True, 1500000, "Baner, Pune", 45, 35, 3),
-                ("Specimen Farm Supplies", "29", True, 1500000, "Hubballi, Karnataka", 30, 8, 3),
-                ("Imaginary Hydro Systems", "24", True, 2000000, "Vatva, Ahmedabad", 45, -5, 3),
-                ("Fictional Housing Society", "27", False, 0, "Kothrud, Pune", 7, 2, 1)], 1)]
+                ("Ekvani Agro Traders", "27", True, 2200000, "Market Yard, Pune", 30, 4, 5),
+                ("Suvarnika Irrigation Stores", "27", True, 1700000, "Station Road, Satara", 30, 12, 4),
+                ("Pelvani Builders", "27", True, 1500000, "Baner, Pune", 45, 35, 3),
+                ("Sharvika Farm Supplies", "29", True, 1500000, "Hubballi, Karnataka", 30, 8, 3),
+                ("Indravali Hydro Systems", "24", True, 2000000, "Vatva, Ahmedabad", 45, -5, 3),
+                ("Falgun Vihar Housing Society", "27", False, 0, "Kothrud, Pune", 7, 2, 1)], 1)]
         self.vendors = {key: self.proc.create_vendor(
             *self.k, f"S-{i:03d}", name, email=f"{key}@supplier.example", gstin_tax_id=gstin(state, "SU", i), msme_reg_no=msme, payment_terms_days=days, address=address, state_code=state)
             for i, (key, name, state, msme, days, address) in enumerate([
-                ("steel", "Example Steel Centre", "27", "", 30, "Chakan, Pune"), ("motor", "Sample Motors and Drives", "33", "", 45, "Coimbatore, Tamil Nadu"),
-                ("valve", "Placeholder Valve Works", "24", "UDYAM-GJ-00-0000000", 30, "Rajkot, Gujarat"), ("coat", "Specimen Powder Coaters", "27", "UDYAM-MH-00-0000001", 15, "Bhosari, Pune")], 1)}
+                ("steel", "Ekdara Steel Centre", "27", "", 30, "Chakan, Pune"), ("motor", "Sarvani Motors and Drives", "33", "", 45, "Coimbatore, Tamil Nadu"),
+                ("valve", "Palvika Valve Works", "24", "UDYAM-GJ-00-0000000", 30, "Rajkot, Gujarat"), ("coat", "Sparvi Powder Coaters", "27", "UDYAM-MH-00-0000001", 15, "Bhosari, Pune")], 1)}
         self.buys = {"steel": ("RM-SHEET", "RM-ROD", "BO-BOLT"), "motor": ("BO-MOTOR1", "BO-MOTOR2"), "valve": ("TR-GATE25", "TR-BALL50", "TR-FOOT", "BO-SEAL")}
         self.level = {"RM-SHEET": 5200, "RM-ROD": 260, "BO-BOLT": 12000, "BO-MOTOR1": 240, "BO-MOTOR2": 100, "BO-SEAL": 600, "TR-GATE25": 520, "TR-BALL50": 260, "TR-FOOT": 360}
         self.cost = {r[0]: r[5] for r in rows}
@@ -197,7 +199,7 @@ class Demo:
         today = dt.date.today()
         for code, name, reach, months in (("PG-01", "Pressure Gauge", "0 to 16 bar", 9), ("CM-01", "Clamp Meter", "0 to 40 A", 10), ("MIC-01", "Outside Micrometer", "0 to 25 mm", 12)):
             gauge = self.qms.create_equipment(t, c, {"code": code, "name": name, "measuring_range": reach, "location": "Test bench", "interval_days": round(months * 30.4)}, who)["id"]
-            self.qms.record_calibration(t, c, gauge, {"calibrated_on": today.isoformat(), "result": "passed", "agency": "Sample Calibration Laboratory"}, who)
+            self.qms.record_calibration(t, c, gauge, {"calibrated_on": today.isoformat(), "result": "passed", "agency": "Sutavi Calibration Laboratory"}, who)
 
     # ── Things that happen ────────────────────────────────────────────────
     def inspect(self, limit: int = 99) -> None:
@@ -213,7 +215,8 @@ class Demo:
             self.qms.decide_inspection(self.tid, self.cid, insp["id"], {"checks": results}, self.user["stores"])
 
     def buy(self, key: str, bill_in: int = 2) -> None:
-        lines = [{"item_id": self.items[s], "description": "", "qty": round(self.level[s] - self.free(s)), "unit_cost": round(self.cost[s] * self.rng.uniform(0.98, 1.03), 2), "tax_rate": 18} for s in self.buys[key] if self.free(s) < self.level[s] * 0.62]
+        lines = [{"item_id": self.items[s], "description": "", "qty": round(self.level[s] - self.free(s)), "unit_cost": round(self.cost[s] * self.rng.uniform(0.98, 1.03), 2), "tax_rate": 18} for s in self.buys[key] if self.free(s) < self.level[s] * 0.62
+                 and not (s.startswith("TR-") and dt.date.today() > self.last_day - dt.timedelta(days=24))]  # left to run low, so What to buy has work to do
         if not lines:
             return
         for line in lines:
@@ -270,7 +273,7 @@ class Demo:
         self.on(dt.date.today() + dt.timedelta(days=self.rng.randint(1, 3)), lambda: self.deliver(order, cust))
 
     def deliver(self, order: Dict[str, Any], cust: Dict[str, Any]) -> None:
-        inv = self.sales.deliver_and_invoice(*self.k, order["id"], self.main, "Sample Roadlines", f"LR-{self.rng.randint(10000, 99999)}", actor_id=self.user["stores"])["invoice"]
+        inv = self.sales.deliver_and_invoice(*self.k, order["id"], self.main, "Sindoori Roadlines", f"LR-{self.rng.randint(10000, 99999)}", actor_id=self.user["stores"])["invoice"]
         due = dt.date.today() + dt.timedelta(days=max(1, int(cust["payment_terms_days"]) + cust["delay"] + self.rng.randint(-3, 6)))
         total = float(inv["grand_total"])
         parts = [total] if self.rng.random() > 0.15 else [round(total * 0.6), total - round(total * 0.6)]
@@ -318,12 +321,14 @@ class Demo:
 
     # ── Nine months, then today ───────────────────────────────────────────
     def run(self, today: Any, days: int = DAYS) -> None:
+        self.last_day = today
         start = today - dt.timedelta(days=days)
         self.months_left = (today.year - start.year) * 12 + today.month - start.month
         self.clock.go(start)
         self.company()
         self.catalogue()
         self.factory()
+        add_factory_story(self, today)
         machine = self.fin.create_fixed_asset(*self.k, "FA-CNC-01", "CNC Lathe 1", "Machinery", start.isoformat(), 950000, 95000, 10, "SLM", location="Machine shop", post_capitalization=True)
         for n in range(days):
             day = start + dt.timedelta(days=n)
@@ -349,7 +354,20 @@ class Demo:
         self.fin.run_depreciation(*self.k, machine["id"], actor_id=self.user["accounts"])
         self.clock.go(today)
         self.today()
+        self.prices_and_till()
+        plan_materials(self)
         self.other_modules()
+
+    def prices_and_till(self) -> None:
+        """One customer on the wholesale list, with a better rate for more pieces, and a till that was counted ₹20 short."""
+        self.sales.update_customer(*self.k, self.customers[2]["id"], {"price_tier": "wholesale"}, self.user["owner"])
+        for sku, least, price in (("TR-GATE25", 1, 500), ("TR-GATE25", 50, 475), ("TR-BALL50", 1, 1140), ("TR-BALL50", 25, 1090)):
+            self.sales.set_price_rule(*self.k, "wholesale", self.items[sku], price, least)
+        till = self.sales.open_pos_shift(*self.k, "Shop counter", self.user["sales"], 2000)
+        self.sales.sync_pos_batch(*self.k, self.shop, [{"client_txn_id": f"demo-till-{n}", "shift_id": till["id"], "items": [{"item_id": self.items["TR-GATE25"], "name": "Brass Gate Valve 25mm", "qty": qty, "unit_price": self.price["TR-GATE25"], "tax_rate": 18}],
+                                                        "payments": [{"mode": mode, "amount": 10**6}]} for n, (qty, mode) in enumerate(((1, "cash"), (2, "upi"), (2, "cash")))], actor_id=self.user["sales"])
+        expected = float(self.sales.list_pos_shifts(*self.k)[0]["expected_cash"])
+        self.sales.close_pos_shift(self.tid, till["id"], expected - 150 - 20, 150, "₹150 for courier")
 
     def other_modules(self) -> None:
         """People, vehicles and projects bring their own sample data. Each is skipped if its module is not installed."""
@@ -372,8 +390,10 @@ class Demo:
             research_samples(services["ai"], *k, self.user["owner"])
         if "po_automation" in services:
             self.customer_orders(services["po_automation"])
+        self.number_in_date_order()
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
+            load_portal_activity(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
             # Nine months of notices were read as they came. The last few are still new.
             fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, self.user["owner"]))]
             marks = ", ".join("?" for _ in fresh) or "''"
@@ -395,6 +415,27 @@ class Demo:
             incoming.go_ahead(*self.k, first["id"], first["plan"]["key"], user["owner"])
         add(irrigation, "SIS-2291", 18, "SIS-4410\t2 HP pump set, monoblock\t12\tNos\t7100", "TR-GATE25\tBrass Gate Valve 25mm\t50\tNos\t490")
         add(hydro, "IHS/26/077", 30, "FG-PUMP2\tMonoblock Pump 2HP\t125\tNos\t7100", "TR-BALL50\tSS Ball Valve 50mm\t40\tNos\t1190")
+
+    def number_in_date_order(self) -> None:
+        """The other modules add invoices with earlier dates. Number them all again in date order, by financial year."""
+        db = self.app.db
+        new: Dict[str, str] = {}
+        last: Dict[str, int] = {}
+        for row in db.fetchall("SELECT invoice_no, issue_date FROM fin_ar_invoices WHERE tenant_id = ? ORDER BY issue_date, created_at, invoice_no", (self.tid,)):
+            start = int(row["issue_date"][2:4]) - (row["issue_date"][5:7] < "04")
+            series = f"{row['invoice_no'].split('-')[0]}-{start:02d}-{start + 1:02d}-"
+            last[series] = last.get(series, 0) + 1
+            new[row["invoice_no"]] = f"{series}{last[series]:04d}"
+        for series, count in last.items():
+            db.execute("UPDATE core_number_series SET next_value = ? WHERE tenant_id = ? AND prefix = ?", (count + 1, self.tid, series))
+        for table, column in (("fin_ar_invoices", "invoice_no"), ("fin_journals", "description"), ("dms_notifications", "subject"), ("dms_notifications", "body"),
+                              ("fleet_trips", "invoice_no"), ("proj_billings", "invoice_no"), ("cmms_jobs", "invoice_no"), ("cmms_contract_bills", "invoice_no")):
+            for row in db.fetchall(f"SELECT id, {column} AS words FROM {table} WHERE tenant_id = ?", (self.tid,)):
+                words = re.sub(r"\b[A-Z]+-\d\d-\d\d-\d{4}\b", lambda m: new.get(m.group(), m.group()), row["words"])
+                if words != row["words"]:
+                    # A number still in use can't be taken twice, so invoices first get a mark that is removed below.
+                    db.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", ("*" + words if table == "fin_ar_invoices" else words, row["id"]))
+        db.execute("UPDATE fin_ar_invoices SET invoice_no = SUBSTR(invoice_no, 2) WHERE tenant_id = ? AND invoice_no LIKE '*%'", (self.tid,))
 
     def build_stock(self) -> None:
         if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:
@@ -418,7 +459,7 @@ class Demo:
         k, i = self.k, self.items
         t, c = k
         agro, irrigation, builders, _, hydro, _ = self.customers
-        for name, firm, value in (("Demo Contact One", "Sample Resort", 285000), ("Demo Contact Two", "Example School Trust", 96000), ("Demo Contact Three", "Placeholder Nurseries", 142000)):
+        for name, firm, value in (("R. Kadam", "Sagvani Resort", 285000), ("S. Iyer", "Ekdara School Trust", 96000), ("M. Thakur", "Phoolmati Nurseries", 142000)):
             lead = self.sales.create_lead(*k, name, firm, source="referral", estimated_value=value)
             if value > 100000:
                 self.sales.convert_lead_to_opportunity(*k, lead["id"], stage="proposal" if value > 200000 else "qualification")
@@ -429,6 +470,9 @@ class Demo:
             if qty:
                 self.sales.create_sales_order(*k, cust["id"], [{"item_id": i[sku], "qty": qty, "unit_price": self.price[sku]}], warehouse_id=self.main, enforce_credit_limit=False, actor_id=self.user["sales"])
         self.proc.create_po(*k, self.vendors["motor"]["id"], [{"item_id": i["BO-MOTOR1"], "description": "Motor 1HP", "qty": 80, "unit_cost": 2350, "tax_rate": 18}], actor_id=self.user["buyer"])  # waits for the owner
+        self.proc.ask_for_items(*k, self.user["stores"], {"department": "Stores", "note": "Running low before the festival orders", "needed_by": until, "items": [{"item_id": i["TR-FOOT"], "qty": 60}, {"item_id": i["TR-BALL50"], "qty": 40}]})
+        asked = self.proc.ask_for_items(*k, self.user["stores"], {"department": "Pump assembly", "note": "For the next batch of pumps", "items": [{"item_id": i["BO-MOTOR1"], "qty": 25}]})
+        self.proc.decide_requisition(*k, asked["id"], self.user["owner"], "approved")
         work = self.mfg.create_work_order(t, c, {"item_id": i["SA-CASING"], "qty": 20, "due_date": (dt.date.today() + dt.timedelta(days=4)).isoformat()}, self.user["owner"])
         self.mfg.release_work_order(t, c, work["id"], {}, self.user["owner"])
         self.mfg.issue_materials(t, c, work["id"], {}, self.user["stores"])

@@ -277,7 +277,7 @@ def as_note(row: Dict[str, Any]) -> str:
         # An @ would call a colleague by name, and these words come from outside.
         entry = f"- {mark}{f['text'].replace('@', '(at)')}" + "".join(f"\n  {u.replace('@', '%40')}" for u in links)
         if size + len(entry) > 3800:
-            out.append("The rest is under AI and research.")
+            out.append("The rest is under Advice and AI.")
             break
         out.append(entry)
         size += len(entry) + 1

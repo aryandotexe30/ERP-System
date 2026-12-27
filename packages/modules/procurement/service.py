@@ -16,11 +16,12 @@ from packages.core.events import EventBus
 from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import money_float, new_id, qty_float, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
+from packages.modules.procurement.requests import PurchaseRequestsMixin
 
 DEFAULT_APPROVAL_LIMIT = Decimal("100000")
 
 
-class ProcurementService:
+class ProcurementService(PurchaseRequestsMixin):
     """Vendors, KYC, Scorecards, Requisitions, RFQs, POs, GRN, 3-Way Match AP, Returns & Landed Cost."""
 
     def __init__(
@@ -46,12 +47,16 @@ class ProcurementService:
 
     def _on_approval_decided(self, envelope: Dict[str, Any]) -> None:
         request = envelope["payload"]
+        if request.get("entity_type") == "purchase_request":
+            self._request_decided(envelope["tenant_id"], request)
+            return
         if request.get("entity_type") != "purchase_order" or request["status"] not in ("approved", "rejected"):
             return
         self.db.execute(
             "UPDATE proc_purchase_orders SET status = ? WHERE tenant_id = ? AND id = ? AND status = 'pending_approval'",
             (request["status"], envelope["tenant_id"], request["entity_id"]),
         )
+        self._refresh_requisitions_of(envelope["tenant_id"], request["entity_id"])
         if request["status"] == "approved" and self.db.fetchone("SELECT id FROM proc_purchase_orders WHERE tenant_id = ? AND id = ?", (envelope["tenant_id"], request["entity_id"])):
             self.events.publish(events_schema.PROCUREMENT_PO_APPROVED, self.get_po(envelope["tenant_id"], request["entity_id"]), tenant_id=envelope["tenant_id"])
 
@@ -150,12 +155,12 @@ class ProcurementService:
         ]
         return self.create_requisition(tenant_id, company_id, items, requested_by=actor_id, source="auto_reorder")
 
-    def create_rfq(self, tenant_id: str, company_id: str, title: str, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def create_rfq(self, tenant_id: str, company_id: str, title: str, items: List[Dict[str, Any]], requisition_id: Optional[str] = None) -> Dict[str, Any]:
         rid = new_id("rfq")
         rno = self.custom_fields.next_number(tenant_id, company_id, "RFQ")
         self.db.execute(
-            "INSERT INTO proc_rfqs (id, tenant_id, company_id, rfq_no, title, items_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-            (rid, tenant_id, company_id, rno, title, json.dumps(items), utc_now_iso()),
+            "INSERT INTO proc_rfqs (id, tenant_id, company_id, rfq_no, title, items_json, status, created_at, requisition_id) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+            (rid, tenant_id, company_id, rno, title, json.dumps(items), utc_now_iso(), requisition_id),
         )
         row = self.db.fetchone("SELECT * FROM proc_rfqs WHERE id = ?", (rid,))
         assert row is not None
@@ -198,6 +203,7 @@ class ProcurementService:
         approval_threshold: Optional[float] = None,
         actor_id: str = "system",
         requisition_id: Optional[str] = None,
+        rfq_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         vendor = self.db.fetchone("SELECT * FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, vendor_id))
         if not vendor:
@@ -257,9 +263,9 @@ class ProcurementService:
         with self.db.transaction(tenant_id):
             self.db.execute(
                 "INSERT INTO proc_purchase_orders (id, tenant_id, company_id, po_no, po_type, vendor_id, vendor_name, "
-                "order_date, expected_date, subtotal, tax_total, grand_total, status, approval_request_id, created_by, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (po_id, tenant_id, company_id, po_no, po_type, vendor_id, vendor["name"], odate, edate, str(subtotal), str(tax_total), str(grand), status, apr_id, actor_id, utc_now_iso()),
+                "order_date, expected_date, subtotal, tax_total, grand_total, status, approval_request_id, created_by, created_at, rfq_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (po_id, tenant_id, company_id, po_no, po_type, vendor_id, vendor["name"], odate, edate, str(subtotal), str(tax_total), str(grand), status, apr_id, actor_id, utc_now_iso(), rfq_id),
             )
             for p in parsed:
                 self.db.execute(
@@ -300,6 +306,11 @@ class ProcurementService:
                 "UPDATE proc_requisitions SET status = 'converted' WHERE tenant_id = ? AND id = ?",
                 (tenant_id, req_id),
             )
+        elif req_row["status"] == "converted":  # an order for it was cancelled or refused, so it can be bought again
+            self.db.execute(
+                "UPDATE proc_requisitions SET status = CASE WHEN decided_at IS NULL THEN 'open' ELSE 'approved' END WHERE tenant_id = ? AND id = ?",
+                (tenant_id, req_id),
+            )
 
     def get_po(self, tenant_id: str, po_id: str) -> Dict[str, Any]:
         row = self.db.fetchone("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND id = ?", (tenant_id, po_id))
@@ -318,6 +329,7 @@ class ProcurementService:
             if any(to_decimal(ln["received_qty"]) > 0 for ln in po["lines"]):
                 raise ValueError(f"Goods have already come in on {po['po_no']}. Record a return instead")
             self.db.execute("UPDATE proc_purchase_orders SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", (tenant_id, po_id))
+            self._refresh_requisitions_of(tenant_id, po_id)
             self.audit.log(tenant_id, actor_id, "procurement.po_cancelled", "purchase_order", po_id, old_values={"status": po["status"]}, new_values={"status": "cancelled", "reason": reason})
         return self.get_po(tenant_id, po_id)
 
@@ -335,7 +347,8 @@ class ProcurementService:
             )
             if bought:
                 raise ValueError(f"{req['req_no']} is already ordered on {bought['po_no']}. Cancel that order first")
-            self.db.execute("UPDATE proc_requisitions SET status = 'rejected' WHERE tenant_id = ? AND id = ?", (tenant_id, req_id))
+            self._set_decision(tenant_id, req_id, "rejected", actor_id, reason)
+            self._drop_approval(tenant_id, req)
             self.audit.log(tenant_id, actor_id, "procurement.requisition_cancelled", "requisition", req_id, old_values={"status": req["status"]}, new_values={"status": "rejected", "reason": reason})
         return self.get_requisition(tenant_id, req_id)
 
@@ -569,15 +582,19 @@ class ProcurementService:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (lcid, tenant_id, company_id, grn_id, str(round_money(freight_cost)), str(round_money(customs_duty)), str(round_money(insurance_cost)), str(round_money(other_charges)), str(total), hs_code, lc_reference, utc_now_iso()),
             )
+            on_stock = Decimal("0.00")
             for a in allocations:
                 if a["allocated_cost"] > 0 and hasattr(self.inventory, "apply_landed_cost_to_stock"):
-                    self.inventory.apply_landed_cost_to_stock(  # type: ignore[attr-defined]
+                    added = self.inventory.apply_landed_cost_to_stock(  # type: ignore[attr-defined]
                         tenant_id, company_id, a["item_id"], grn["warehouse_id"],
                         a["allocated_cost"], a["qty_received"], grn_id, lcid, actor_id=actor_id,
                     )
+                    on_stock += to_decimal(added["total_value"])
+            # Goods already sold can't carry the cost any more, so their share is a cost of sales
+            shares = [("1200", on_stock, ""), ("5000", total - on_stock, ", goods already sold")]
             bill = self.finance.create_ap_bill(
                 tenant_id, company_id, lc_vendor_id, vnd_name,
-                [{"description": f"Landed Cost Allocation for GRN {grn['grn_no']}", "qty": 1, "unit_cost": float(total), "tax_rate": 0.0, "account_code": "1200"}],
+                [{"description": f"Landed Cost Allocation for GRN {grn['grn_no']}{what}", "qty": 1, "unit_cost": float(cost), "tax_rate": 0.0, "account_code": code} for code, cost, what in shares if cost > 0],
                 vendor_invoice_no=lc_reference or f"LC-{grn['grn_no']}",
                 ref_type="landed_cost", ref_id=lcid, actor_id=actor_id,
             )

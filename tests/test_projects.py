@@ -377,6 +377,81 @@ class TestProfit(ProjectsCase):
         self.assertTrue(self.fin.trial_balance(*self.ctx)["balanced"])
 
 
+class TestFromSales(ProjectsCase):
+    """An order or quote done as a project is billed once, by the project."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.item = self.inv.create_item(*self.ctx, sku="PUMP", name="Pump set", selling_price=1000, standard_cost=600)["id"]
+        self.inv.record_stock_movement(*self.ctx, item_id=self.item, warehouse_id=self.main, qty_delta=10, unit_cost=600, movement_type="opening")
+        self.lines = [{"item_id": self.item, "qty": 2, "unit_price": 1000, "tax_rate": 12}]
+
+    def order(self):
+        return self.sales.create_sales_order(*self.ctx, self.customer, self.lines, warehouse_id=self.main)
+
+    def start(self, kind, source, **kw):
+        return self.svc.create_project(*self.ctx, {"name": "Job", "billing_method": "fixed", "start_date": "2027-01-04", "source_kind": kind, "source_id": source, **kw}, self.user)
+
+    def free(self):
+        return self.inv.get_stock_balance(*self.ctx, self.item, self.main)["available"]
+
+    def test_an_order_is_billed_only_by_its_project(self) -> None:
+        order = self.order()
+        self.assertEqual(self.free(), 8)
+        p = self.start("order", order["id"])
+        self.assertEqual((p["customer_id"], p["contract_value"], p["tax_rate"], p["source_no"]), (self.customer, 2000, 12, order["order_no"]))
+        self.assertEqual(self.free(), 10)
+        self.assertEqual(self.svc.sales_source(*self.ctx, "order", order["id"])["project_id"], p["id"])
+        with self.assertRaisesRegex(ValueError, "billed as a project"):
+            self.sales.deliver_and_invoice(*self.ctx, order["id"], self.main)
+        with self.assertRaisesRegex(ValueError, "Cancel the project first"):
+            self.sales.cancel_sales_order(*self.ctx, order["id"])
+        with self.assertRaisesRegex(ValueError, "already being done"):
+            self.start("order", order["id"])
+        self.svc.set_project_status(*self.ctx, p["id"], {"status": "active"}, self.user)
+        self.svc.create_invoice(*self.ctx, p["id"], {"contract_percent": 100}, self.user)
+        with self.assertRaisesRegex(ValueError, "has invoices"):
+            self.svc.set_project_status(*self.ctx, p["id"], {"status": "cancelled"}, self.user)
+
+    def test_a_billed_or_cancelled_order_cannot_become_a_project(self) -> None:
+        sent, gone = self.order(), self.order()
+        self.sales.deliver_and_invoice(*self.ctx, sent["id"], self.main, quantities={sent["lines"][0]["id"]: 1})
+        self.sales.cancel_sales_order(*self.ctx, gone["id"])
+        for order, why in ((sent, "delivered and billed"), (gone, "is cancelled")):
+            with self.assertRaisesRegex(ValueError, why):
+                self.start("order", order["id"])
+        self.assertEqual(self.svc.list_projects(*self.ctx), [])
+
+    def test_cancelling_the_project_opens_the_order_again(self) -> None:
+        order = self.order()
+        p = self.start("order", order["id"])
+        self.svc.set_project_status(*self.ctx, p["id"], {"status": "cancelled"}, self.user)
+        self.sales.deliver_and_invoice(*self.ctx, order["id"], self.main)
+        with self.assertRaisesRegex(ValueError, "delivered and billed"):
+            self.svc.set_project_status(*self.ctx, p["id"], {"status": "active"}, self.user)
+
+    def test_a_quote_becomes_a_project_or_an_order_but_not_both(self) -> None:
+        quote = self.sales.create_quotation(*self.ctx, self.customer, self.lines, discount_pct=10)
+        p = self.start("quote", quote["id"])
+        self.assertEqual(p["contract_value"], 1800)  # after the discount
+        with self.assertRaisesRegex(ValueError, "billed as a project"):
+            self.sales.convert_quotation(*self.ctx, quote["id"])
+        with self.assertRaisesRegex(ValueError, "customer stays"):
+            self.svc.update_project(*self.ctx, p["id"], {"billing_method": "non_billable"}, self.user)
+        self.svc.set_project_status(*self.ctx, p["id"], {"status": "cancelled"}, self.user)
+        self.sales.convert_quotation(*self.ctx, quote["id"])
+        with self.assertRaisesRegex(ValueError, "already has a sales order"):
+            self.start("quote", quote["id"])
+
+    def test_items_with_different_gst_need_a_choice(self) -> None:
+        self.lines.append({**self.lines[0], "tax_rate": 18})
+        order = self.order()
+        with self.assertRaisesRegex(ValueError, "different GST rates"):
+            self.start("order", order["id"])
+        self.assertEqual(self.sales.get_sales_order(self.tid, order["id"])["status"], "confirmed")  # nothing half done
+        self.assertEqual(self.start("order", order["id"], tax_rate=18)["tax_rate"], 18)
+
+
 class FakeHR:
     def __init__(self) -> None:
         self.cost = 250
@@ -412,6 +487,16 @@ class TestAccess(ProjectsCase):
     def call(self, token, method, path, body=None):
         status, _, raw = self.app.handle_api(method, "/api/v1/projects" + path, {}, {"Authorization": f"Bearer {token}"}, body)
         return status, json.loads(raw)
+
+    def test_taking_an_order_needs_the_right_to_change_sales(self) -> None:
+        self.app.auth.create_user(self.tid, "p@x.in", "Planner", "Password1", ["ProjectManager"])
+        token = self.app.auth.authenticate(self.tid, "p@x.in", "Password1")["access_token"]
+        self.assertEqual(self.call(token, "POST", "/projects", {"source_kind": "order", "source_id": "x"})[0], 403)
+        self.assertEqual(self.call(token, "GET", "/sales-source")[0], 403)
+
+    def test_a_manager_without_a_timesheet_sees_nobody_elses(self) -> None:
+        week = self.svc.get_week(*self.ctx, None, None, self.user, True)
+        self.assertEqual((week["person"], week["lines"]), (None, []))
 
     def test_team_members_see_plans_but_no_money(self) -> None:
         self.svc.setup(*self.ctx, self.user)

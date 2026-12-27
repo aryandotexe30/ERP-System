@@ -79,33 +79,43 @@ export async function pricesTab(view) {
   const { requests, suppliers, items } = await view.get("/portals/prices");
   const buys = can("procurement.write");
   const add = buys && button("Ask for prices", "ask", {}, "primary");
+  const { request, id: wanted } = view.query;
   const answered = (r) => r.asked.filter((a) => a.status !== "invited").length;
   view.show(html`${card("Price requests", table([
     ["Request", (r) => html`${button(r.rfq_no, "open", { id: r.id })}<span class="sub">${r.title}</span>`], ["Items", (r) => r.items.map((i) => html`<div>${qty(i.qty)} ${i.uom} ${i.name}</div>`)], ["Answers", (r) => (r.asked.length ? `${answered(r)} of ${r.asked.length}` : `${r.prices.length}`), "num"],
     ["Answer by", (r) => date(r.reply_by) || "–"], ["State", (r) => badge(r.status === "awarded" ? "completed" : r.status === "closed" ? "closed" : "open", r.status === "awarded" ? "Supplier chosen" : r.status)],
   ], requests, { empty: empty("Ask several suppliers for a price at once. They answer on their portal, and you compare the totals side by side.", add, "truck"), search: "Find a request" }), { actions: requests.length > 0 && add })}`);
   view.actions = {
-    open: ({ id }) => view.go(priceScreen, { id }),
-    ask: () => openForm({
-      title: "Ask suppliers for prices", submit: "Send request",
-      fields: [{ name: "title", label: "What is it for", required: true, placeholder: "Stock for next month", wide: true }, { name: "reply_by", label: "Answer by", type: "date" }, { heading: "Ask these suppliers" },
-        ...suppliers.map((s, i) => ({ name: `s${i}`, label: s.has_login ? s.name : `${s.name} (no portal login yet)`, type: "checkbox" })),
-        { name: "items", label: "Items", rows: [{ name: "item_id", label: "Item", type: "select", required: true, lead: true, options: items.map((i) => [i.id, `${i.name} (${i.uom})`]) }, { name: "qty", label: "Quantity", type: "number", required: true }, { name: "note", label: "Note" }] }],
-      onSubmit: async (d) => {
-        const { id } = await view.post("/portals/prices", { title: d.title, reply_by: d.reply_by, items: d.items, vendor_ids: suppliers.filter((_, i) => d[`s${i}`]).map((s) => s.id) });
-        await view.go(priceScreen, { id });
-      },
-    }),
+    open: ({ id = wanted }) => view.go(priceScreen, { id }),
+    /** With ?request=, everything still to buy for an approved purchase request is filled in. */
+    ask: async () => {
+      const from = request && (await view.api("/api/v1/procurement/requisitions")).requisitions.find((r) => r.id === request);
+      return askForm(from);
+    },
   };
+  const askForm = (from) => openForm({
+    title: "Ask suppliers for prices", submit: "Send request", note: from && `For purchase request ${from.req_no}`, values: from ? { title: from.note || from.req_no, items: from.items.filter((i) => i.left > 0).map((i) => ({ item_id: i.item_id, qty: i.left, note: i.note })) } : {},
+    fields: [{ name: "title", label: "What is it for", required: true, placeholder: "Stock for next month", wide: true }, { name: "reply_by", label: "Answer by", type: "date" }, { heading: "Ask these suppliers" },
+      ...suppliers.map((s, i) => ({ name: `s${i}`, label: s.has_login ? s.name : `${s.name} (no portal login yet)`, type: "checkbox" })),
+      { name: "items", label: "Items", rows: [{ name: "item_id", label: "Item", type: "select", required: true, lead: true, options: items.map((i) => [i.id, `${i.name} (${i.uom})`]) }, { name: "qty", label: "Quantity", type: "number", required: true }, { name: "note", label: "Note" }] }],
+    onSubmit: async (d) => {
+      const { id } = await view.post("/portals/prices", { title: d.title, reply_by: d.reply_by, items: d.items, requisition_id: from?.id, vendor_ids: suppliers.filter((_, i) => d[`s${i}`]).map((s) => s.id) });
+      await view.go(priceScreen, { id });
+    },
+  });
 }
 
 async function priceScreen(view, { id }) {
   const r = (await view.get("/portals/prices")).requests.find((x) => x.id === id);
+  if (!r) throw new Error("Price request not found.");
   const open = r.status === "open" && can("procurement.write");
   const best = Math.min(...r.prices.map((p) => p.landed_total));
   const silent = r.asked.filter((a) => !r.prices.some((p) => p.vendor_id === a.vendor_id));
   view.show(html`<section class="card"><div class="card-head"><div><h3>${r.rfq_no} · ${r.title}</h3><p>${r.items.map((i) => `${qty(i.qty)} ${i.uom} ${i.name}`).join(", ")}${r.reply_by && `. Answer by ${date(r.reply_by)}`}</p></div>
-      <div class="actions">${button("All requests", "back")}${open && button("Close without choosing", "close")}</div></div>
+      <div class="actions">${button("All requests", "back")}${open && button("Close without choosing", "close")}
+        ${r.requisition && html`<a class="btn sm" href="#/procurement/requests?do=open&id=${r.requisition.id}">Purchase request ${r.requisition.req_no}</a>`}
+        ${r.order && html`<a class="btn sm" href="#/procurement/orders?q=${r.order.po_no}">Order ${r.order.po_no}</a>`}
+        ${r.status === "awarded" && !r.order && r.lines.length > 0 && can("procurement.write") && html`<a class="btn sm btn-primary" href="#/procurement/orders?do=fromPrices&rfq=${r.id}">Make the purchase order</a>`}</div></div>
     ${table([
       ["Supplier", (p) => html`${p.vendor_name}${p.vendor_id === r.awarded_vendor_id && html` ${badge("completed", "Chosen")}`}<span class="sub">${p.notes}</span>`], ["Price", (p) => money(p.price), "num"], ["Freight", (p) => money(p.freight), "num"],
       ["Total", (p) => html`<b>${money(p.landed_total)}</b>${p.landed_total === best && r.prices.length > 1 && html`<span class="sub">Lowest</span>`}`, "num"], ["Delivers in", (p) => `${p.lead_time_days} days`, "num"], ["", (p) => open && button("Choose", "choose", { vendor_id: p.vendor_id }), "do"],
@@ -116,7 +126,7 @@ async function priceScreen(view, { id }) {
     close: () => confirmAction("Close this request?", "Suppliers can no longer answer it.", "Close", () => view.post(`/portals/prices/${id}/decide`, { decision: "closed" }).then(view.reload)),
     choose: ({ vendor_id }) => {
       const p = r.prices.find((x) => x.vendor_id === vendor_id);
-      confirmAction(`Choose ${p.vendor_name}?`, `${money(p.landed_total)} with freight, in ${p.lead_time_days} days. The others will see that the request is closed. Then make the purchase order under Purchases.`, "Choose", () => view.post(`/portals/prices/${id}/decide`, { decision: "awarded", vendor_id }).then(view.reload));
+      confirmAction(`Choose ${p.vendor_name}?`, `${money(p.landed_total)} with freight, in ${p.lead_time_days} days. The others will see that the request is closed. Then make the purchase order from here.`, "Choose", () => view.post(`/portals/prices/${id}/decide`, { decision: "awarded", vendor_id }).then(view.reload));
     },
   };
 }

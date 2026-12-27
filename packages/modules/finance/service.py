@@ -517,12 +517,12 @@ class FinanceService(FinanceContract):
     def list_ar_invoices(self, tenant_id: str, company_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
         if status:
             rows = self.db.fetchall(
-                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? AND status = ? ORDER BY created_at DESC",
+                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? AND status = ? ORDER BY issue_date DESC, created_at DESC",
                 (tenant_id, company_id, status),
             )
         else:
             rows = self.db.fetchall(
-                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC",
+                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? ORDER BY issue_date DESC, created_at DESC",
                 (tenant_id, company_id),
             )
         for r in rows:
@@ -676,7 +676,7 @@ class FinanceService(FinanceContract):
 
     def list_ap_bills(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall(
-            "SELECT * FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC",
+            "SELECT * FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? ORDER BY bill_date DESC, created_at DESC",
             (tenant_id, company_id),
         )
         for r in rows:

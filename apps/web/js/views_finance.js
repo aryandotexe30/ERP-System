@@ -84,7 +84,7 @@ function checkLines(lines, price) {
   if (!lines.length || lines.some((l) => !(Number(l.qty) > 0) || !(Number(l[price]) > 0))) throw new Error("Add at least one line, with quantity and rate above zero.");
 }
 
-async function invoiceForm(view) {
+async function invoiceForm(view, invoices) {
   const { customers } = await view.api("/api/v1/sales/customers");
   if (!customers.length) throw new Error("Add a customer in Sales first.");
   openForm({
@@ -95,6 +95,8 @@ async function invoiceForm(view) {
     onSubmit: async (d) => {
       checkLines(d.lines, "unit_price");
       const c = customers.find((x) => x.id === d.customer_id);
+      const last = invoices.filter((i) => i.invoice_type === "tax_invoice" && i.status !== "cancelled").map((i) => i.issue_date).sort().pop();
+      if (last && d.issue_date < last) throw new Error(`Your last invoice is dated ${date(last)}. Invoice numbers must run in date order, so use that date or later.`);
       const inv = await view.post("/ar/invoices", { ...d, customer_name: c.name, customer_gstin: c.gstin, place_of_supply: c.state_code, company_state: state.bootstrap.company.state_code });
       view.toast(`${inv.invoice_no} created`);
       view.reload();
@@ -180,11 +182,11 @@ async function invoicesTab(view) {
   view.actions = {
     pay: ({ id }) => payInvoice(view, invoices.find((i) => i.id === id)),
     use: ({ id }) => creditForm(view, invoices.find((i) => i.id === id), invoices),
-    create: () => invoiceForm(view),
+    create: () => invoiceForm(view, invoices),
   };
 }
 
-const MATCH = { "3way_matched": ["matched", "Matches order and receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
+const MATCH = { "3way_matched": ["matched", "Matches receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
 async function billsTab(view) {
   const { bills } = await view.get("/ap/bills");
   view.show(card("Bills from suppliers", table([
