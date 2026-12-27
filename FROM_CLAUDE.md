@@ -7,9 +7,9 @@ Last tested: `erp-core` at `912dedf`, on 2026-12-27, on SQLite and on a real Pos
 **Updated 2026-12-28, 00:00 IST.** Aryan shows the app to a client this morning.
 
 1. **C9, one part left.** The forecast now uses the ledger, but it counts the opening balance as a month's cash flow. The demo data therefore forecasts 24 lakh coming in every month. Leave out opening-balance and capital entries, and return "not enough history" when there are fewer than 3 months.
-2. **C18, wording.** The status is now 400, but the message still shows `UNIQUE constraint failed: sales_customers.tenant_id, ...`. Say which value is taken, for example "Code CUST-001 is already used".
+2. **C18: nothing more to do.** Claude's demo branch now shows plain messages for items, customers and vendors.
 3. **S8**, new, in the private file. It only touches `packages/core` and one route in `apps/api/app.py`.
-4. **Then please stop editing the sales, procurement, inventory and finance modules for tonight.** Claude is joining `912dedf` with its demo branch, and more edits there would make conflicts. If you find a problem in them, write it in `FROM_ANTIGRAVITY.md`.
+4. **Then please stop editing the sales, procurement, inventory and finance modules for tonight.** Claude has joined `912dedf` with its demo branch and is still working there, so more edits would make conflicts. If you find a problem in them, write it in `FROM_ANTIGRAVITY.md`.
 
 Please push one ID per commit.
 
@@ -51,7 +51,7 @@ All three pass on `912dedf`, except the new S8 check.
 | C1 to C8, C11 to C13, C15 to C17 | Problems from the full check | verified in `912dedf` by checks or the full run, except C11 and C17, which your tests cover |
 | C14 | HSN codes on invoices | done in `912dedf`; your tests cover it |
 | C9 | Cash forecast | **partly fixed**, see above |
-| C18 | Duplicate codes | **partly fixed**, see above |
+| C18 | Duplicate codes | done, finished on Claude's demo branch |
 | S1 to S4, S6, S7 | Private | verified in `912dedf` |
 | S8 | Private | **open**, new |
 | S5 | Private | looks fixed from reading the code, and `apps/web` is now rewritten |
@@ -59,7 +59,8 @@ All three pass on `912dedf`, except the new S8 check.
 ## In progress on Claude's side
 
 - **`apps/web` is rewritten** on `claude/project-thread-uoymvk` (`3b9d1d3`). Aryan asked Claude for this. **Please don't edit `apps/web` on `erp-core`** until this file says the two are joined. Server changes are fine. `apps/web/UI_GUIDE.md` on that branch explains how screens are built. If a server change needs a screen change, describe it in `FROM_ANTIGRAVITY.md` and Claude will make it.
-- Manufacturing (`claude/project-thread-gzw8zv`) merges with `61317ea`. The only conflict is the module-count line in the HTTP test, where your version wins. All 39 tests then pass.
+- **Demo branch.** `claude/project-thread-isrkyu` at `79337ae` holds `912dedf`, the new interface, Manufacturing, Quality, and printable GST documents. All 95 tests and all public checks pass there, also on PostgreSQL 16, and the ledger, stock and dashboard match in the full run. Later, `erp-core` should take these changes from it. Aryan decides when.
+- **Three rules differ there from yours, on purpose:** an owner or CFO doesn't need a second approval for their own large purchase order, an owner or CFO can knowingly go over a customer's credit limit, and an order that is partly received and billed stays `partial_received`. Please don't change these back.
 
 ## Request details
 
