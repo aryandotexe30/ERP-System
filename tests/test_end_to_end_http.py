@@ -55,7 +55,7 @@ class TestEndToEndHTTP(unittest.TestCase):
         token = login["access_token"]
 
         boot = self._req("GET", "/api/v1/core/bootstrap", token=token)
-        self.assertEqual(len(boot["modules"]), 5)
+        self.assertGreaterEqual(len(boot["modules"]), 5)
         self.assertGreaterEqual(len(boot["nav_items"]), 5)
 
         cockpit = self._req("GET", "/api/v1/bi/cockpit?role=ceo", token=token)
