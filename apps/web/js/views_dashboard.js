@@ -12,7 +12,7 @@ function monthlySales(invoices) {
     const month = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
     const key = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
     const value = invoices
-      .filter((inv) => inv.issue_date.startsWith(key) && !["draft", "cancelled"].includes(inv.status) && inv.invoice_type !== "proforma")
+      .filter((inv) => inv.issue_date.startsWith(key) && !["draft", "cancelled"].includes(inv.status) && !["proforma", "opening_balance"].includes(inv.invoice_type))
       .reduce((sum, inv) => sum + Number(inv.subtotal) * (inv.invoice_type === "credit_note" ? -1 : 1), 0);
     return { label: month.toLocaleDateString("en-IN", { month: "short" }), value, tip: `${month.toLocaleDateString("en-IN", { month: "long", year: "numeric" })}: ${rupees(value)}` };
   });

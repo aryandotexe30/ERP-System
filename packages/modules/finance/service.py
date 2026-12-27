@@ -347,7 +347,7 @@ class FinanceService(FinanceContract):
         grand_total = subtotal + tax_total
 
         inv_id = new_id("inv")
-        prefix = "CN" if invoice_type == "credit_note" else "INV"
+        prefix = {"credit_note": "CN", "opening_balance": "OB"}.get(invoice_type, "INV")
         irn: Optional[str] = None
         irn_status = "pending_irp" if invoice_type in ("tax_invoice", "credit_note", "debit_note") else "not_applicable"
         now = utc_now_iso()
@@ -619,7 +619,7 @@ class FinanceService(FinanceContract):
         bill_id = new_id("bill")
         now = utc_now_iso()
         is_dn = bill_type == "debit_note"
-        prefix = "DN" if is_dn else "BILL"
+        prefix = {"debit_note": "DN", "opening_balance": "OBB"}.get(bill_type, "BILL")
 
         with self.db.transaction(tenant_id):
             bill_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
@@ -1018,7 +1018,7 @@ class FinanceService(FinanceContract):
         out_igst = Decimal("0")
         out_taxable = Decimal("0")
         for r in ar:
-            if r["invoice_type"] == "proforma":
+            if r["invoice_type"] in ("proforma", "opening_balance"):
                 continue
             sign = Decimal("-1") if r["invoice_type"] == "credit_note" else Decimal("1")
             out_taxable += sign * to_decimal(r["subtotal"])
@@ -1030,6 +1030,8 @@ class FinanceService(FinanceContract):
         in_taxable = Decimal("0")
         tds_total = Decimal("0")
         for b in ap:
+            if b.get("bill_type") == "opening_balance":
+                continue
             sign = Decimal("-1") if b.get("bill_type") == "debit_note" else Decimal("1")
             in_tax += sign * to_decimal(b["tax_total"])
             in_taxable += sign * to_decimal(b["subtotal"])
