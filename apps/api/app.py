@@ -98,7 +98,14 @@ class ERPApplication:
                 raise HTTPError(401, str(exc))
             if not res:
                 raise HTTPError(401, "Invalid credentials")
+            res["must_change_password"] = bool(res["user"].get("must_change_password"))
             return res
+
+        @r.post("/api/v1/auth/change-password", tags=["Auth"])
+        def change_password(req: Request) -> Any:
+            user = req.require_user()
+            d = req.json_dict()
+            return self.auth.change_password(req.tenant_id, user["id"], d.get("old_password", ""), d.get("new_password", ""))
 
         @r.get("/api/v1/core/bootstrap", tags=["Core"])
         def bootstrap(req: Request) -> Any:
@@ -138,6 +145,11 @@ class ERPApplication:
         @r.get("/api/v1/core/roles", permission="core.read", tags=["Core"])
         def list_roles(req: Request) -> Any:
             return {"roles": self.auth.list_roles(req.tenant_id)}
+
+        @r.post("/api/v1/core/roles", permission="core.admin", tags=["Core"])
+        def create_role(req: Request) -> Any:
+            d = req.json_dict()
+            return self.auth.create_role(req.tenant_id, d["name"], d.get("permissions", []), d.get("description", ""))
 
         @r.get("/api/v1/core/companies", permission="core.read", tags=["Core"])
         def list_companies(req: Request) -> Any:
@@ -227,8 +239,10 @@ class ERPApplication:
         def cp_export(req: Request) -> Any:
             return self.control_plane.export_tenant(req.tenant_id)
 
-    def seed_demo_data(self) -> Dict[str, Any]:
+    def seed_demo_data(self, allow_demo: bool = False) -> Dict[str, Any]:
         """Populate realistic MSME demo data idempotently across all modules."""
+        if self.config.is_saas and not allow_demo:
+            raise RuntimeError("Demo seeding is disabled in Cloud SaaS mode unless explicitly enabled")
         tenant = self.tenancy.ensure_default_tenant()
         tid = tenant["id"]
         company = self.tenancy.ensure_default_company(tid)
@@ -239,9 +253,11 @@ class ERPApplication:
         if existing_admin:
             return {"status": "already_seeded", "tenant_id": tid, "company_id": cid}
 
-        admin = self.auth.create_user(tid, "admin@msme-erp.local", "Aryan Banerjee", "Admin@1234", roles=["Admin"], department="Executive")
-        self.auth.create_user(tid, "cfo@msme-erp.local", "Priya Sharma", "Demo@1234", roles=["CFO"], department="Finance")
-        self.auth.create_user(tid, "sales@msme-erp.local", "Rahul Verma", "Demo@1234", roles=["SalesManager"], department="Sales")
+        demo_admin_pw = os.environ.get("ERP_DEMO_ADMIN_PASSWORD", "Admin@1234")
+        demo_user_pw = os.environ.get("ERP_DEMO_USER_PASSWORD", "Demo@1234")
+        admin = self.auth.create_user(tid, "admin@msme-erp.local", "Aryan Banerjee", demo_admin_pw, roles=["Admin"], department="Executive", must_change_password=True)
+        self.auth.create_user(tid, "cfo@msme-erp.local", "Priya Sharma", demo_user_pw, roles=["CFO"], department="Finance", must_change_password=True)
+        self.auth.create_user(tid, "sales@msme-erp.local", "Rahul Verma", demo_user_pw, roles=["SalesManager"], department="Sales", must_change_password=True)
 
         fin = self.services["finance"]
         inv = self.services["inventory"]
@@ -371,8 +387,17 @@ class ERPApplication:
 
         if route.require_auth and not user:
             return json_response({"error": "Authentication required"}, 401)
-        if route.permission and user and not self.auth.has_permission(tenant_id, user["id"], route.permission):
-            return json_response({"error": f"Forbidden: missing permission '{route.permission}'"}, 403)
+        if route.module_id:
+            tenant = self.tenancy.get_tenant(tenant_id)
+            t_mods = tenant.get("enabled_modules") if tenant else None
+            if not self.licensing.is_module_enabled(tenant_id, route.module_id, t_mods):
+                return json_response({"error": f"Forbidden: module '{route.module_id}' is disabled for tenant"}, 403)
+        if route.permission and user:
+            if not self.auth.has_permission(tenant_id, user["id"], route.permission):
+                return json_response({"error": f"Forbidden: missing permission '{route.permission}'"}, 403)
+            key_scopes = user.get("api_key_scopes")
+            if key_scopes is not None and not self.auth.scopes_allow(key_scopes, route.permission):
+                return json_response({"error": f"Forbidden: API key scope does not permit '{route.permission}'"}, 403)
 
         req = Request(
             method=method.upper(),

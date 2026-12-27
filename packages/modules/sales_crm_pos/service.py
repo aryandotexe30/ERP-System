@@ -128,11 +128,16 @@ class SalesCRMPOSService:
     def set_price_rule(self, tenant_id: str, company_id: str, tier: str, item_id: str, unit_price: float, min_qty: float = 1.0, discount_pct: float = 0.0) -> Dict[str, Any]:
         pid = new_id("prc")
         self.db.execute(
-            "INSERT OR REPLACE INTO sales_price_lists (id, tenant_id, company_id, tier, item_id, min_qty, unit_price, discount_pct) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sales_price_lists (id, tenant_id, company_id, tier, item_id, min_qty, unit_price, discount_pct) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(tenant_id, company_id, tier, item_id, min_qty) DO UPDATE SET "
+            "unit_price = excluded.unit_price, discount_pct = excluded.discount_pct",
             (pid, tenant_id, company_id, tier, item_id, min_qty, str(round_money(unit_price)), discount_pct),
         )
-        row = self.db.fetchone("SELECT * FROM sales_price_lists WHERE id = ?", (pid,))
+        row = self.db.fetchone(
+            "SELECT * FROM sales_price_lists WHERE tenant_id = ? AND company_id = ? AND tier = ? AND item_id = ? AND min_qty = ?",
+            (tenant_id, company_id, tier, item_id, min_qty),
+        )
         assert row is not None
         return row
 
@@ -265,6 +270,7 @@ class SalesCRMPOSService:
         carrier: str = "",
         tracking_no: str = "",
         actor_id: str = "system",
+        batch_map: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         with self.db.transaction(tenant_id):
             so = self.get_sales_order(tenant_id, order_id)
@@ -280,9 +286,23 @@ class SalesCRMPOSService:
                     continue
                 if ln.get("reservation_id"):
                     self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+                chosen_batch = (batch_map or {}).get(ln["item_id"])
+                if not chosen_batch:
+                    it_rec = self.inventory.get_item(tenant_id, ln["item_id"])
+                    if it_rec and int(it_rec.get("track_batch") or 0) == 1:
+                        active_b = self.db.fetchone(
+                            "SELECT b.batch_no FROM inv_batches b "
+                            "JOIN inv_stock_ledger l ON l.tenant_id = b.tenant_id AND l.item_id = b.item_id AND l.batch_no = b.batch_no "
+                            "WHERE b.tenant_id = ? AND b.item_id = ? AND b.status = 'active' AND l.warehouse_id = ? "
+                            "GROUP BY b.batch_no, b.expiry_date HAVING SUM(CAST(l.qty_delta AS REAL)) >= ? "
+                            "ORDER BY CASE WHEN b.expiry_date IS NULL THEN 1 ELSE 0 END, b.expiry_date ASC LIMIT 1",
+                            (tenant_id, ln["item_id"], warehouse_id, float(remaining)),
+                        )
+                        if active_b:
+                            chosen_batch = str(active_b["batch_no"])
                 mv = self.inventory.record_stock_movement(
                     tenant_id, company_id, ln["item_id"], warehouse_id, -float(remaining),
-                    movement_type="sale", ref_type="delivery", ref_id=did, actor_id=actor_id,
+                    movement_type="sale", batch_no=chosen_batch, ref_type="delivery", ref_id=did, actor_id=actor_id,
                 )
                 total_cogs += abs(to_decimal(mv["total_value"]))
                 self.db.execute(

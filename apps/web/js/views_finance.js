@@ -1,4 +1,4 @@
-import { api, fmtMoney } from "./api.js";
+import { api, escapeHtml, fmtMoney } from "./api.js";
 
 export async function renderFinance(root) {
   const [stmts, ar, ap, gst, journals] = await Promise.all([
@@ -24,7 +24,7 @@ export async function renderFinance(root) {
         <div class="table-wrap"><table>
           <thead><tr><th>Invoice</th><th>Customer</th><th>Total</th><th>Due</th><th>Status</th></tr></thead>
           <tbody>
-            ${ar.invoices.map((i) => `<tr><td>${i.invoice_no}</td><td>${i.customer_name}</td><td>${fmtMoney(i.grand_total)}</td><td>${fmtMoney(i.balance_due)}</td><td><span class="badge badge-info">${i.status}</span></td></tr>`).join("")}
+            ${ar.invoices.map((i) => `<tr><td>${escapeHtml(i.invoice_no)}</td><td>${escapeHtml(i.customer_name)}</td><td>${fmtMoney(i.grand_total)}</td><td>${fmtMoney(i.balance_due)}</td><td><span class="badge badge-info">${escapeHtml(i.status)}</span></td></tr>`).join("")}
           </tbody>
         </table></div>
       </div>
@@ -34,7 +34,7 @@ export async function renderFinance(root) {
         <div class="table-wrap"><table>
           <thead><tr><th>Bill</th><th>Vendor</th><th>Match</th><th>Total</th><th>Status</th></tr></thead>
           <tbody>
-            ${ap.bills.map((b) => `<tr><td>${b.bill_no}</td><td>${b.vendor_name}</td><td>${b.match_status}</td><td>${fmtMoney(b.grand_total)}</td><td><span class="badge badge-warn">${b.status}</span></td></tr>`).join("")}
+            ${ap.bills.map((b) => `<tr><td>${escapeHtml(b.bill_no)}</td><td>${escapeHtml(b.vendor_name)}</td><td>${escapeHtml(b.match_status)}</td><td>${fmtMoney(b.grand_total)}</td><td><span class="badge badge-warn">${escapeHtml(b.status)}</span></td></tr>`).join("")}
           </tbody>
         </table></div>
       </div>
@@ -45,7 +45,7 @@ export async function renderFinance(root) {
       <div class="table-wrap"><table>
         <thead><tr><th>Journal No</th><th>Date</th><th>Description</th><th>Debit</th><th>Credit</th></tr></thead>
         <tbody>
-          ${journals.journals.map((j) => `<tr><td>${j.journal_no}</td><td>${j.entry_date}</td><td>${j.description}</td><td>${fmtMoney(j.total_debit)}</td><td>${fmtMoney(j.total_credit)}</td></tr>`).join("")}
+          ${journals.journals.map((j) => `<tr><td>${escapeHtml(j.journal_no)}</td><td>${escapeHtml(j.entry_date)}</td><td>${escapeHtml(j.description)}</td><td>${fmtMoney(j.total_debit)}</td><td>${fmtMoney(j.total_credit)}</td></tr>`).join("")}
         </tbody>
       </table></div>
     </div>

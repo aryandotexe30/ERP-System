@@ -187,5 +187,13 @@ INVENTORY_MIGRATIONS: List[Tuple[str, str]] = [
             created_at TEXT NOT NULL
         );
         """,
-    )
+    ),
+    (
+        "inv_002_layers_and_seq",
+        """
+        ALTER TABLE inv_stock_ledger ADD COLUMN remaining_qty TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE inv_stock_ledger ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+        UPDATE inv_stock_ledger SET remaining_qty = qty_delta WHERE CAST(qty_delta AS REAL) > 0;
+        """,
+    ),
 ]

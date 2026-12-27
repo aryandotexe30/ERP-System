@@ -1,4 +1,4 @@
-import { api, toast } from "./api.js";
+import { api, escapeHtml, toast } from "./api.js";
 
 export async function renderAdmin(root) {
   const [cp, audit, approvals] = await Promise.all([
@@ -9,9 +9,9 @@ export async function renderAdmin(root) {
 
   root.innerHTML = `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Deployment Mode</div><div class="kpi-value">${cp.diagnostics.deployment_mode.toUpperCase()}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Database Backend</div><div class="kpi-value">${cp.diagnostics.db_backend.toUpperCase()}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Storage Adapter</div><div class="kpi-value">${cp.diagnostics.storage_backend.toUpperCase()}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Deployment Mode</div><div class="kpi-value">${escapeHtml(cp.diagnostics.deployment_mode.toUpperCase())}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Database Backend</div><div class="kpi-value">${escapeHtml(cp.diagnostics.db_backend.toUpperCase())}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Storage Adapter</div><div class="kpi-value">${escapeHtml(cp.diagnostics.storage_backend.toUpperCase())}</div></div>
       <div class="kpi-card"><div class="kpi-label">Audit Chain Integrity</div><div class="kpi-value">${audit.integrity.valid ? "VERIFIED" : "BROKEN"}</div></div>
     </div>
 
@@ -30,7 +30,7 @@ export async function renderAdmin(root) {
       <div class="table-wrap"><table>
         <thead><tr><th>Seq</th><th>Action</th><th>Entity</th><th>Hash</th><th>Timestamp</th></tr></thead>
         <tbody>
-          ${audit.logs.slice(0, 20).map((l) => `<tr><td>${l.seq}</td><td>${l.action}</td><td>${l.entity_type}</td><td><code>${l.entry_hash.slice(0, 14)}...</code></td><td>${l.created_at}</td></tr>`).join("")}
+          ${audit.logs.slice(0, 20).map((l) => `<tr><td>${escapeHtml(l.seq)}</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.entity_type)}</td><td><code>${escapeHtml(String(l.entry_hash).slice(0, 14))}...</code></td><td>${escapeHtml(l.created_at)}</td></tr>`).join("")}
         </tbody>
       </table></div>
     </div>

@@ -19,6 +19,7 @@ DEFAULT_COA = [
     ("1010", "Bank Account - Operating", "asset"),
     ("1100", "Accounts Receivable", "asset"),
     ("1200", "Inventory Asset", "asset"),
+    ("1210", "Work in Progress (WIP)", "asset"),
     ("1300", "GST Input Tax Credit", "asset"),
     ("1400", "Fixed Assets - Gross", "asset"),
     ("1410", "Accumulated Depreciation", "asset"),
@@ -37,6 +38,9 @@ DEFAULT_COA = [
     ("4200", "Other Income / Gain on Disposal", "revenue"),
     ("5000", "Cost of Goods Sold", "cogs"),
     ("5100", "Inventory Variance / Shrinkage", "cogs"),
+    ("5200", "Manufacturing Direct Labor", "cogs"),
+    ("5210", "Manufacturing Overhead", "cogs"),
+    ("5220", "Manufacturing Variance", "cogs"),
     ("6000", "Salaries & Wages Expense", "expense"),
     ("6100", "Rent & Utilities Expense", "expense"),
     ("6200", "Depreciation Expense", "expense"),
@@ -95,8 +99,9 @@ class FinanceService(FinanceContract):
                 mapping[code] = aid
         for tcode, tname, country, ttype, rate in DEFAULT_TAX_TEMPLATES:
             self.db.execute(
-                "INSERT OR IGNORE INTO fin_tax_templates (id, tenant_id, company_id, code, name, country, tax_type, rate_pct, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO fin_tax_templates (id, tenant_id, company_id, code, name, country, tax_type, rate_pct, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(tenant_id, company_id, code) DO NOTHING",
                 (new_id("tax"), tenant_id, company_id, tcode, tname, country, ttype, rate, now),
             )
         return mapping
@@ -202,9 +207,9 @@ class FinanceService(FinanceContract):
             raise ValueError(f"Unbalanced journal entry: debits={total_dr} credits={total_cr}")
 
         jid = new_id("jrn")
-        jno = self.custom_fields.next_number(tenant_id, company_id, "JV")
         now = utc_now_iso()
         with self.db.transaction(tenant_id):
+            jno = self.custom_fields.next_number(tenant_id, company_id, "JV")
             self.db.execute(
                 "INSERT INTO fin_journals (id, tenant_id, company_id, journal_no, entry_date, description, ref_type, ref_id, "
                 "currency, fx_rate, total_debit, total_credit, status, auto_reverse_date, posted_by, created_at) "
@@ -343,14 +348,12 @@ class FinanceService(FinanceContract):
 
         inv_id = new_id("inv")
         prefix = "CN" if invoice_type == "credit_note" else "INV"
-        inv_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
-        # Never fabricate a fake IRN locally: a legally valid IRN must be issued by the
-        # government Invoice Registration Portal (IRP) via a GSP integration.
         irn: Optional[str] = None
         irn_status = "pending_irp" if invoice_type in ("tax_invoice", "credit_note", "debit_note") else "not_applicable"
         now = utc_now_iso()
 
         with self.db.transaction(tenant_id):
+            inv_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
             self.db.execute(
                 "INSERT INTO fin_ar_invoices (id, tenant_id, company_id, invoice_no, invoice_type, customer_id, customer_name, "
                 "customer_gstin, company_state, place_of_supply, issue_date, due_date, currency, subtotal, tax_total, "
@@ -613,10 +616,10 @@ class FinanceService(FinanceContract):
         match_status = "3way_matched" if (po_id and grn_id) else ("2way_matched" if po_id else "direct")
 
         bill_id = new_id("bill")
-        bill_no = self.custom_fields.next_number(tenant_id, company_id, "BILL")
         now = utc_now_iso()
 
         with self.db.transaction(tenant_id):
+            bill_no = self.custom_fields.next_number(tenant_id, company_id, "BILL")
             self.db.execute(
                 "INSERT INTO fin_ap_bills (id, tenant_id, company_id, bill_no, vendor_id, vendor_name, vendor_invoice_no, "
                 "po_id, grn_id, match_status, bill_date, due_date, currency, subtotal, tax_total, tds_rate, tds_amount, "
@@ -702,9 +705,9 @@ class FinanceService(FinanceContract):
         pdate = payment_date or today_iso()
         status = "pdc_pending" if payment_mode == "pdc" else "cleared"
         pid = new_id("pay")
-        pno = self.custom_fields.next_number(tenant_id, company_id, "PAY")
 
         with self.db.transaction(tenant_id):
+            pno = self.custom_fields.next_number(tenant_id, company_id, "PAY")
             jrn_id = None
             if status == "cleared":
                 if direction == "inbound":

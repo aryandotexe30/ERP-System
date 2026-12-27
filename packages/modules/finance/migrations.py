@@ -284,4 +284,10 @@ FINANCE_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE fin_ar_invoices ADD COLUMN irp_signed_qr TEXT;
         """,
     ),
+    (
+        "fin_003_unique_journal_no",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_journals_no ON fin_journals(tenant_id, company_id, journal_no);
+        """,
+    ),
 ]

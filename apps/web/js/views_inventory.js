@@ -1,4 +1,4 @@
-import { api, fmtMoney, toast } from "./api.js";
+import { api, escapeHtml, fmtMoney, toast } from "./api.js";
 
 export async function renderInventory(root) {
   const [items, whs] = await Promise.all([api("/api/v1/inventory/items"), api("/api/v1/inventory/warehouses")]);
@@ -12,7 +12,7 @@ export async function renderInventory(root) {
       <div class="table-wrap"><table>
         <thead><tr><th>SKU</th><th>Name</th><th>UOM</th><th>On Hand</th><th>Reserved</th><th>ATP</th><th>Value</th><th>ABC</th></tr></thead>
         <tbody>
-          ${items.items.map((it) => `<tr><td>${it.sku}</td><td>${it.name}</td><td>${it.uom}</td><td>${it.on_hand}</td><td>${it.reserved}</td><td>${it.available}</td><td>${fmtMoney(it.stock_value)}</td><td><span class="badge badge-info">${it.abc_class}</span></td></tr>`).join("")}
+          ${items.items.map((it) => `<tr><td>${escapeHtml(it.sku)}</td><td>${escapeHtml(it.name)}</td><td>${escapeHtml(it.uom)}</td><td>${escapeHtml(it.on_hand)}</td><td>${escapeHtml(it.reserved)}</td><td>${escapeHtml(it.available)}</td><td>${fmtMoney(it.stock_value)}</td><td><span class="badge badge-info">${escapeHtml(it.abc_class)}</span></td></tr>`).join("")}
         </tbody>
       </table></div>
     </div>
@@ -21,7 +21,7 @@ export async function renderInventory(root) {
       <div class="table-wrap"><table>
         <thead><tr><th>Code</th><th>Name</th><th>Type</th></tr></thead>
         <tbody>
-          ${whs.warehouses.map((w) => `<tr><td>${w.code}</td><td>${w.name}</td><td><span class="badge badge-ok">${w.warehouse_type}</span></td></tr>`).join("")}
+          ${whs.warehouses.map((w) => `<tr><td>${escapeHtml(w.code)}</td><td>${escapeHtml(w.name)}</td><td><span class="badge badge-ok">${escapeHtml(w.warehouse_type)}</span></td></tr>`).join("")}
         </tbody>
       </table></div>
     </div>

@@ -16,4 +16,4 @@ ENV HOST=0.0.0.0 \
     STORAGE_DIR=/data/storage
 
 VOLUME ["/data"]
-CMD ["python3", "erp_cli.py", "serve", "--host", "0.0.0.0", "--port", "8080", "--seed"]
+CMD ["python3", "erp_cli.py", "serve", "--host", "0.0.0.0", "--port", "8080"]

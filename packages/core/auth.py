@@ -17,6 +17,8 @@ from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
 from packages.core.utils import new_id, utc_now_iso
 
+SENSITIVE_PERMISSION_PREFIXES = ("platform.", "hrms.payroll.", "core.admin")
+
 SYSTEM_ROLES = {
     "Admin": ["*"],
     "CFO": ["finance.*", "bi.*", "approvals.*", "inventory.read", "sales.read", "procurement.read"],
@@ -24,9 +26,32 @@ SYSTEM_ROLES = {
     "SalesManager": ["sales.*", "inventory.read", "finance.ar.read", "bi.read"],
     "ProcurementManager": ["procurement.*", "inventory.*", "finance.ap.read", "bi.read"],
     "WarehouseManager": ["inventory.*", "procurement.read", "sales.read"],
+    "ManufacturingManager": ["manufacturing.*", "inventory.read", "inventory.write", "qms.read", "bi.read"],
+    "QualityManager": ["qms.*", "inventory.read", "manufacturing.read", "bi.read"],
+    "HRManager": ["hrms.*", "approvals.read", "bi.read"],
+    "ProjectManager": ["projects.*", "hrms.read", "inventory.read", "finance.read", "bi.read"],
+    "MaintenanceManager": ["cmms.*", "inventory.read", "manufacturing.read", "bi.read"],
+    "FleetManager": ["fleet.*", "inventory.read", "bi.read"],
+    "DocumentAdmin": ["dms.*", "bi.read"],
     "Auditor": ["*.read", "audit.read", "bi.read"],
     "Viewer": ["*.read"],
 }
+
+
+def _perm_matches(grants: List[str], permission: str) -> bool:
+    if not permission:
+        return True
+    if permission.startswith("platform."):
+        return "platform.admin" in grants or permission in grants
+    is_sensitive = any(permission.startswith(pref) for pref in SENSITIVE_PERMISSION_PREFIXES)
+    for g in grants:
+        if g == "*" or g == permission:
+            return True
+        if g.endswith(".*") and permission.startswith(g[:-1]):
+            return True
+        if not is_sensitive and g.startswith("*.") and permission.endswith(g[1:]):
+            return True
+    return False
 
 
 def hash_password(password: str) -> str:
@@ -125,6 +150,7 @@ class AuthService(AuthContract):
         branch_id: Optional[str] = None,
         department: str = "General",
         language: str = "en",
+        must_change_password: bool = False,
     ) -> Dict[str, Any]:
         self.ensure_system_roles(tenant_id)
         tenant = self.db.fetchone("SELECT max_users FROM core_tenants WHERE id = ?", (tenant_id,))
@@ -136,14 +162,15 @@ class AuthService(AuthContract):
         now = utc_now_iso()
         self.db.execute(
             "INSERT INTO core_users (id, tenant_id, email, full_name, password_hash, branch_id, department, language, "
-            "is_active, mfa_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)",
-            (uid, tenant_id, email.lower().strip(), full_name.strip(), hash_password(password), branch_id, department, language, now),
+            "is_active, mfa_enabled, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)",
+            (uid, tenant_id, email.lower().strip(), full_name.strip(), hash_password(password), branch_id, department, language, 1 if must_change_password else 0, now),
         )
         for role_name in (roles or ["Viewer"]):
             r = self.db.fetchone("SELECT id FROM core_roles WHERE tenant_id = ? AND (name = ? OR id = ?)", (tenant_id, role_name, role_name))
             if r:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO core_user_roles (tenant_id, user_id, role_id) VALUES (?, ?, ?)",
+                    "INSERT INTO core_user_roles (tenant_id, user_id, role_id) VALUES (?, ?, ?) "
+                    "ON CONFLICT(tenant_id, user_id, role_id) DO NOTHING",
                     (tenant_id, uid, r["id"]),
                 )
         user = self.get_user(tenant_id, uid)
@@ -217,12 +244,32 @@ class AuthService(AuthContract):
         )
         return {"id": kid, "name": name, "api_key": raw, "prefix": prefix, "scopes": scopes or ["*"]}
 
+    def change_password(self, tenant_id: str, user_id: str, old_password: str, new_password: str) -> Dict[str, Any]:
+        if len(new_password or "") < 8:
+            raise ValueError("New password must be at least 8 characters")
+        row = self.db.fetchone("SELECT password_hash FROM core_users WHERE tenant_id = ? AND id = ?", (tenant_id, user_id))
+        if not row or not verify_password(old_password, row["password_hash"]):
+            raise PermissionError("Current password is incorrect")
+        self.db.execute(
+            "UPDATE core_users SET password_hash = ?, must_change_password = 0 WHERE tenant_id = ? AND id = ?",
+            (hash_password(new_password), tenant_id, user_id),
+        )
+        return {"user_id": user_id, "must_change_password": False}
+
     def authenticate_api_key(self, raw_key: str) -> Optional[Dict[str, Any]]:
         key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
         row = self.db.fetchone("SELECT * FROM core_api_keys WHERE key_hash = ? AND is_active = 1", (key_hash,))
         if not row:
             return None
-        return self.get_user(row["tenant_id"], row["user_id"])
+        user = self.get_user(row["tenant_id"], row["user_id"])
+        if not user:
+            return None
+        user["api_key_scopes"] = json.loads(row["scopes_json"] or '["*"]')
+        return user
+
+    @staticmethod
+    def scopes_allow(scopes: List[str], permission: str) -> bool:
+        return _perm_matches(scopes, permission)
 
     def add_abac_policy(
         self,
@@ -298,18 +345,7 @@ class AuthService(AuthContract):
         if not permission:
             return True
         perms = self.get_user_permissions(tenant_id, user_id)
-        # Platform-level permissions are strictly isolated: tenant wildcards ('*', '*.read')
-        # can NEVER grant cross-tenant platform access in Cloud SaaS mode.
-        if permission.startswith("platform."):
-            return "platform.admin" in perms or permission in perms
-        for p in perms:
-            if p == "*" or p == permission:
-                return True
-            if p.endswith(".*") and permission.startswith(p[:-1]):
-                return True
-            if p.startswith("*.") and permission.endswith(p[1:]):
-                return True
-        return False
+        return _perm_matches(perms, permission)
 
     def create_platform_admin(self, tenant_id: str, email: str, full_name: str, password: str) -> Dict[str, Any]:
         """Create a dedicated Cloud SaaS platform operator with explicit platform.admin scope."""
@@ -323,7 +359,7 @@ class AuthService(AuthContract):
 
     def get_user(self, tenant_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.fetchone(
-            "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, sso_provider, created_at "
+            "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, must_change_password, sso_provider, created_at "
             "FROM core_users WHERE tenant_id = ? AND id = ?",
             (tenant_id, user_id),
         )

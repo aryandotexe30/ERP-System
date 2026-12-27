@@ -31,20 +31,24 @@ class TestInventory(unittest.TestCase):
         pick = self.inv.create_pick_list(self.tid, self.cid, self.main, [{"item_id": item["id"], "qty": 2}])
         self.assertEqual(pick["items"][0]["suggested_batch"], "B2")
 
-        # FIFO issue uses cost 100 first
-        issue = self.inv.record_stock_movement(self.tid, self.cid, item["id"], self.main, -5, movement_type="sale")
+        # FIFO issue uses cost 100 first (batch B1)
+        issue = self.inv.record_stock_movement(self.tid, self.cid, item["id"], self.main, -5, movement_type="sale", batch_no="B1")
         self.assertEqual(float(issue["unit_cost"]), 100.0)
 
-        # Quarantine blocks issuing batch
+        # Quarantine blocks issuing batch B1 and removes its remaining 5 units from available ATP
         self.inv.quarantine_batch(self.tid, self.cid, item["id"], "B1", "Failed hardness test")
         with self.assertRaises(ValueError):
             self.inv.record_stock_movement(self.tid, self.cid, item["id"], self.main, -1, movement_type="sale", batch_no="B1")
-
-        # Reservation reduces ATP
-        res = self.inv.reserve_stock(self.tid, self.cid, item["id"], self.main, 5, "sales_order", "so_1")
+        # Unbatched issue of batch-tracked item is rejected
+        with self.assertRaises(ValueError):
+            self.inv.record_stock_movement(self.tid, self.cid, item["id"], self.main, -1, movement_type="sale")
         self.assertEqual(self.inv.get_stock_balance(self.tid, self.cid, item["id"], self.main)["available"], 10.0)
+
+        # Reservation reduces ATP (only 10 non-quarantined units in B2 are available)
+        res = self.inv.reserve_stock(self.tid, self.cid, item["id"], self.main, 5, "sales_order", "so_1")
+        self.assertEqual(self.inv.get_stock_balance(self.tid, self.cid, item["id"], self.main)["available"], 5.0)
         self.inv.release_reservation(self.tid, res["id"])
-        self.assertEqual(self.inv.get_stock_balance(self.tid, self.cid, item["id"], self.main)["available"], 15.0)
+        self.assertEqual(self.inv.get_stock_balance(self.tid, self.cid, item["id"], self.main)["available"], 10.0)
 
         # Transfer & cycle count
         self.inv.transfer_stock(self.tid, self.cid, item["id"], self.main, self.transit, 3)

@@ -82,11 +82,15 @@ class ModuleRegistry:
             if m.register_services:
                 m.register_services(services)
 
-        # 3. Register HTTP routes
+        # 3. Register HTTP routes (tag each route with its owning module_id)
         for mid in self.load_order:
             m = self.manifests[mid]
             if m.register_routes:
+                before = len(router.routes)
                 m.register_routes(router, services)
+                for route in router.routes[before:]:
+                    if getattr(route, "module_id", None) is None:
+                        route.module_id = m.id
 
     def metadata_list(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []

@@ -74,13 +74,19 @@ class TestCoreAndDualDeploy(unittest.TestCase):
 
     def test_maker_checker_approval_workflow(self) -> None:
         t = self.app.tenancy.ensure_default_tenant()
-        self.app.approvals.create_rule(t["id"], "High PO", "purchase_order", min_amount=10000, levels=2)
-        req = self.app.approvals.request_approval(t["id"], "purchase_order", "po_1", "maker_1", amount=50000)
+        maker = self.app.auth.create_user(t["id"], "maker@test.in", "Maker", "Pass@123", roles=["ProcurementManager"])
+        checker1 = self.app.auth.create_user(t["id"], "c1@test.in", "Checker 1", "Pass@123", roles=["Admin"])
+        checker2 = self.app.auth.create_user(t["id"], "c2@test.in", "Checker 2", "Pass@123", roles=["Admin"])
+        viewer = self.app.auth.create_user(t["id"], "v@test.in", "Viewer", "Pass@123", roles=["Viewer"])
+        self.app.approvals.create_rule(t["id"], "High PO", "purchase_order", min_amount=10000, approver_role="Admin", levels=2)
+        req = self.app.approvals.request_approval(t["id"], "purchase_order", "po_1", maker["id"], amount=50000)
         with self.assertRaises(PermissionError):
-            self.app.approvals.decide(t["id"], req["id"], "maker_1", "approved")
-        step1 = self.app.approvals.decide(t["id"], req["id"], "checker_1", "approved")
+            self.app.approvals.decide(t["id"], req["id"], maker["id"], "approved")
+        with self.assertRaises(PermissionError):
+            self.app.approvals.decide(t["id"], req["id"], viewer["id"], "approved")
+        step1 = self.app.approvals.decide(t["id"], req["id"], checker1["id"], "approved")
         self.assertEqual(step1["status"], "pending")
-        step2 = self.app.approvals.decide(t["id"], req["id"], "checker_2", "approved")
+        step2 = self.app.approvals.decide(t["id"], req["id"], checker2["id"], "approved")
         self.assertEqual(step2["status"], "approved")
 
     def test_offline_licensing_and_cloud_onprem_portability(self) -> None:
