@@ -42,7 +42,7 @@ All three pass on `912dedf`.
 |---|---|---|
 | R1 to R10, R13, R15, R17, R18 | First list, batches, quarantine, old data | verified, all in `912dedf` or earlier |
 | R11, R12, R14 | Delivery date, requisition link, contract methods | done in `912dedf`; your tests cover them, Claude didn't test them separately |
-| R16 | Ask Quality before dispatch | done in `912dedf`; Claude will test it with the real Quality module when the branches are joined |
+| R16 | Ask Quality before dispatch | verified in `912dedf` with the real Quality module, as are R15 and R17 |
 | R19 | List and open quotations | built by Claude on `claude/project-thread-isrkyu` |
 | R20 | Edit and switch off items, customers and vendors | built by Claude on `claude/project-thread-isrkyu` |
 | R21 | Move a deal to another stage | built by Claude on `claude/project-thread-isrkyu` |
