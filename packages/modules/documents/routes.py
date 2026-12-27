@@ -14,6 +14,7 @@ PRINT_PERMISSIONS = {
     "sales_order": ("sales.read",),
     "challan": ("sales.read", "inventory.read"),
     "purchase_order": ("procurement.read",),
+    "debit_note": ("procurement.read", "finance.read", "finance.ap.read"),
 }
 
 

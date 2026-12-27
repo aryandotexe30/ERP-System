@@ -81,6 +81,13 @@ class DocumentTests(unittest.TestCase):
         self.call("GET", f"/api/v1/documents/sales_order/{order['id']}")
         po = self.call("GET", "/api/v1/procurement/purchase-orders")["purchase_orders"][0]
         self.assertEqual(self.call("GET", f"/api/v1/documents/purchase_order/{po['id']}")["totals"]["grand"], float(po["grand_total"]))
+        grn = self.call("GET", "/api/v1/procurement/grns")["grns"][0]
+        line = self.app.db.fetchone("SELECT * FROM proc_grn_lines WHERE grn_id = ?", (grn["id"],))
+        sent = self.call("POST", "/api/v1/procurement/returns", {"vendor_id": grn["vendor_id"], "item_id": line["item_id"], "warehouse_id": grn["warehouse_id"], "qty": 1,
+                                                                 "batch_no": line["batch_no"], "grn_id": grn["id"], "reason": "Damaged"})
+        note = self.call("GET", f"/api/v1/documents/debit_note/{sent['debit_note_id']}")
+        self.assertEqual((note["title"], note["lines"][0]["qty"]), ("Debit Note", 1.0))
+        self.assertIn(["Goods receipt no.", grn["grn_no"], ""], note["meta"])
         for pay in self.call("GET", "/api/v1/finance/payments")["payments"]:
             slip = self.call("GET", f"/api/v1/documents/receipt/{pay['id']}")
             self.assertEqual(slip["title"], "Payment Receipt" if pay["direction"] == "inbound" else "Payment Voucher")
