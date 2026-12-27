@@ -76,3 +76,16 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     @router.get(f"{base}/quality", permission="qms.read", tags=["Advice"])
     def quality(req: Request) -> Any:
         return svc.quality_advice(*ctx(req))
+
+    # Each lookup behind an answer checks the person's own permissions, and each person sees only their own questions.
+    @router.get(f"{base}/questions", tags=["AI"])
+    def questions(req: Request) -> Any:
+        return svc.list_questions(*ctx(req))
+
+    @router.post(f"{base}/questions", tags=["AI"])
+    def ask_question(req: Request) -> Any:
+        return svc.start_question(*ctx(req), req.json_dict())
+
+    @router.get(f"{base}/questions/{{question_id}}", tags=["AI"])
+    def question(req: Request) -> Any:
+        return svc.get_question(*ctx(req), req.path_params["question_id"])
