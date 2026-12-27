@@ -110,7 +110,7 @@ class Demo:
         app.services["documents"].update_profile(*k, {
             "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Sample Industrial Estate", "line2": "Bhosari",
             "city": "Pune", "pincode": "411026", "phone": "00000 00000", "email": "accounts@navrang.example", "pan": "ZZZNP0001Z", "udyam_no": "UDYAM-MH-00-0000000",
-            "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari",
+            "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari", "upi_id": "navrangpumps.demo@example",  # not a real bank handle, so it pays no one
             "signatory_name": "Anand Rane", "invoice_terms": "Goods once sold are taken back within 15 days in original packing.\nInterest at 18% a year is charged on late payment.",
             "quotation_terms": "Delivery within 10 days of order. Freight extra at actuals.", "purchase_terms": "Send the test certificate with the goods.",
         }, self.user["owner"])
@@ -349,7 +349,19 @@ class Demo:
         self.fin.run_depreciation(*self.k, machine["id"], actor_id=self.user["accounts"])
         self.clock.go(today)
         self.today()
+        self.prices_and_till()
         self.other_modules()
+
+    def prices_and_till(self) -> None:
+        """One customer on the wholesale list, with a better rate for more pieces, and a till that was counted ₹20 short."""
+        self.sales.update_customer(*self.k, self.customers[2]["id"], {"price_tier": "wholesale"}, self.user["owner"])
+        for sku, least, price in (("TR-GATE25", 1, 500), ("TR-GATE25", 50, 475), ("TR-BALL50", 1, 1140), ("TR-BALL50", 25, 1090)):
+            self.sales.set_price_rule(*self.k, "wholesale", self.items[sku], price, least)
+        till = self.sales.open_pos_shift(*self.k, "Shop counter", self.user["sales"], 2000)
+        self.sales.sync_pos_batch(*self.k, self.shop, [{"client_txn_id": f"demo-till-{n}", "shift_id": till["id"], "items": [{"item_id": self.items["TR-GATE25"], "name": "Brass Gate Valve 25mm", "qty": qty, "unit_price": self.price["TR-GATE25"], "tax_rate": 18}],
+                                                        "payments": [{"mode": mode, "amount": 10**6}]} for n, (qty, mode) in enumerate(((1, "cash"), (2, "upi"), (2, "cash")))], actor_id=self.user["sales"])
+        expected = float(self.sales.list_pos_shifts(*self.k)[0]["expected_cash"])
+        self.sales.close_pos_shift(self.tid, till["id"], expected - 150 - 20, 150, "₹150 for courier")
 
     def other_modules(self) -> None:
         """People, vehicles and projects bring their own sample data. Each is skipped if its module is not installed."""
