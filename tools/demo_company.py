@@ -20,6 +20,7 @@ from packages.modules.documents.india import gstin_check_digit
 from packages.modules.fleet.demo import load_sample_data as fleet_samples
 from packages.modules.hrms.demo import load_sample_data as hr_samples
 from packages.modules.projects.demo import load_sample_data as project_samples
+from packages.modules.support_cmms.demo import load_sample_data as support_samples
 
 DAYS = 272
 PASSWORD = "Admin@1234"
@@ -359,6 +360,8 @@ class Demo:
             self.app.db.execute("UPDATE fleet_drivers SET phone = '0000000000' WHERE tenant_id = ?", (self.tid,))  # numbers that reach no one
         if "projects" in services:
             project_samples(services["projects"], *k, self.user["owner"])
+        if "cmms" in services:
+            support_samples(services["cmms"], *k, self.user["owner"])
 
     def build_stock(self) -> None:
         if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:
