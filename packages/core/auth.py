@@ -186,6 +186,7 @@ class AuthService(AuthContract):
             "tenant_id": user["tenant_id"],
             "email": user["email"],
             "roles": user.get("roles", []),
+            "tv": int(user.get("token_version") or 0),
             "iat": now,
             "exp": now + ttl_seconds,
         }
@@ -251,10 +252,18 @@ class AuthService(AuthContract):
         if not row or not verify_password(old_password, row["password_hash"]):
             raise PermissionError("Current password is incorrect")
         self.db.execute(
-            "UPDATE core_users SET password_hash = ?, must_change_password = 0 WHERE tenant_id = ? AND id = ?",
+            "UPDATE core_users SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 0) + 1 "
+            "WHERE tenant_id = ? AND id = ?",
             (hash_password(new_password), tenant_id, user_id),
         )
-        return {"user_id": user_id, "must_change_password": False}
+        user = self.get_user(tenant_id, user_id)
+        access_token = self.issue_jwt(user) if user else ""
+        return {
+            "user_id": user_id,
+            "must_change_password": False,
+            "access_token": access_token,
+            "token_type": "bearer",
+        }
 
     def authenticate_api_key(self, raw_key: str) -> Optional[Dict[str, Any]]:
         key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
@@ -359,7 +368,7 @@ class AuthService(AuthContract):
 
     def get_user(self, tenant_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.fetchone(
-            "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, must_change_password, sso_provider, created_at "
+            "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, must_change_password, token_version, sso_provider, created_at "
             "FROM core_users WHERE tenant_id = ? AND id = ?",
             (tenant_id, user_id),
         )

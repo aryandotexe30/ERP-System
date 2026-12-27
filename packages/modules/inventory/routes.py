@@ -14,7 +14,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     @router.get("/api/v1/inventory/items", permission="inventory.read", tags=["Inventory"])
     def list_items(req: Request) -> Any:
-        return {"items": svc.list_items(req.tenant_id, _cid(req))}
+        return {"items": svc.list_items(req.tenant_id, _cid(req), req.query.get("warehouse_id") or None)}
 
     @router.post("/api/v1/inventory/items", permission="inventory.write", tags=["Inventory"])
     def create_item(req: Request) -> Any:
@@ -48,15 +48,23 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         d = req.json_dict()
         user = req.require_user()
         try:
-            return svc.record_stock_movement(
+            return svc.record_manual_movement(
                 req.tenant_id, _cid(req), d["item_id"], d["warehouse_id"], float(d["qty_delta"]),
                 unit_cost=float(d["unit_cost"]) if d.get("unit_cost") is not None else None,
                 movement_type=d.get("movement_type", "adjustment"),
                 batch_no=d.get("batch_no"), serial_no=d.get("serial_no"),
-                expiry_date=d.get("expiry_date"), actor_id=user["id"],
+                expiry_date=d.get("expiry_date"), offset_account_code=d.get("offset_account_code"),
+                actor_id=user["id"],
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))
+
+    @router.get("/api/v1/inventory/batches", permission="inventory.read", tags=["Inventory"])
+    def batch_balances(req: Request) -> Any:
+        item_id = req.query.get("item_id", "")
+        if not item_id:
+            raise HTTPError(400, "item_id query parameter is required")
+        return {"batches": svc.get_batch_balances(req.tenant_id, _cid(req), item_id, req.query.get("warehouse_id"))}
 
     @router.get("/api/v1/inventory/ledger", permission="inventory.read", tags=["Inventory"])
     def ledger(req: Request) -> Any:
@@ -79,6 +87,12 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         d = req.json_dict()
         user = req.require_user()
         return svc.quarantine_batch(req.tenant_id, _cid(req), d["item_id"], d["batch_no"], d.get("reason", "QC Hold"), user["id"])
+
+    @router.post("/api/v1/inventory/batches/release", permission="inventory.write", tags=["Inventory"])
+    def release_batch(req: Request) -> Any:
+        d = req.json_dict()
+        user = req.require_user()
+        return svc.release_batch(req.tenant_id, _cid(req), d["item_id"], d["batch_no"], d.get("reason", "QC Cleared"), user["id"])
 
     @router.get("/api/v1/inventory/low-stock", permission="inventory.read", tags=["Inventory"])
     def low_stock(req: Request) -> Any:

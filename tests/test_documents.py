@@ -14,6 +14,7 @@ class DocumentTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.app = ERPApplication(AppConfig.from_env(db_path=os.path.join(self.tmp.name, "t.db"), storage_dir=os.path.join(self.tmp.name, "s")))
         self.app.seed_demo_data()
+        self.app.db.execute("UPDATE core_users SET must_change_password = 0")  # the demo sign-ins ask for a new password first
         self.token = self.login("admin@msme-erp.local", "Admin@1234")
 
     def tearDown(self) -> None:
@@ -80,6 +81,13 @@ class DocumentTests(unittest.TestCase):
         self.call("GET", f"/api/v1/documents/sales_order/{order['id']}")
         po = self.call("GET", "/api/v1/procurement/purchase-orders")["purchase_orders"][0]
         self.assertEqual(self.call("GET", f"/api/v1/documents/purchase_order/{po['id']}")["totals"]["grand"], float(po["grand_total"]))
+        grn = self.call("GET", "/api/v1/procurement/grns")["grns"][0]
+        line = self.app.db.fetchone("SELECT * FROM proc_grn_lines WHERE grn_id = ?", (grn["id"],))
+        sent = self.call("POST", "/api/v1/procurement/returns", {"vendor_id": grn["vendor_id"], "item_id": line["item_id"], "warehouse_id": grn["warehouse_id"], "qty": 1,
+                                                                 "batch_no": line["batch_no"], "grn_id": grn["id"], "reason": "Damaged"})
+        note = self.call("GET", f"/api/v1/documents/debit_note/{sent['debit_note_id']}")
+        self.assertEqual((note["title"], note["lines"][0]["qty"]), ("Debit Note", 1.0))
+        self.assertIn(["Goods receipt no.", grn["grn_no"], ""], note["meta"])
         for pay in self.call("GET", "/api/v1/finance/payments")["payments"]:
             slip = self.call("GET", f"/api/v1/documents/receipt/{pay['id']}")
             self.assertEqual(slip["title"], "Payment Receipt" if pay["direction"] == "inbound" else "Payment Voucher")

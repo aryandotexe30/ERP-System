@@ -40,6 +40,35 @@
           <button type="submit" class="btn btn-primary w-full">Save and open TarasAI</button>
         </form>
       </div>
+      <div class="login-card hidden" id="setup-card">
+        <h2>Set up your company</h2>
+        <p class="muted mb-12">Takes a minute. You can add your address, logo and bank account later.</p>
+        <form id="setup-form">
+          <label>Business name
+            <input name="company_name" autocomplete="organization" required>
+          </label>
+          <label>GSTIN, if you have one
+            <input name="gstin" autocomplete="off" placeholder="27AAACS5678G1Z9" maxlength="15">
+          </label>
+          <label>State
+            <select name="state_code" required></select>
+          </label>
+          <label>Your name
+            <input name="full_name" autocomplete="name" required>
+          </label>
+          <label>Your email
+            <input type="email" name="email" autocomplete="username" required aria-describedby="setup-email-help">
+            <span class="help" id="setup-email-help">You sign in with this</span>
+          </label>
+          <label>Password
+            <input type="password" name="password" autocomplete="new-password" minlength="8" required aria-describedby="setup-password-help">
+            <span class="help" id="setup-password-help">At least 8 characters</span>
+          </label>
+          <label class="check"><input type="checkbox" id="setup-show">Show what I type</label>
+          <div id="setup-error" class="error-box hidden" role="alert"></div>
+          <button type="submit" class="btn btn-primary w-full">Create my company</button>
+        </form>
+      </div>
       <div class="login-card" id="sign-in-card">
         <h2>Sign in</h2>
         <form id="login-form">
@@ -58,7 +87,7 @@
           <div id="login-error" class="error-box hidden" role="alert"></div>
           <button type="submit" class="btn btn-primary w-full">Sign in</button>
         </form>
-        <p class="muted small mt-16" id="demo-note">Trying the sample company? <button type="button" class="link" id="demo-fill">Fill in the demo sign-in</button></p>
+        <p class="muted small mt-16 hidden" id="demo-note">Trying the sample company? <button type="button" class="link" id="demo-fill">Fill in the demo sign-in</button></p>
       </div>
     </main>
   </div>

@@ -14,8 +14,8 @@ QMS_MIGRATIONS: List[Tuple[str, str]] = [
             name TEXT NOT NULL,
             gate TEXT NOT NULL, -- incoming|in_process|final|pre_dispatch
             item_id TEXT,
-            category TEXT NOT NULL DEFAULT '',  -- used when item_id is empty; both empty means every item
-            operation TEXT NOT NULL DEFAULT '', -- in_process only; empty means every operation
+            category TEXT NOT NULL DEFAULT '',  -- used when item_id is empty, and both empty means every item
+            operation TEXT NOT NULL DEFAULT '', -- in_process only, empty means every operation
             hold_stock INTEGER NOT NULL DEFAULT 1,
             sample_method TEXT NOT NULL DEFAULT 'all', -- all|percent|fixed
             sample_value TEXT NOT NULL DEFAULT '0',
@@ -261,6 +261,13 @@ QMS_MIGRATIONS: List[Tuple[str, str]] = [
             created_at TEXT NOT NULL,
             UNIQUE (tenant_id, company_id, coa_no)
         );
+        """,
+    ),
+    (
+        "qms_003_receipt_batch_block",
+        """
+        -- 1 when the goods receipt itself blocked the batch in Inventory (QC hold)
+        ALTER TABLE qms_inspections ADD COLUMN batch_blocked INTEGER NOT NULL DEFAULT 0;
         """,
     ),
 ]

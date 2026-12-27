@@ -188,12 +188,49 @@ class BIAnalyticsAIService:
 
     def forecast_cash_flow(self, tenant_id: str, company_id: str, periods: int = 3) -> Dict[str, Any]:
         stmts = self.finance.financial_statements(tenant_id, company_id)
-        rev = stmts["profit_and_loss"]["revenue"]
-        exp = stmts["profit_and_loss"]["cogs"] + stmts["profit_and_loss"]["operating_expenses"]
-        base_net = rev - exp
-        synthetic_history = [round(base_net * f, 2) for f in (0.85, 0.92, 1.0)] if base_net != 0 else [0.0, 0.0, 0.0]
-        fc = self.forecast_series(synthetic_history, periods=periods)
-        return {"current_cash": stmts["cash_position"], **fc}
+        bank_rows = self.db.fetchall(
+            "SELECT DISTINCT gl_account_code FROM fin_bank_accounts WHERE tenant_id = ? AND company_id = ?",
+            (tenant_id, company_id),
+        )
+        cash_codes = sorted({"1000", "1010"} | {str(r["gl_account_code"]) for r in bank_rows if r.get("gl_account_code")})
+        placeholders = ",".join("?" for _ in cash_codes)
+        monthly = self.db.fetchall(
+            f"SELECT SUBSTR(j.entry_date, 1, 7) AS ym, "
+            f"SUM(CAST(jl.debit AS REAL) - CAST(jl.credit AS REAL)) AS net_flow "
+            f"FROM fin_journal_lines jl "
+            f"JOIN fin_journals j ON j.id = jl.journal_id AND j.tenant_id = jl.tenant_id "
+            f"WHERE jl.tenant_id = ? AND jl.company_id = ? AND jl.account_code IN ({placeholders}) "
+            f"AND COALESCE(j.ref_type, '') NOT IN ('opening', 'opening_balance', 'capital') "
+            f"AND LOWER(j.description) NOT LIKE '%opening%' "
+            f"AND LOWER(j.description) NOT LIKE '%share capital%' "
+            f"AND NOT EXISTS ("
+            f"  SELECT 1 FROM fin_journal_lines eq "
+            f"  WHERE eq.tenant_id = j.tenant_id AND eq.journal_id = j.id AND eq.account_code IN ('3000', '3100')"
+            f") "
+            f"GROUP BY SUBSTR(j.entry_date, 1, 7) ORDER BY ym ASC",
+            (tenant_id, company_id, *cash_codes),
+        )
+        months = [str(r["ym"]) for r in monthly]
+        history = [round(float(r["net_flow"] or 0.0), 2) for r in monthly]
+        if len(history) < 3:
+            return {
+                "current_cash": stmts["cash_position"],
+                "months": months,
+                "historical": history,
+                "forecast": [],
+                "trend": "insufficient_history",
+                "status": "not_enough_history",
+                "message": "Not enough history (at least 3 months of operating cash flow required)",
+                "basis": "ledger_monthly_cash_flow",
+            }
+        fc = self.forecast_series(history, periods=periods)
+        return {
+            "current_cash": stmts["cash_position"],
+            "months": months,
+            "status": "ok",
+            "basis": "ledger_monthly_cash_flow",
+            **fc,
+        }
 
     def detect_anomalies(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         found: List[Dict[str, Any]] = []
@@ -274,7 +311,7 @@ class BIAnalyticsAIService:
         if any(k in q for k in ("overdue", "unpaid", "receivable", "aging", "owe")):
             intent = "ar_overdue"
             aging = self.finance.get_aging_report(tenant_id, company_id, "ar")
-            overdue_items = sorted([i for i in aging["items"] if i["days_overdue"] > 0], key=lambda x: x["balance"], reverse=True)[:10]
+            overdue_items = sorted([i for i in aging["items"] if i["days_overdue"] > 0 and i["balance"] > 0], key=lambda x: x["balance"], reverse=True)[:10]
             data = {"buckets": aging["buckets"], "top_overdue": overdue_items}
             total_ov = round(sum(i["balance"] for i in overdue_items), 2)
             summary = f"Found {len(overdue_items)} overdue receivable invoice(s) totaling {total_ov:,.2f}."
@@ -300,7 +337,10 @@ class BIAnalyticsAIService:
         elif any(k in q for k in ("forecast", "cash flow", "projection")):
             intent = "cash_flow_forecast"
             data = self.forecast_cash_flow(tenant_id, company_id)
-            summary = f"Cash position: {data['current_cash']:,.2f}. Trend: {data['trend']}. Next 3-period forecast: {data['forecast']}."
+            if data.get("status") == "not_enough_history":
+                summary = f"Cash position: {data['current_cash']:,.2f}. {data['message']}."
+            else:
+                summary = f"Cash position: {data['current_cash']:,.2f}. Trend: {data['trend']}. Next 3-period forecast: {data['forecast']}."
         else:
             cockpit = self.get_cockpit(tenant_id, company_id, "ceo")
             data = cockpit["kpis"]

@@ -228,7 +228,7 @@ class SalesCRMPOSService:
             tax = round_money(base * rate / Decimal("100"))
             subtotal += base
             tax_total += tax
-            parsed.append({"item_id": item.get("id", ln["item_id"]), "description": ln.get("description") or item.get("name", ln["item_id"]), "qty": qty, "unit_price": round_qty(price), "tax_rate": round_money(rate), "line_total": base + tax})
+            parsed.append({"item_id": item.get("id", ln["item_id"]), "description": ln.get("description") or item.get("name", ln["item_id"]), "qty": qty, "unit_price": round_qty(price), "tax_rate": round_money(rate), "line_total": base + tax, "promised_date": ln.get("promised_date") or None})
         return parsed, subtotal, tax_total
 
     def _undelivered_value(self, tenant_id: str, company_id: str, customer_id: str) -> Decimal:
@@ -341,9 +341,9 @@ class SalesCRMPOSService:
                     res = self.inventory.reserve_stock(tenant_id, company_id, p["item_id"], warehouse_id, float(p["qty"]), "sales_order", oid, actor_id)
                     res_id = res["id"]
                 self.db.execute(
-                    "INSERT INTO sales_order_lines (id, tenant_id, order_id, item_id, description, qty, delivered_qty, unit_price, tax_rate, line_total, reservation_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?)",
-                    (new_id("sol"), tenant_id, oid, p["item_id"], p["description"], str(round_qty(p["qty"])), str(p["unit_price"]), str(p["tax_rate"]), str(p["line_total"]), res_id),
+                    "INSERT INTO sales_order_lines (id, tenant_id, order_id, item_id, description, qty, delivered_qty, unit_price, tax_rate, line_total, reservation_id, promised_date) "
+                    "VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?)",
+                    (new_id("sol"), tenant_id, oid, p["item_id"], p["description"], str(round_qty(p["qty"])), str(p["unit_price"]), str(p["tax_rate"]), str(p["line_total"]), res_id, p["promised_date"]),
                 )
 
         so = self.get_sales_order(tenant_id, oid)
@@ -385,8 +385,13 @@ class SalesCRMPOSService:
 
     def list_sales_orders(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM sales_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+        lines: Dict[str, List[Dict[str, Any]]] = {}
+        for line in self.db.fetchall(
+            "SELECT l.* FROM sales_order_lines l JOIN sales_orders o ON o.id = l.order_id WHERE o.tenant_id = ? AND o.company_id = ?", (tenant_id, company_id)
+        ):
+            lines.setdefault(line["order_id"], []).append(line)
         for r in rows:
-            r["lines"] = self.db.fetchall("SELECT * FROM sales_order_lines WHERE tenant_id = ? AND order_id = ?", (tenant_id, r["id"]))
+            r["lines"] = lines.get(r["id"], [])
         return rows
 
     def _dispatch_clearance(self, tenant_id: str, company_id: str, order_id: str) -> str:
@@ -509,6 +514,7 @@ class SalesCRMPOSService:
             if not inv_lines:
                 raise ValueError(f"Nothing left to deliver on {so['order_no']}" if all_sent else "Enter how much to deliver")
 
+            c_state = self._company_state(tenant_id, company_id)
             ar_inv = self.finance.create_ar_invoice(
                 tenant_id, company_id, so["customer_id"], so["customer_name"], inv_lines,
                 ref_type="sales_order", ref_id=order_id, actor_id=actor_id, due_date=self._due_date(cust),

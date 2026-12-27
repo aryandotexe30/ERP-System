@@ -74,7 +74,7 @@ class NonConformanceMixin(InspectionsMixin):
             if action == "use_as_is":
                 if not note:
                     raise ValueError("Say why the units can be used as they are")
-                self._unblock_batch(tid, cid, ncr, actor)
+                self._unblock_batch(tid, cid, ncr, ncr["ncr_no"], actor)
                 self._release(tid, cid, ncr, held, serials, ref, actor)
                 done.update(held_qty=ZERO, batch_blocked=0)
                 concession = ncr["ref_type"] == JOB_CARD
@@ -115,8 +115,6 @@ class NonConformanceMixin(InspectionsMixin):
     def _start_rework(self, tid: str, cid: str, ncr: Dict[str, Any], held: Decimal, serials: List[str], actor: str) -> None:
         if not ncr["item_id"]:
             raise ValueError("This NCR has no item to rework")
-        if ncr["batch_blocked"]:
-            self._require_batch_release()  # find out now, not when the reworked units pass
         first = self.db.fetchone("SELECT * FROM qms_inspections WHERE tenant_id = ? AND id = ?", (tid, ncr["inspection_id"] or "")) or {}
         gate = ncr["gate"] or "final"
         item = self._item(tid, cid, ncr["item_id"])
@@ -145,16 +143,10 @@ class NonConformanceMixin(InspectionsMixin):
         journal = self._journal(tid, cid, [(ACC_PAYABLE, claim), (ACC_LOSS, cost - claim), (ACC_INVENTORY, -cost)], f"{label}: {ncr['ncr_no']}", ref, actor)
         return {"held_qty": ZERO, "loss_value": cost - claim, "journal_id": journal}
 
-    def _require_batch_release(self) -> Any:
-        release = getattr(self.inventory, "release_batch", None)
-        if not release:
-            raise ValueError("The whole batch is blocked, and Inventory cannot unblock a batch yet. Return or scrap it for now")
-        return release
-
-    def _unblock_batch(self, tid: str, cid: str, ncr: Dict[str, Any], actor: str) -> None:
-        """Lift the block this NCR put on the batch, unless another open NCR also blocks it."""
-        if not ncr["batch_blocked"]:
+    def _unblock_batch(self, tid: str, cid: str, record: Dict[str, Any], record_no: str, actor: str) -> None:
+        """Lift the block this NCR or goods receipt put on the batch, unless another open NCR also blocks it."""
+        if not record["batch_blocked"]:
             return
-        others = self._rows("qms_ncrs", tid, item_id=ncr["item_id"], batch_no=ncr["batch_no"], batch_blocked=1)
-        if not any(o["id"] != ncr["id"] and o["status"] != "closed" for o in others):
-            self._require_batch_release()(tid, cid, ncr["item_id"], ncr["batch_no"], f"Released by {ncr['ncr_no']}", actor)
+        others = self._rows("qms_ncrs", tid, item_id=record["item_id"], batch_no=record["batch_no"], batch_blocked=1)
+        if not any(o["id"] != record["id"] and o["status"] != "closed" for o in others):
+            self.inventory.release_batch(tid, cid, record["item_id"], record["batch_no"], f"Released by {record_no}", actor)

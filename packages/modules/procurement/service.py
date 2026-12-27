@@ -52,6 +52,8 @@ class ProcurementService:
             "UPDATE proc_purchase_orders SET status = ? WHERE tenant_id = ? AND id = ? AND status = 'pending_approval'",
             (request["status"], envelope["tenant_id"], request["entity_id"]),
         )
+        if request["status"] == "approved" and self.db.fetchone("SELECT id FROM proc_purchase_orders WHERE tenant_id = ? AND id = ?", (envelope["tenant_id"], request["entity_id"])):
+            self.events.publish(events_schema.PROCUREMENT_PO_APPROVED, self.get_po(envelope["tenant_id"], request["entity_id"]), tenant_id=envelope["tenant_id"])
 
     def _approval_limit(self, tenant_id: str) -> Decimal:
         """Orders from this amount need approval. An approval rule for purchase orders replaces the usual limit."""
@@ -109,6 +111,11 @@ class ProcurementService:
         return row
 
     def create_requisition(self, tenant_id: str, company_id: str, items: List[Dict[str, Any]], requested_by: str, department: str = "Procurement", source: str = "manual") -> Dict[str, Any]:
+        if not items:
+            raise ValueError("Purchase requisition requires at least one item")
+        for it in items:
+            if to_decimal(it.get("qty", 0)) <= 0:
+                raise ValueError("Requisition item quantity must be positive")
         rid = new_id("preq")
         rno = self.custom_fields.next_number(tenant_id, company_id, "PR")
         self.db.execute(
@@ -119,6 +126,13 @@ class ProcurementService:
         row = self.db.fetchone("SELECT * FROM proc_requisitions WHERE id = ?", (rid,))
         assert row is not None
         row["items"] = json.loads(row.pop("items_json"))
+        return row
+
+    def get_requisition(self, tenant_id: str, req_id: str) -> Dict[str, Any]:
+        row = self.db.fetchone("SELECT * FROM proc_requisitions WHERE tenant_id = ? AND id = ?", (tenant_id, req_id))
+        if not row:
+            raise KeyError(f"Requisition not found: {req_id}")
+        row["items"] = json.loads(row.pop("items_json") or "[]")
         return row
 
     def auto_generate_reorder_requisition(self, tenant_id: str, company_id: str, actor_id: str = "system") -> Optional[Dict[str, Any]]:
@@ -183,6 +197,7 @@ class ProcurementService:
         po_type: str = "standard",
         approval_threshold: Optional[float] = None,
         actor_id: str = "system",
+        requisition_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         vendor = self.db.fetchone("SELECT * FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, vendor_id))
         if not vendor:
@@ -200,6 +215,7 @@ class ProcurementService:
         parsed = []
         if not lines:
             raise ValueError("Add at least one item to the order")
+        linked_reqs = set()
         for ln in lines:
             qty = round_qty(ln["qty"])
             cost = to_decimal(ln["unit_cost"])
@@ -212,7 +228,18 @@ class ProcurementService:
             tax = round_money(base * trate / Decimal("100"))
             subtotal += base
             tax_total += tax
-            parsed.append({"item_id": ln["item_id"], "description": ln.get("description", ln["item_id"]), "qty": str(round_qty(qty)), "unit_cost": str(round_money(cost)), "tax_rate": str(round_money(trate)), "line_total": str(base + tax)})
+            req_id = ln.get("requisition_id") or requisition_id
+            if req_id:
+                linked_reqs.add(str(req_id))
+            parsed.append({
+                "item_id": ln["item_id"],
+                "description": ln.get("description", ln["item_id"]),
+                "qty": str(round_qty(qty)),
+                "unit_cost": str(round_money(cost)),
+                "tax_rate": str(round_money(trate)),
+                "line_total": str(base + tax),
+                "requisition_id": req_id,
+            })
         grand = subtotal + tax_total
 
         po_id = new_id("po")
@@ -236,13 +263,43 @@ class ProcurementService:
             )
             for p in parsed:
                 self.db.execute(
-                    "INSERT INTO proc_po_lines (id, tenant_id, po_id, item_id, description, qty, received_qty, unit_cost, tax_rate, line_total) "
-                    "VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?, ?)",
-                    (new_id("pol"), tenant_id, po_id, p["item_id"], p["description"], p["qty"], p["unit_cost"], p["tax_rate"], p["line_total"]),
+                    "INSERT INTO proc_po_lines (id, tenant_id, po_id, item_id, description, qty, received_qty, unit_cost, tax_rate, line_total, requisition_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?)",
+                    (new_id("pol"), tenant_id, po_id, p["item_id"], p["description"], p["qty"], p["unit_cost"], p["tax_rate"], p["line_total"], p["requisition_id"]),
                 )
+            for req_id in linked_reqs:
+                self._refresh_requisition_status(tenant_id, req_id)
         po = self.get_po(tenant_id, po_id)
         self.events.publish(events_schema.PROCUREMENT_PO_CREATED, po, tenant_id=tenant_id)
         return po
+
+    def _refresh_requisition_status(self, tenant_id: str, req_id: str) -> None:
+        req_row = self.db.fetchone("SELECT id, items_json, status FROM proc_requisitions WHERE tenant_id = ? AND id = ?", (tenant_id, req_id))
+        if not req_row or req_row["status"] == "rejected":
+            return
+        req_items = json.loads(req_row["items_json"] or "[]")
+        if not req_items:
+            return
+        required: Dict[str, Decimal] = {}
+        for it in req_items:
+            iid = str(it.get("item_id") or "")
+            if iid:
+                required[iid] = required.get(iid, Decimal("0")) + to_decimal(it.get("qty", 0))
+        ordered_rows = self.db.fetchall(
+            "SELECT l.item_id, l.qty FROM proc_po_lines l "
+            "JOIN proc_purchase_orders po ON po.id = l.po_id AND po.tenant_id = l.tenant_id "
+            "WHERE l.tenant_id = ? AND l.requisition_id = ? AND po.status NOT IN ('cancelled', 'rejected')",
+            (tenant_id, req_id),
+        )
+        ordered: Dict[str, Decimal] = {}
+        for r in ordered_rows:
+            iid = str(r["item_id"])
+            ordered[iid] = ordered.get(iid, Decimal("0")) + to_decimal(r["qty"])
+        if required and all(ordered.get(iid, Decimal("0")) >= qty for iid, qty in required.items()):
+            self.db.execute(
+                "UPDATE proc_requisitions SET status = 'converted' WHERE tenant_id = ? AND id = ?",
+                (tenant_id, req_id),
+            )
 
     def get_po(self, tenant_id: str, po_id: str) -> Dict[str, Any]:
         row = self.db.fetchone("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND id = ?", (tenant_id, po_id))
@@ -292,17 +349,32 @@ class ProcurementService:
             raise ValueError("PO is pending approval and cannot be received yet")
         if po["status"] in ("cancelled", "rejected"):
             raise ValueError(f"{po['po_no']} is {po['status']} and cannot be received")
+
+        # Determine effective receipt warehouse (route to quarantine warehouse if qc_hold is active)
+        effective_wh_id = warehouse_id
+        if qc_hold:
+            wh_row = self.db.fetchone("SELECT id, warehouse_type FROM inv_warehouses WHERE tenant_id = ? AND id = ?", (tenant_id, warehouse_id))
+            if not wh_row or wh_row["warehouse_type"] != "quarantine":
+                q_wh = self.db.fetchone(
+                    "SELECT id FROM inv_warehouses WHERE tenant_id = ? AND company_id = ? AND warehouse_type = 'quarantine' ORDER BY code ASC LIMIT 1",
+                    (tenant_id, company_id),
+                )
+                if not q_wh:
+                    q_wh = self.inventory.create_warehouse(tenant_id, company_id, "QUAR", "Quarantine / QC Hold", warehouse_type="quarantine")
+                effective_wh_id = str(q_wh["id"])
+
         grn_id = new_id("grn")
         grn_no = self.custom_fields.next_number(tenant_id, company_id, "GRN")
         rdate = today_iso()
         on_time = 1 if rdate <= po["expected_date"] else 0
+        tol_factor = Decimal("1") + to_decimal(tolerance_pct) / Decimal("100")
 
         total_received_value = Decimal("0.00")
         with self.db.transaction(tenant_id):
             self.db.execute(
                 "INSERT INTO proc_grns (id, tenant_id, company_id, grn_no, po_id, vendor_id, warehouse_id, qc_hold, receipt_date, on_time, created_by, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (grn_id, tenant_id, company_id, grn_no, po_id, po["vendor_id"], warehouse_id, 1 if qc_hold else 0, rdate, on_time, actor_id, utc_now_iso()),
+                (grn_id, tenant_id, company_id, grn_no, po_id, po["vendor_id"], effective_wh_id, 1 if qc_hold else 0, rdate, on_time, actor_id, utc_now_iso()),
             )
             for ln, pl, qty_rcv in self._match_order_lines(po, lines, to_decimal(tolerance_pct)):
                 item_id = pl["item_id"]
@@ -317,10 +389,12 @@ class ProcurementService:
                     (str(pl["received_qty"]), tenant_id, pl["id"]),
                 )
                 self.inventory.record_stock_movement(
-                    tenant_id, company_id, item_id, warehouse_id, float(qty_rcv),
+                    tenant_id, company_id, item_id, effective_wh_id, float(qty_rcv),
                     unit_cost=float(ucost), movement_type="grn", batch_no=ln.get("batch_no"),
                     expiry_date=ln.get("expiry_date"), ref_type="grn", ref_id=grn_id, actor_id=actor_id,
                 )
+                if qc_hold and ln.get("batch_no"):
+                    self.inventory.quarantine_batch(tenant_id, company_id, item_id, str(ln["batch_no"]), f"Waiting for inspection, {grn_no}", actor_id=actor_id)
 
             jrn_id = None
             if total_received_value > 0:
@@ -439,6 +513,7 @@ class ProcurementService:
         hs_code: str = "",
         lc_reference: str = "",
         actor_id: str = "system",
+        vendor_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         grn = self.db.fetchone("SELECT * FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, grn_id))
         if not grn:
@@ -446,13 +521,28 @@ class ProcurementService:
         total = round_money(to_decimal(freight_cost) + to_decimal(customs_duty) + to_decimal(insurance_cost) + to_decimal(other_charges))
         if total <= 0:
             raise ValueError("Total landed cost must be positive")
-        glines = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE grn_id = ?", (grn_id,))
+        glines = self.db.fetchall("SELECT * FROM proc_grn_lines WHERE tenant_id = ? AND grn_id = ?", (tenant_id, grn_id))
         base_val = sum((to_decimal(g["qty_received"]) * to_decimal(g["unit_cost"]) for g in glines), Decimal("0")) or Decimal("1")
         allocations = []
-        for g in glines:
-            share = (to_decimal(g["qty_received"]) * to_decimal(g["unit_cost"])) / base_val
-            alloc = round_money(total * share)
-            allocations.append({"item_id": g["item_id"], "allocated_cost": money_float(alloc), "per_unit_add": money_float(alloc / to_decimal(g["qty_received"]))})
+        allocated_acc = Decimal("0.00")
+        for idx, g in enumerate(glines):
+            if idx == len(glines) - 1:
+                alloc = round_money(total - allocated_acc)
+            else:
+                share = (to_decimal(g["qty_received"]) * to_decimal(g["unit_cost"])) / base_val
+                alloc = round_money(total * share)
+                allocated_acc += alloc
+            q_rcv = to_decimal(g["qty_received"])
+            allocations.append({
+                "item_id": g["item_id"],
+                "qty_received": qty_float(q_rcv),
+                "allocated_cost": money_float(alloc),
+                "per_unit_add": money_float(alloc / q_rcv) if q_rcv > 0 else 0.0,
+            })
+
+        lc_vendor_id = vendor_id or grn["vendor_id"]
+        vnd = self.db.fetchone("SELECT name FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, lc_vendor_id))
+        vnd_name = vnd["name"] if vnd else lc_vendor_id
 
         with self.db.transaction(tenant_id):
             lcid = new_id("lc")
@@ -461,35 +551,117 @@ class ProcurementService:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (lcid, tenant_id, company_id, grn_id, str(round_money(freight_cost)), str(round_money(customs_duty)), str(round_money(insurance_cost)), str(round_money(other_charges)), str(total), hs_code, lc_reference, utc_now_iso()),
             )
-            self.finance.post_journal_entry(
-                tenant_id, company_id,
-                [{"account_code": "1200", "debit": float(total), "credit": 0}, {"account_code": "2000", "debit": 0, "credit": float(total)}],
-                description=f"Landed Cost Allocation for GRN {grn['grn_no']}",
+            for a in allocations:
+                if a["allocated_cost"] > 0 and hasattr(self.inventory, "apply_landed_cost_to_stock"):
+                    self.inventory.apply_landed_cost_to_stock(  # type: ignore[attr-defined]
+                        tenant_id, company_id, a["item_id"], grn["warehouse_id"],
+                        a["allocated_cost"], a["qty_received"], grn_id, lcid, actor_id=actor_id,
+                    )
+            bill = self.finance.create_ap_bill(
+                tenant_id, company_id, lc_vendor_id, vnd_name,
+                [{"description": f"Landed Cost Allocation for GRN {grn['grn_no']}", "qty": 1, "unit_cost": float(total), "tax_rate": 0.0, "account_code": "1200"}],
+                vendor_invoice_no=lc_reference or f"LC-{grn['grn_no']}",
                 ref_type="landed_cost", ref_id=lcid, actor_id=actor_id,
             )
-            res = {"id": lcid, "grn_id": grn_id, "total_landed_cost": money_float(total), "allocations": allocations, "hs_code": hs_code, "lc_reference": lc_reference}
+            res = {"id": lcid, "grn_id": grn_id, "bill_id": bill["id"], "total_landed_cost": money_float(total), "allocations": allocations, "hs_code": hs_code, "lc_reference": lc_reference}
         self.events.publish(events_schema.PROCUREMENT_LANDED_COST_APPLIED, res, tenant_id=tenant_id)
         return res
 
-    def create_purchase_return(self, tenant_id: str, company_id: str, vendor_id: str, item_id: str, warehouse_id: str, qty: float, unit_cost: float, reason: str = "", grn_id: Optional[str] = None, actor_id: str = "system") -> Dict[str, Any]:
+    def create_purchase_return(
+        self,
+        tenant_id: str,
+        company_id: str,
+        vendor_id: str,
+        item_id: str,
+        warehouse_id: str,
+        qty: float,
+        unit_cost: Optional[float] = None,
+        reason: str = "",
+        grn_id: Optional[str] = None,
+        actor_id: str = "system",
+        tax_rate: Optional[float] = None,
+        batch_no: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Send goods back and raise a debit note. With `grn_id`, the price and GST are those of that receipt."""
+        if to_decimal(qty) <= 0:
+            raise ValueError("Enter how many are going back")
+        item = self.inventory.get_item(tenant_id, item_id)
+        if not item:
+            raise KeyError("Item not found")
+        item_id = item["id"]
+        if grn_id:
+            unit_cost = self._returnable(tenant_id, grn_id, vendor_id, item, round_qty(qty), unit_cost)
+        if unit_cost is None:
+            raise ValueError("Enter the price paid for each")
+        if to_decimal(unit_cost) < 0:
+            raise ValueError("Price can't be negative")
         with self.db.transaction(tenant_id):
             rid = new_id("pret")
             rno = self.custom_fields.next_number(tenant_id, company_id, "PRET")
+            resolved_tax = to_decimal(tax_rate) if tax_rate is not None else None
+            if resolved_tax is None and grn_id:
+                grn = self.db.fetchone("SELECT po_id FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, grn_id))
+                if grn:
+                    pl = self.db.fetchone(
+                        "SELECT tax_rate FROM proc_po_lines WHERE tenant_id = ? AND po_id = ? AND item_id = ? LIMIT 1",
+                        (tenant_id, grn["po_id"], item_id),
+                    )
+                    if pl:
+                        resolved_tax = to_decimal(pl["tax_rate"])
+            if resolved_tax is None:
+                resolved_tax = to_decimal(item["tax_rate"])
+
+            vnd = self.db.fetchone("SELECT name FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, vendor_id))
+            vnd_name = vnd["name"] if vnd else vendor_id
+
             self.inventory.record_stock_movement(
                 tenant_id, company_id, item_id, warehouse_id, -abs(qty), unit_cost=unit_cost,
-                movement_type="return", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
+                movement_type="return", batch_no=batch_no, ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
             )
             self.db.execute(
                 "INSERT INTO proc_returns (id, tenant_id, company_id, return_no, grn_id, vendor_id, item_id, warehouse_id, qty, unit_cost, reason, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rid, tenant_id, company_id, rno, grn_id, vendor_id, item_id, warehouse_id, str(round_qty(qty)), str(round_money(unit_cost)), reason, utc_now_iso()),
             )
-            amt = float(round_money(to_decimal(qty) * to_decimal(unit_cost)))
-            self.finance.post_journal_entry(
-                tenant_id, company_id,
-                [{"account_code": "2000", "debit": amt, "credit": 0}, {"account_code": "1200", "debit": 0, "credit": amt}],
-                description=f"Purchase Return / Debit Note {rno}: {reason}", ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
+            dn = self.finance.create_ap_bill(
+                tenant_id, company_id, vendor_id, vnd_name,
+                [{
+                    "item_id": item_id,
+                    "description": f"{item['name']} sent back on {rno}" + (f": {reason}" if reason else ""),
+                    "hsn_sac": item.get("hsn_sac", ""),
+                    "qty": float(qty),
+                    "unit_cost": float(unit_cost),
+                    "tax_rate": float(resolved_tax),
+                    "account_code": "1200",
+                }],
+                ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
+                bill_type="debit_note",
             )
             row = self.db.fetchone("SELECT * FROM proc_returns WHERE tenant_id = ? AND id = ?", (tenant_id, rid))
             assert row is not None
+            row["debit_note_id"] = dn["id"]
             return row
+
+    def _returnable(self, tenant_id: str, grn_id: str, vendor_id: str, item: Dict[str, Any], qty: Decimal, unit_cost: Optional[float]) -> float:
+        """Check that this receipt still has that many to send back, and give the price paid unless another was agreed."""
+        grn = self.db.fetchone("SELECT * FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, grn_id))
+        if not grn or grn["vendor_id"] != vendor_id:
+            raise KeyError("Receipt not found for this supplier")
+        lines = self.db.fetchall("SELECT qty_received, unit_cost FROM proc_grn_lines WHERE tenant_id = ? AND grn_id = ? AND item_id = ?", (tenant_id, grn_id, item["id"]))
+        sent = self.db.fetchall("SELECT qty FROM proc_returns WHERE tenant_id = ? AND grn_id = ? AND item_id = ?", (tenant_id, grn_id, item["id"]))
+        came = sum((to_decimal(ln["qty_received"]) for ln in lines), Decimal("0"))
+        left = came - sum((to_decimal(r["qty"]) for r in sent), Decimal("0"))
+        if qty > left:
+            raise ValueError(f"Only {qty_float(left):g} {item['uom']} of {item['name']} from {grn['grn_no']} can still go back")
+        if unit_cost is not None:
+            return unit_cost
+        return float(sum((to_decimal(ln["qty_received"]) * to_decimal(ln["unit_cost"]) for ln in lines), Decimal("0")) / came)
+
+    def list_purchase_returns(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+        return self.db.fetchall(
+            "SELECT r.*, v.name AS vendor_name, i.name AS item_name, i.uom, b.id AS debit_note_id, b.bill_no AS debit_note_no, b.grand_total FROM proc_returns r "
+            "LEFT JOIN proc_vendors v ON v.id = r.vendor_id LEFT JOIN inv_items i ON i.id = r.item_id "
+            "LEFT JOIN fin_ap_bills b ON b.tenant_id = r.tenant_id AND b.ref_type = 'purchase_return' AND b.ref_id = r.id "
+            "WHERE r.tenant_id = ? AND r.company_id = ? ORDER BY r.created_at DESC",
+            (tenant_id, company_id),
+        )

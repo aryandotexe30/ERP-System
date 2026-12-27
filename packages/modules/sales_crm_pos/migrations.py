@@ -235,6 +235,12 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         """,
     ),
     (
+        "sales_002_promised_date",
+        """
+        ALTER TABLE sales_order_lines ADD COLUMN promised_date TEXT;
+        """,
+    ),
+    (
         "sales_100_addresses_and_quotes",
         """
         ALTER TABLE sales_customers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;
@@ -248,6 +254,12 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         "sales_101_return_source",
         """
         ALTER TABLE sales_rmas ADD COLUMN invoice_id TEXT;
+        """,
+    ),
+    (
+        "sales_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_order_lines_order_id ON sales_order_lines (tenant_id, order_id);
         """,
     ),
 ]

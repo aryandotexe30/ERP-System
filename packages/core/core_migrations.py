@@ -1,8 +1,83 @@
 from __future__ import annotations
 
+import os
 from typing import List, Tuple
 
-CORE_MIGRATIONS: List[Tuple[str, str]] = [
+from packages.core.db.base import DatabaseAdapter
+from packages.core.db.migrations import MigrationAction, record_migration_warning
+
+
+def _migrate_core_002_hardening(db: DatabaseAdapter) -> None:
+    user_cols = set(db.table_columns("core_users"))
+    if "must_change_password" not in user_cols:
+        db.execute("ALTER TABLE core_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+
+    dup_groups = db.fetchall(
+        "SELECT tenant_id, seq, COUNT(*) AS cnt FROM core_audit_logs "
+        "GROUP BY tenant_id, seq HAVING COUNT(*) > 1"
+    )
+    if not dup_groups:
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_core_audit_tenant_seq ON core_audit_logs(tenant_id, seq)")
+        return
+
+    # Preserve original audit rows and seq numbers without rewriting immutable history.
+    audit_cols = set(db.table_columns("core_audit_logs"))
+    if "legacy_dup" not in audit_cols:
+        db.execute("ALTER TABLE core_audit_logs ADD COLUMN legacy_dup INTEGER NOT NULL DEFAULT 0")
+
+    for grp in dup_groups:
+        rows = db.fetchall(
+            "SELECT id, created_at FROM core_audit_logs WHERE tenant_id = ? AND seq = ? ORDER BY created_at ASC, id ASC",
+            (grp["tenant_id"], grp["seq"]),
+        )
+        for idx, row in enumerate(rows):
+            is_extra = idx > 0
+            if is_extra:
+                db.execute("UPDATE core_audit_logs SET legacy_dup = 1 WHERE id = ?", (row["id"],))
+            record_migration_warning(
+                db,
+                migration_id="core_002_hardening",
+                table_name="core_audit_logs",
+                tenant_id=str(grp["tenant_id"]),
+                row_id=str(row["id"]),
+                original_value=f"seq={grp['seq']}",
+                resolved_value="legacy_dup=1 (original seq preserved)" if is_extra else "kept primary",
+                details="Pre-existing duplicate audit sequence detected during upgrade; original audit entry left unmodified",
+            )
+
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_core_audit_tenant_seq "
+        "ON core_audit_logs(tenant_id, seq) WHERE legacy_dup = 0"
+    )
+
+
+def _migrate_core_003_demo_pw_flag(db: DatabaseAdapter) -> None:
+    from packages.core.auth import verify_password
+
+    demo_admin_pw = os.environ.get("ERP_DEMO_ADMIN_PASSWORD", "Admin@1234")
+    demo_user_pw = os.environ.get("ERP_DEMO_USER_PASSWORD", "Demo@1234")
+    checks = [
+        ("admin@msme-erp.local", demo_admin_pw),
+        ("cfo@msme-erp.local", demo_user_pw),
+        ("sales@msme-erp.local", demo_user_pw),
+    ]
+    for email, default_pw in checks:
+        rows = db.fetchall(
+            "SELECT id, password_hash, must_change_password FROM core_users WHERE email = ?",
+            (email,),
+        )
+        for row in rows:
+            if int(row.get("must_change_password") or 0) == 0 and verify_password(default_pw, str(row["password_hash"])):
+                db.execute("UPDATE core_users SET must_change_password = 1 WHERE id = ?", (row["id"],))
+
+
+def _migrate_core_004_token_version(db: DatabaseAdapter) -> None:
+    user_cols = set(db.table_columns("core_users"))
+    if "token_version" not in user_cols:
+        db.execute("ALTER TABLE core_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+
+
+CORE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     (
         "core_001_initial",
         """
@@ -262,11 +337,7 @@ CORE_MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
-    (
-        "core_002_hardening",
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_core_audit_tenant_seq ON core_audit_logs(tenant_id, seq);
-        ALTER TABLE core_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
-        """,
-    ),
+    ("core_002_hardening", _migrate_core_002_hardening),
+    ("core_003_demo_pw_flag", _migrate_core_003_demo_pw_flag),
+    ("core_004_token_version", _migrate_core_004_token_version),
 ]

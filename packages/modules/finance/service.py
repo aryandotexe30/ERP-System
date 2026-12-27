@@ -347,7 +347,7 @@ class FinanceService(FinanceContract):
         grand_total = subtotal + tax_total
 
         inv_id = new_id("inv")
-        prefix = "CN" if invoice_type == "credit_note" else "INV"
+        prefix = {"credit_note": "CN", "opening_balance": "OB"}.get(invoice_type, "INV")
         irn: Optional[str] = None
         irn_status = "pending_irp" if invoice_type in ("tax_invoice", "credit_note", "debit_note") else "not_applicable"
         now = utc_now_iso()
@@ -576,6 +576,7 @@ class FinanceService(FinanceContract):
         currency: str = "INR",
         tds_rate: float = 0.0,
         auto_post: bool = True,
+        bill_type: str = "bill",
     ) -> Dict[str, Any]:
         self.ensure_default_coa(tenant_id, company_id)
         bdate = bill_date or today_iso()
@@ -617,16 +618,18 @@ class FinanceService(FinanceContract):
 
         bill_id = new_id("bill")
         now = utc_now_iso()
+        is_dn = bill_type == "debit_note"
+        prefix = {"debit_note": "DN", "opening_balance": "OBB"}.get(bill_type, "BILL")
 
         with self.db.transaction(tenant_id):
-            bill_no = self.custom_fields.next_number(tenant_id, company_id, "BILL")
+            bill_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
             self.db.execute(
-                "INSERT INTO fin_ap_bills (id, tenant_id, company_id, bill_no, vendor_id, vendor_name, vendor_invoice_no, "
+                "INSERT INTO fin_ap_bills (id, tenant_id, company_id, bill_no, bill_type, vendor_id, vendor_name, vendor_invoice_no, "
                 "po_id, grn_id, match_status, bill_date, due_date, currency, subtotal, tax_total, tds_rate, tds_amount, "
                 "grand_total, paid_amount, status, ref_type, ref_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0.00', 'open', ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0.00', 'open', ?, ?, ?)",
                 (
-                    bill_id, tenant_id, company_id, bill_no, vendor_id, vendor_name, vendor_invoice_no or "",
+                    bill_id, tenant_id, company_id, bill_no, bill_type, vendor_id, vendor_name, vendor_invoice_no or "",
                     po_id, grn_id, match_status, bdate, ddate, currency, str(subtotal), str(tax_total),
                     str(round_money(tds_rate)), str(tds_amt), str(grand_total), ref_type, ref_id, now,
                 ),
@@ -644,15 +647,15 @@ class FinanceService(FinanceContract):
             if auto_post and (subtotal + tax_total) > 0:
                 j_lines: List[Dict[str, Any]] = []
                 for acode, amt in debit_buckets.items():
-                    j_lines.append({"account_code": acode, "debit": float(amt), "credit": 0})
+                    j_lines.append({"account_code": acode, "debit": 0 if is_dn else float(amt), "credit": float(amt) if is_dn else 0})
                 if tax_total > 0:
-                    j_lines.append({"account_code": "1300", "debit": float(tax_total), "credit": 0})
+                    j_lines.append({"account_code": "1300", "debit": 0 if is_dn else float(tax_total), "credit": float(tax_total) if is_dn else 0})
                 if tds_amt > 0:
-                    j_lines.append({"account_code": "2200", "debit": 0, "credit": float(tds_amt)})
-                j_lines.append({"account_code": "2000", "debit": 0, "credit": float(grand_total)})
+                    j_lines.append({"account_code": "2200", "debit": float(tds_amt) if is_dn else 0, "credit": 0 if is_dn else float(tds_amt)})
+                j_lines.append({"account_code": "2000", "debit": float(grand_total) if is_dn else 0, "credit": 0 if is_dn else float(grand_total)})
                 jrn = self.post_journal_entry(
                     tenant_id, company_id, j_lines,
-                    description=f"Vendor Bill {bill_no} - {vendor_name}",
+                    description=f"{'Vendor Debit Note' if is_dn else 'Vendor Bill'} {bill_no} - {vendor_name}",
                     ref_type="ap_bill", ref_id=bill_id, entry_date=bdate, actor_id=actor_id, currency=currency,
                 )
                 self.db.execute("UPDATE fin_ap_bills SET journal_id = ? WHERE tenant_id = ? AND id = ?", (jrn["id"], tenant_id, bill_id))
@@ -707,6 +710,23 @@ class FinanceService(FinanceContract):
         pid = new_id("pay")
 
         with self.db.transaction(tenant_id):
+            inv = None
+            bill = None
+            if invoice_id:
+                inv = self.get_ar_invoice(tenant_id, invoice_id)
+                if inv.get("invoice_type") == "credit_note":
+                    raise ValueError("Cannot apply a payment against a credit note")
+                inv_due = round_money(to_decimal(inv["grand_total"]) - to_decimal(inv["paid_amount"]))
+                if amt > inv_due:
+                    raise ValueError(f"Payment amount {amt} exceeds invoice balance due {inv_due}")
+            if bill_id:
+                bill = self.get_ap_bill(tenant_id, bill_id)
+                if bill.get("bill_type") == "debit_note":
+                    raise ValueError("Cannot apply a payment against a vendor debit note")
+                bill_due = round_money(to_decimal(bill["grand_total"]) - to_decimal(bill["paid_amount"]))
+                if amt > bill_due:
+                    raise ValueError(f"Payment amount {amt} exceeds bill balance due {bill_due}")
+
             pno = self.custom_fields.next_number(tenant_id, company_id, "PAY")
             jrn_id = None
             if status == "cleared":
@@ -734,13 +754,11 @@ class FinanceService(FinanceContract):
                 (pid, tenant_id, company_id, pno, direction, party_type, party_id, invoice_id, bill_id, payment_mode, cheque_no, pdc_maturity_date, str(amt), pdate, status, jrn_id, reference, utc_now_iso()),
             )
 
-            if invoice_id and status == "cleared":
-                inv = self.get_ar_invoice(tenant_id, invoice_id)
+            if inv and status == "cleared":
                 new_paid = to_decimal(inv["paid_amount"]) + amt
                 new_status = "paid" if new_paid >= to_decimal(inv["grand_total"]) else "partial"
                 self.db.execute("UPDATE fin_ar_invoices SET paid_amount=?, status=? WHERE tenant_id = ? AND id=?", (str(round_money(new_paid)), new_status, tenant_id, invoice_id))
-            if bill_id and status == "cleared":
-                bill = self.get_ap_bill(tenant_id, bill_id)
+            if bill and status == "cleared":
                 new_paid = to_decimal(bill["paid_amount"]) + amt
                 new_status = "paid" if new_paid >= to_decimal(bill["grand_total"]) else "partial"
                 self.db.execute("UPDATE fin_ap_bills SET paid_amount=?, status=? WHERE tenant_id = ? AND id=?", (str(round_money(new_paid)), new_status, tenant_id, bill_id))
@@ -958,8 +976,22 @@ class FinanceService(FinanceContract):
         buckets = {"current": Decimal("0"), "1_30": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "90_plus": Decimal("0")}
         details: List[Dict[str, Any]] = []
         for r in rows:
+            if side == "ar" and r.get("invoice_type") == "proforma":
+                continue
             bal = to_decimal(r["grand_total"]) - to_decimal(r["paid_amount"])
             if bal <= 0:
+                continue
+            is_credit_contra = (side == "ar" and r.get("invoice_type") == "credit_note") or (side == "ap" and r.get("bill_type") == "debit_note")
+            if is_credit_contra:
+                buckets["current"] -= bal
+                details.append({
+                    "id": r["id"],
+                    "party": r.get("customer_name") or r.get("vendor_name"),
+                    "due_date": r["due_date"],
+                    "days_overdue": 0,
+                    "bucket": "current",
+                    "balance": -money_float(bal),
+                })
                 continue
             due = dt.date.fromisoformat(r["due_date"])
             days_over = (today - due).days
@@ -979,14 +1011,14 @@ class FinanceService(FinanceContract):
 
     def get_gst_summary(self, tenant_id: str, company_id: str) -> Dict[str, Any]:
         ar = self.db.fetchall("SELECT subtotal, cgst_total, sgst_total, igst_total, tax_total, invoice_type FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))
-        ap = self.db.fetchall("SELECT subtotal, tax_total, tds_amount FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))
+        ap = self.db.fetchall("SELECT subtotal, tax_total, tds_amount, bill_type FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))
         out_tax = Decimal("0")
         out_cgst = Decimal("0")
         out_sgst = Decimal("0")
         out_igst = Decimal("0")
         out_taxable = Decimal("0")
         for r in ar:
-            if r["invoice_type"] == "proforma":
+            if r["invoice_type"] in ("proforma", "opening_balance"):
                 continue
             sign = Decimal("-1") if r["invoice_type"] == "credit_note" else Decimal("1")
             out_taxable += sign * to_decimal(r["subtotal"])
@@ -994,9 +1026,16 @@ class FinanceService(FinanceContract):
             out_cgst += sign * to_decimal(r["cgst_total"])
             out_sgst += sign * to_decimal(r["sgst_total"])
             out_igst += sign * to_decimal(r["igst_total"])
-        in_tax = sum((to_decimal(b["tax_total"]) for b in ap), Decimal("0"))
-        in_taxable = sum((to_decimal(b["subtotal"]) for b in ap), Decimal("0"))
-        tds_total = sum((to_decimal(b["tds_amount"]) for b in ap), Decimal("0"))
+        in_tax = Decimal("0")
+        in_taxable = Decimal("0")
+        tds_total = Decimal("0")
+        for b in ap:
+            if b.get("bill_type") == "opening_balance":
+                continue
+            sign = Decimal("-1") if b.get("bill_type") == "debit_note" else Decimal("1")
+            in_tax += sign * to_decimal(b["tax_total"])
+            in_taxable += sign * to_decimal(b["subtotal"])
+            tds_total += sign * to_decimal(b["tds_amount"])
         return {
             "gstr1_outward_supplies": {"taxable_value": money_float(out_taxable), "cgst": money_float(out_cgst), "sgst": money_float(out_sgst), "igst": money_float(out_igst), "total_output_tax": money_float(out_tax)},
             "gstr2b_itc": {"taxable_purchases": money_float(in_taxable), "eligible_itc": money_float(in_tax)},
@@ -1026,8 +1065,25 @@ class FinanceService(FinanceContract):
     def financial_statements(self, tenant_id: str, company_id: str) -> Dict[str, Any]:
         tb = self.trial_balance(tenant_id, company_id)
         totals: Dict[str, Decimal] = {"asset": Decimal("0"), "liability": Decimal("0"), "equity": Decimal("0"), "revenue": Decimal("0"), "cogs": Decimal("0"), "expense": Decimal("0")}
+        current_assets = Decimal("0")
+        current_liabilities = Decimal("0")
         for row in tb["accounts"]:
-            totals[row["account_type"]] += to_decimal(row["balance"])
+            bal = to_decimal(row["balance"])
+            totals[row["account_type"]] += bal
+            code = str(row["account_code"])
+            name_l = str(row["account_name"]).lower()
+            if row["account_type"] == "asset":
+                is_non_current = code.startswith(("14", "15", "16", "17", "18", "19")) or any(
+                    k in name_l for k in ("fixed asset", "accumulated depreciation", "non-current", "intangible")
+                )
+                if not is_non_current:
+                    current_assets += bal
+            elif row["account_type"] == "liability":
+                is_non_current = code.startswith(("25", "26", "27", "28", "29")) or any(
+                    k in name_l for k in ("long-term", "long term", "non-current")
+                )
+                if not is_non_current:
+                    current_liabilities += bal
 
         gross_profit = totals["revenue"] - totals["cogs"]
         net_profit = gross_profit - totals["expense"]
@@ -1037,7 +1093,7 @@ class FinanceService(FinanceContract):
 
         gross_margin = float((gross_profit / totals["revenue"]) * Decimal("100")) if totals["revenue"] > 0 else 0.0
         net_margin = float((net_profit / totals["revenue"]) * Decimal("100")) if totals["revenue"] > 0 else 0.0
-        current_ratio = float(assets / liabilities) if liabilities > 0 else 0.0
+        current_ratio = float(current_assets / current_liabilities) if current_liabilities > 0 else 0.0
 
         cash_bal = self.get_account_balance(tenant_id, company_id, "1000")["balance"] + self.get_account_balance(tenant_id, company_id, "1010")["balance"]
         return {
@@ -1049,6 +1105,8 @@ class FinanceService(FinanceContract):
                 "net_profit": money_float(net_profit),
             },
             "balance_sheet": {
+                "current_assets": money_float(current_assets),
+                "current_liabilities": money_float(current_liabilities),
                 "total_assets": money_float(assets),
                 "total_liabilities": money_float(liabilities),
                 "total_equity_including_profit": money_float(equity),
