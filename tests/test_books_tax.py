@@ -6,6 +6,7 @@ import json
 import zipfile
 from decimal import Decimal
 
+from packages.modules.books.assets import charged_by
 from packages.modules.books.gstr2b import loose, match, read_2b
 from packages.modules.documents.india import gstin_check_digit
 from tests.books_base import BooksCase, b64, gstin
@@ -128,6 +129,70 @@ class TestReverseCharge(BooksCase):
             with self.assertRaisesRegex(ValueError, words):
                 self.bill(amount, rate, tax=tax)
         self.assertEqual((self.fin.list_ap_bills(*self.k), self.balance("1300"), self.balance("2000")), ([], 0, 0))
+
+
+class TestAssets(BooksCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.assets = self.app.services["assets"]
+
+    def add(self, **kw):
+        return self.assets.add(*self.k, {"name": "Lathe", "kind": "Machinery", "bought": "2025-10-01", "cost": 110000, "salvage": 10000, "life": 10, "paid_from": "1010", **kw}, "t")["id"]
+
+    def test_even_charge_by_days(self) -> None:
+        # 1 lakh over the 3,652 days from 1 October 2025 to 30 September 2035
+        a = {"bought": "2025-10-01", "starts_on": "2025-10-01", "opening": Decimal(0), "cost": Decimal(110000), "salvage": Decimal(10000), "life": 10, "method": "SLM", "rate": Decimal(0)}
+        expect = {"2025-09-30": "0", "2025-10-01": "27.38", "2026-03-31": "4983.57", "2027-03-31": "14978.09", "2035-09-29": "99972.62", "2035-09-30": "100000", "2099-01-01": "100000"}
+        self.assertEqual({d: charged_by(a, d) for d in expect}, {d: Decimal(v) for d, v in expect.items()})
+
+    def test_reducing_charge_by_days(self) -> None:
+        # 182 of 365 days at 20% on 1,00,000, then a whole year on what is left, and never below the value at the end
+        a = {"bought": "2025-10-01", "starts_on": "2025-10-01", "opening": Decimal(0), "cost": Decimal(100000), "salvage": Decimal(60000), "life": 1, "method": "WDV", "rate": Decimal(20)}
+        expect = {"2026-03-31": "9972.60", "2027-03-31": "27978.08", "2028-03-31": "40000"}
+        self.assertEqual({d: charged_by(a, d) for d in expect}, {d: Decimal(v) for d, v in expect.items()})
+
+    def test_never_charged_twice_and_each_year_gets_its_own(self) -> None:
+        self.add()
+        out = self.assets.depreciate(*self.k, "2026-06-30", "t")
+        self.assertEqual((out["total"], out["assets"]), (7475.36, 1))  # 273 days
+        self.assertEqual([(e["period_date"], e["amount"]) for e in self.app.services["db"].fetchall("SELECT * FROM fin_depreciation_entries ORDER BY period_date")], [("2026-03-31", "4983.57"), ("2026-06-30", "2491.79")])
+        for on in ("2026-06-30", "2026-04-30"):
+            self.assertEqual(self.assets.depreciate(*self.k, on, "t")["total"], 0)
+        self.assertEqual(self.assets.depreciate(*self.k, "2026-07-31", "t")["total"], 848.85)  # 304 days are 8,324.21
+        r = self.assets.register(*self.k, "2026-07-31")
+        self.assertEqual((r["agrees"], r["schedule"]["agrees"], r["value"], r["schedule"]["rows"][0]["charged_start"], r["schedule"]["rows"][0]["charge"]), (True, True, 101675.79, 4983.57, 3340.64))
+        self.assertTrue(self.books.balance_sheet(*self.k, "2026-07-31")["balanced"])
+
+    def test_sale_with_gain_loss_and_invoice(self) -> None:
+        one, two, three = self.add(), self.add(), self.add()
+        # On 30 June 2026 the value left is 1,10,000 less 7,475.36
+        self.assertEqual(self.assets.dispose(*self.k, one, {"on": "2026-06-30", "price": 105000}, "t"), {"code": "FA-001", "value": 102524.64, "gain": 2475.36})
+        self.assertEqual(self.assets.dispose(*self.k, two, {"on": "2026-06-30"}, "t")["gain"], -102524.64)
+        self.invoice("2026-06-30", 102524.64)
+        self.assets.dispose(*self.k, three, {"on": "2026-06-30", "price": 102524.64, "into": "invoice"}, "t")
+        self.assertEqual([self.balance(c) for c in ("1400", "1410", "4200", "6210", "4000")], [0, 0, 2475.36, 102524.64, 0])
+        with self.assertRaisesRegex(ValueError, "left the books"):
+            self.assets.dispose(*self.k, one, {"on": "2026-06-30"}, "t")
+        s = self.assets.schedule(*self.k, "2026-06-30")
+        self.assertEqual((s["agrees"], s["total"]["sold"], s["total"]["cost_end"], s["total"]["charged_sold"]), (True, 330000, 0, 22426.08))
+        self.assertEqual(self.assets.schedule(*self.k, "2026-06-29")["total"]["cost_end"], 330000)
+
+    def test_from_earlier_books_and_refusals(self) -> None:
+        self.app.services["closing"].save_opening(*self.k, {"date": "2026-03-31", "lines": [{"account_code": "1400", "debit": 110000}, {"account_code": "1410", "credit": 5000}]}, "t")
+        asset = self.add(paid_from="", opening=5000, opening_on="2026-03-31")
+        r = self.assets.register(*self.k, "2027-03-31")
+        # 95,000 is left for the 3,470 days up to 30 September 2035
+        self.assertEqual((r["agrees"], r["assets"][0]["to_post"], r["schedule"]["total"]["cost_start"]), (True, 9992.80, 110000))
+        self.assets.depreciate(*self.k, "2026-12-01", "t")
+        with self.assertRaisesRegex(ValueError, "beyond that day"):
+            self.assets.dispose(*self.k, asset, {"on": "2026-11-30"}, "t")
+        for bad, words in (({"cost": 0}, "cost"), ({"salvage": 110000}, "lower"), ({"life": 0}, "years"), ({"method": "WDV"}, "rate"), ({"opening": 5}, "day up to"), ({"opening_on": "2026-03-31"}, "paid for already"), ({"bought": "2099-01-01"}, "still to come"), ({"code": "FA-001"}, "in the list")):
+            with self.assertRaisesRegex(ValueError, words):
+                self.add(**bad)
+        self.app.services["closing"].lock(*self.k, {"until": "2026-04-30"}, "t")
+        self.add(paid_from="")  # not charged for the locked year
+        with self.assertRaisesRegex(ValueError, "locked"):
+            self.assets.depreciate(*self.k, "2026-12-01", "t")
 
 
 del BooksCase  # not to be collected here

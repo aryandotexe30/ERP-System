@@ -978,6 +978,11 @@ class FinanceService(FinanceContract):
         book = cost - accum
         if book <= salvage:
             raise ValueError("Asset is already fully depreciated")
+        # The charge below is for a whole year, so one asset can take it only once in a financial year (1 April to 31 March).
+        pdate = period_date or today_iso()
+        year = int(pdate[:4]) - (pdate[5:7] < "04")
+        if self.db.fetchone("SELECT id FROM fin_depreciation_entries WHERE tenant_id = ? AND asset_id = ? AND period_date >= ? AND period_date <= ?", (tenant_id, asset_id, f"{year}-04-01", f"{year + 1}-03-31")):
+            raise ValueError("Depreciation for this year is in the books already")
 
         if asset["depreciation_method"] == "WDV":
             dep = round_money(book * to_decimal(asset["wdv_rate_pct"]) / Decimal("100"))
@@ -986,7 +991,6 @@ class FinanceService(FinanceContract):
         if book - dep < salvage:
             dep = round_money(book - salvage)
 
-        pdate = period_date or today_iso()
         with self.db.transaction(tenant_id):
             jrn = self.post_journal_entry(
                 tenant_id, company_id,

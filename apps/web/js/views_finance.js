@@ -105,7 +105,7 @@ async function invoiceForm(view) {
 async function billEntryForm(view) {
   const [{ vendors }, { accounts }] = await Promise.all([view.api("/api/v1/procurement/vendors"), view.get("/accounts")]);
   if (!vendors.length) throw new Error("Add a supplier in Purchases first.");
-  const costs = accounts.filter((a) => a.account_type === "expense");
+  const costs = accounts.filter((a) => a.account_type === "expense" || (hasBooks() && a.code === "1400"));
   const kinds = hasBooks() ? (await view.api(`${BOOKS}/tds/rates`)).rates : [];
   const names = [...new Map(kinds.map((r) => [r.kind, r.name]))];
   let why = "";
