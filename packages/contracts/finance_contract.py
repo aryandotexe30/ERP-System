@@ -101,6 +101,10 @@ class FinanceContract(ABC):
         """Record a direct expense entry (e.g. Fleet toll/fuel, HR reimbursement)."""
 
     @abstractmethod
+    def use_credit(self, tenant_id: str, company_id: str, note_id: str, target_id: str, amount: Optional[float] = None, actor_id: str = "system") -> Dict[str, Any]:
+        """Set a credit note against an invoice, or a debit note against a bill. All that fits is used when no amount is given."""
+
+    @abstractmethod
     def get_account_balance(
         self,
         tenant_id: str,

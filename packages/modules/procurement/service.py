@@ -637,6 +637,9 @@ class ProcurementService:
                 ref_type="purchase_return", ref_id=rid, actor_id=actor_id,
                 bill_type="debit_note",
             )
+            bill = self.db.fetchone("SELECT id, grand_total, paid_amount FROM fin_ap_bills WHERE tenant_id = ? AND grn_id = ? AND status IN ('open', 'partial')", (tenant_id, grn_id)) if grn_id else None
+            if bill and to_decimal(bill["grand_total"]) > to_decimal(bill["paid_amount"]):
+                self.finance.use_credit(tenant_id, company_id, dn["id"], bill["id"], actor_id=actor_id)
             row = self.db.fetchone("SELECT * FROM proc_returns WHERE tenant_id = ? AND id = ?", (tenant_id, rid))
             assert row is not None
             row["debit_note_id"] = dn["id"]

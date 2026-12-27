@@ -149,6 +149,26 @@ class TestSales(FlowCase):
             with self.subTest(qty=qty, price=price), self.assertRaises(ValueError):
                 self.sales.process_rma(*self.k, self.cust, self.item, self.wh, qty, price, order_id=so["id"])
 
+    def test_return_comes_off_the_unpaid_invoice(self) -> None:
+        fin = self.app.services["finance"]
+        self.inv.record_manual_movement(*self.k, self.item, self.wh, 10, unit_cost=60, movement_type="opening")
+        so = self.sales.create_sales_order(*self.k, self.cust, [{"item_id": self.item, "qty": 5, "unit_price": 100}], warehouse_id=self.wh)
+        inv = self.sales.deliver_and_invoice(*self.k, so["id"], self.wh)["invoice"]
+        note = self.sales.process_rma(*self.k, self.cust, self.item, self.wh, 2, order_id=so["id"])["credit_note_id"]
+        after = fin.get_ar_invoice(self.k[0], inv["id"])
+        self.assertAlmostEqual(after["balance_due"], float(inv["grand_total"]) * 3 / 5, places=2)
+        self.assertEqual(fin.get_ar_invoice(self.k[0], note)["balance_due"], 0)
+        with self.assertRaises(ValueError):  # used up already
+            fin.use_credit(*self.k, note, inv["id"])
+        # Paid first, returned later: the credit waits for another invoice
+        fin.record_payment(*self.k, "inbound", "customer", self.cust, after["balance_due"], invoice_id=inv["id"])
+        waiting = self.sales.process_rma(*self.k, self.cust, self.item, self.wh, 1, order_id=so["id"])["credit_note_id"]
+        other = self.sales.create_sales_order(*self.k, self.cust, [{"item_id": self.item, "qty": 1, "unit_price": 100}], warehouse_id=self.wh)
+        bill = self.sales.deliver_and_invoice(*self.k, other["id"], self.wh)["invoice"]
+        self.assertGreater(fin.get_ar_invoice(self.k[0], waiting)["balance_due"], 0)
+        self.assertEqual(fin.use_credit(*self.k, waiting, bill["id"])["still_due"], 0)
+        self.assertEqual(sum(fin.get_aging_report(*self.k, "ar")["buckets"].values()), fin.get_account_balance(*self.k, "1100")["balance"])
+
     def test_counter_bills_stand_alone(self) -> None:
         self.buy(10, 100)
         out = self.sales.sync_pos_batch(*self.k, self.wh, [self.bill("a", 2), self.bill("b", 99), self.bill("c", 1, payments=[{"mode": "cash", "amount": 500}]), self.bill("d", 1, payments=[])])

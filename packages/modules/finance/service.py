@@ -768,6 +768,37 @@ class FinanceService(FinanceContract):
         self.events.publish(events_schema.FINANCE_PAYMENT_RECORDED, pay, tenant_id=tenant_id)
         return pay
 
+    def use_credit(self, tenant_id: str, company_id: str, note_id: str, target_id: str, amount: Optional[float] = None, actor_id: str = "system") -> Dict[str, Any]:
+        """Set a credit note against an invoice of the same customer, or a debit note against a bill of the same supplier.
+
+        No journal is needed: the note already came off the customer's or supplier's balance when it was made.
+        """
+        for table, party, kind, note_type, name in (("fin_ar_invoices", "customer_id", "invoice_type", "credit_note", "invoice"), ("fin_ap_bills", "vendor_id", "bill_type", "debit_note", "bill")):
+            query = f"SELECT * FROM {table} WHERE tenant_id = ? AND company_id = ? AND id = ?"
+            with self.db.transaction(tenant_id):
+                note = self.db.fetchone(query, (tenant_id, company_id, note_id))
+                if not note or note[kind] != note_type:
+                    continue
+                target = self.db.fetchone(query, (tenant_id, company_id, target_id))
+                if not target or target[party] != note[party] or target[kind] in (note_type, "proforma"):
+                    raise ValueError(f"Choose an {name} of the same customer" if name == "invoice" else "Choose a bill of the same supplier")
+                free = round_money(to_decimal(note["grand_total"]) - to_decimal(note["paid_amount"]))
+                due = round_money(to_decimal(target["grand_total"]) - to_decimal(target["paid_amount"]))
+                used = min(free, due) if amount is None else round_money(amount)
+                if used <= 0:
+                    raise ValueError("There is nothing left to set off")
+                if used > free or used > due:
+                    raise ValueError(f"Only {money_float(min(free, due)):.2f} can be set off")
+                for row in (note, target):
+                    settled = round_money(to_decimal(row["paid_amount"]) + used)
+                    self.db.execute(
+                        f"UPDATE {table} SET paid_amount = ?, status = ? WHERE tenant_id = ? AND id = ?",
+                        (str(settled), "paid" if settled >= round_money(row["grand_total"]) else "partial", tenant_id, row["id"]),
+                    )
+                self.audit.log(tenant_id, actor_id, "finance.credit_used", table, target_id, new_values={"note": note_id, "amount": money_float(used)})
+            return {"note_id": note_id, "target_id": target_id, "amount": money_float(used), "left_on_note": money_float(free - used), "still_due": money_float(due - used)}
+        raise KeyError("Credit note not found")
+
     def record_expense(
         self,
         tenant_id: str,

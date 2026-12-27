@@ -112,6 +112,24 @@ async function billEntryForm(view) {
   });
 }
 
+/** Money left on a credit or debit note can go against something else that is unpaid. */
+function creditForm(view, note, list) {
+  const party = note.customer_name || note.vendor_name;
+  const open = list.filter((x) => isDue(x) && (x.customer_id || x.vendor_id) === (note.customer_id || note.vendor_id));
+  if (!open.length) return view.toast(`${party} has nothing unpaid to use this against. It stays on their account.`);
+  openForm({
+    title: `Use ${note.invoice_no || note.bill_no}`, submit: "Set off", note: `${money(note.balance_due)} is left on this note for ${party}.`,
+    fields: [{ name: "target_id", label: "Against", type: "select", required: true, value: open[0].id, options: open.map((x) => [x.id, `${x.invoice_no || x.vendor_invoice_no || x.bill_no}, ${money(x.balance_due)} due`]) },
+      { name: "amount", label: "Amount ₹", type: "number", help: "As much as fits, if left empty" }],
+    onSubmit: async (d) => {
+      const done = await view.post("/credits/use", { ...d, note_id: note.id });
+      view.toast(`${money(done.amount)} set off`);
+      view.reload();
+    },
+  });
+}
+const noteBadge = (x, label) => html`${badge("credit", label)}<span class="sub">${x.balance_due > 0 ? `${money(x.balance_due)} not used yet` : "Used"}</span>`;
+
 // ── Invoices and bills ──────────────────────────────────────────────────
 async function invoicesTab(view) {
   const [{ invoices }, buyers] = await Promise.all([view.get("/ar/invoices"), can("sales.read") ? view.api("/api/v1/sales/customers").catch(() => null) : null]);
@@ -121,8 +139,9 @@ async function invoicesTab(view) {
     ["Customer", (i) => html`${i.customer_name}${i.invoice_type !== "tax_invoice" && html`<span class="sub">${sentence(i.invoice_type)}</span>`}`],
     ["Date", (i) => date(i.issue_date)], ["Due", (i) => (i.invoice_type === "credit_note" ? "–" : dueCell(i))],
     ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "–" : money(i.balance_due)), "num"],
-    ["Status", (i) => (i.invoice_type === "credit_note" ? badge("credit", "Credit note") : payBadge(i))],
+    ["Status", (i) => (i.invoice_type === "credit_note" ? noteBadge(i, "Credit note") : payBadge(i))],
     ["", (i) => {
+      if (isCredit(i)) return write() && i.balance_due > 0 && button("Use", "use", { id: i.id });
       const remind = isDue(i) && remindLink(i, customer(i), state.bootstrap.company);
       return html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}${daysUntil(i.due_date) < 0 ? "Remind" : "WhatsApp"}</a>`}${write() && isDue(i) && button("Record payment", "pay", { id: i.id })}`;
     }, "do"],
@@ -130,6 +149,7 @@ async function invoicesTab(view) {
     { note: "Click an invoice number to print it or save it as a PDF", actions: write() && html`${can("sales.read") && button("Invoice for a service", "create")}${can("sales.write") && html`<a class="btn sm btn-primary" href="#/sales/orders?do=create">Sell stock</a>`}` }));
   view.actions = {
     pay: ({ id }) => payInvoice(view, invoices.find((i) => i.id === id)),
+    use: ({ id }) => creditForm(view, invoices.find((i) => i.id === id), invoices),
     create: () => invoiceForm(view),
   };
 }
@@ -138,12 +158,12 @@ const MATCH = { "3way_matched": ["matched", "Matches order and receipt"], "2way_
 async function billsTab(view) {
   const { bills } = await view.get("/ap/bills");
   view.show(card("Bills from suppliers", table([
-    ["Bill", (b) => html`<b>${b.bill_no}</b>${b.vendor_invoice_no && html`<span class="sub">Their no. ${b.vendor_invoice_no}</span>`}`], ["Supplier", (b) => b.vendor_name],
+    ["Bill", (b) => html`${isCredit(b) ? printLink("debit_note", b.id, b.bill_no, "") : html`<b>${b.bill_no}</b>`}${b.vendor_invoice_no && html`<span class="sub">Their no. ${b.vendor_invoice_no}</span>`}`], ["Supplier", (b) => b.vendor_name],
     ["Due", (b) => (isCredit(b) ? "–" : dueCell(b))], ["Check", (b) => { if (isCredit(b)) return "–"; if (b.bill_type === "opening_balance") return "From before"; const [tone, label] = MATCH[b.match_status] || [b.match_status, b.match_status]; return badge(tone, label); }],
-    ["Total", (b) => money(b.grand_total), "num"], ["Still due", (b) => (isCredit(b) ? "–" : money(b.balance_due)), "num"], ["Status", (b) => (isCredit(b) ? badge("credit", "Debit note") : payBadge(b))],
-    ["", (b) => write() && isDue(b) && button("Pay", "pay", { id: b.id }), "do"],
+    ["Total", (b) => money(b.grand_total), "num"], ["Still due", (b) => (isCredit(b) ? "–" : money(b.balance_due)), "num"], ["Status", (b) => (isCredit(b) ? noteBadge(b, "Debit note") : payBadge(b))],
+    ["", (b) => write() && b.balance_due > 0 && (isCredit(b) ? button("Use", "use", { id: b.id }) : isDue(b) && button("Pay", "pay", { id: b.id })), "do"],
   ], bills, { search: "Find a bill or supplier", export: "Bills", empty: "No bills yet. Enter one from a goods receipt in Purchases." }), { note: "What you owe, after TDS", actions: write() && can("procurement.read") && button("Bill for an expense", "create", {}, "primary") }));
-  view.actions = { create: () => billEntryForm(view), pay: ({ id }) => payBill(view, bills.find((b) => b.id === id)) };
+  view.actions = { create: () => billEntryForm(view), use: ({ id }) => creditForm(view, bills.find((b) => b.id === id), bills), pay: ({ id }) => payBill(view, bills.find((b) => b.id === id)) };
 }
 
 async function paymentsTab(view) {

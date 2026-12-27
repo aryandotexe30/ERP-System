@@ -120,7 +120,7 @@ class Demo:
             ("RM-SHEET", "MS Sheet 2mm", "Raw material", "KG", "7208", 68, 0, 3600, 1200, 0),
             ("RM-ROD", "SS Shaft Rod 20mm", "Raw material", "MTR", "7222", 305, 0, 180, 80, 0),
             ("BO-MOTOR1", "Motor 1HP", "Bought out", "PCS", "8501", 2350, 0, 180, 70, 0),
-            ("BO-MOTOR2", "Motor 2HP", "Bought out", "PCS", "8501", 3480, 0, 80, 30, 0),
+            ("BO-MOTOR2", "Motor 2HP", "Bought out", "PCS", "8501", 3480, 0, 80, 50, 0),
             ("BO-SEAL", "Mechanical Seal 20mm", "Bought out", "PCS", "8484", 138, 240, 500, 200, 1),
             ("BO-BOLT", "Hex Bolt M8 x 40", "Hardware", "PCS", "7318", 3.2, 0, 8000, 3000, 0),
             ("SA-CASING", "Pump Casing", "Sub-assembly", "PCS", "8413", 0, 1150, 0, 0, 1),
@@ -228,7 +228,7 @@ class Demo:
 
     def pay_bill_later(self, bill: Dict[str, Any], days: int) -> None:
         self.on(dt.date.today() + dt.timedelta(days=days - 2), lambda: self.fin.record_payment(
-            *self.k, "outbound", "vendor", bill["vendor_id"], float(bill["grand_total"]), bill_id=bill["id"], reference=f"NEFT {self.rng.randint(100000, 999999)}", actor_id=self.user["accounts"]))
+            *self.k, "outbound", "vendor", bill["vendor_id"], self.fin.get_ap_bill(self.tid, bill["id"])["balance_due"], bill_id=bill["id"], reference=f"NEFT {self.rng.randint(100000, 999999)}", actor_id=self.user["accounts"]))
 
     def make(self, sku: str, qty: int, reject: int = 0) -> None:
         t, c, who = self.tid, self.cid, self.user["owner"]
@@ -268,8 +268,13 @@ class Demo:
         total = float(inv["grand_total"])
         parts = [total] if self.rng.random() > 0.15 else [round(total * 0.6), total - round(total * 0.6)]
         for n, amount in enumerate(parts):
-            self.on(due + dt.timedelta(days=12 * n), lambda amount=amount: self.fin.record_payment(
-                *self.k, "inbound", "customer", cust["id"], amount, invoice_id=inv["id"], payment_mode=self.rng.choice(("bank_transfer", "bank_transfer", "upi", "cheque")), reference=f"UTR {self.rng.randint(10**7, 10**8)}", actor_id=self.user["accounts"]))
+            self.on(due + dt.timedelta(days=12 * n), lambda amount=amount: self.collect(cust, inv["id"], amount))
+
+    def collect(self, cust: Dict[str, Any], invoice_id: str, amount: float) -> None:
+        amount = min(amount, self.fin.get_ar_invoice(self.tid, invoice_id)["balance_due"])  # less after a return
+        if amount > 0:
+            self.fin.record_payment(*self.k, "inbound", "customer", cust["id"], amount, invoice_id=invoice_id, payment_mode=self.rng.choice(("bank_transfer", "bank_transfer", "upi", "cheque")),
+                                    reference=f"UTR {self.rng.randint(10**7, 10**8)}", actor_id=self.user["accounts"])
 
     def counter(self) -> None:
         for n in range(self.rng.randint(1, 3)):
@@ -288,21 +293,21 @@ class Demo:
             if code == "6000" and self.months_left < 2 and "hrms" in self.app.services:
                 continue  # these two months are paid through HR
             self.fin.record_expense(*self.k, code, amount, what, actor_id=self.user["accounts"])
-        balance = {code: float(self.fin.get_account_balance(*self.k, code)["balance"]) for code in ("1000", "1300", "2110", "2120", "2130")}
-        if balance["1000"] > 40000:
-            banked = round(balance["1000"] - 25000)
+        cash = float(self.fin.get_account_balance(*self.k, "1000")["balance"])
+        if cash > 40000:
+            banked = round(cash - 25000)
             self.fin.post_journal_entry(*self.k, [{"account_code": "1010", "debit": banked, "credit": 0}, {"account_code": "1000", "debit": 0, "credit": banked}], description="Counter cash paid into the bank", ref_type="deposit", actor_id=self.user["accounts"])
-        self.on((dt.date.today().replace(day=1) + dt.timedelta(days=32)).replace(day=20), lambda: self.pay_gst(balance))
+        owed = {code: float(self.fin.get_account_balance(*self.k, code)["balance"]) for code in ("1300", "2110", "2120", "2130")}
+        self.on((dt.date.today().replace(day=1) + dt.timedelta(days=32)).replace(day=20), lambda: self.pay_gst(owed))
 
     def pay_gst(self, owed: Dict[str, float]) -> None:
         """Pay last month's GST: tax charged on sales, less the credit on purchases."""
-        tax = {code: abs(owed[code]) for code in ("2110", "2120", "2130")}
-        credit = abs(owed["1300"])
-        if sum(tax.values()) <= credit:
-            return
-        lines = [{"account_code": code, "debit": amount, "credit": 0} for code, amount in tax.items() if amount]
-        lines += [{"account_code": "1300", "debit": 0, "credit": credit}, {"account_code": "1010", "debit": 0, "credit": round(sum(tax.values()) - credit, 2)}]
-        self.fin.post_journal_entry(*self.k, lines, description="GST paid for last month", ref_type="gst_payment", actor_id=self.user["accounts"])
+        tax = {code: owed[code] for code in ("2110", "2120", "2130") if owed[code] > 0}
+        net = round(sum(tax.values()) - owed["1300"], 2)
+        if net > 0:
+            lines = [{"account_code": code, "debit": amount, "credit": 0} for code, amount in tax.items()]
+            lines += [{"account_code": code, "debit": 0, "credit": amount} for code, amount in (("1300", owed["1300"]), ("1010", net)) if amount]
+            self.fin.post_journal_entry(*self.k, lines, description="GST paid for last month", ref_type="tax_payment", actor_id=self.user["accounts"])
 
     # ── Nine months, then today ───────────────────────────────────────────
     def run(self, today: Any, days: int = DAYS) -> None:
