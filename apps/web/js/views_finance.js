@@ -183,7 +183,7 @@ async function invoicesTab(view) {
   };
 }
 
-const MATCH = { "3way_matched": ["matched", "Matches order and receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
+const MATCH = { "3way_matched": ["matched", "Matches receipt"], "2way_matched": ["matched", "Matches order"], variance: ["variance", "Differs from order"], direct: ["direct", "Entered directly"] };
 async function billsTab(view) {
   const { bills } = await view.get("/ap/bills");
   view.show(card("Bills from suppliers", table([
