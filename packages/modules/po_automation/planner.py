@@ -138,7 +138,7 @@ def _describe(raw: Dict[str, Any], facts: engine.Facts, result: Dict[str, Any], 
     out["faster"] = _faster(facts, result, wanted, pack_days, last)
     out["checked_steps"] = [f"{s['name']} on {m['name']}" for m in out["make"] for s in m["steps"] if s["checked"]]
     out["cost"] = float(round_money(sum((qty * to_decimal(raw["items"][i]["standard_cost"]) for i, qty in wanted.items()), ZERO)))
-    out["words"] = _words(out)
+    out["words"] = words_for(out)
     return out
 
 
@@ -182,7 +182,7 @@ def _faster(facts: engine.Facts, result: Dict[str, Any], wanted: Dict[str, Decim
     return f"If {item.name} came today, everything could go on {long_date(sooner)} instead of {long_date(last)}" if sooner < last else ""
 
 
-def _words(plan: Dict[str, Any]) -> List[str]:
+def words_for(plan: Dict[str, Any]) -> List[str]:
     """The plan in plain sentences. Every figure comes from the plan itself."""
     out = []
     ready = [ln for ln in plan["lines"] if not ln["later"]]

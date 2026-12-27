@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 from decimal import Decimal
 from typing import Any, Dict, List
 
 from packages.core.utils import new_id, qty_float, to_decimal, today_iso, utc_now_iso
-from packages.modules.po_automation.common import ROBOT
+from packages.modules.po_automation.common import ROBOT, decimal
 from packages.modules.po_automation.matching import plain
 from packages.modules.po_automation.orders import OrdersMixin
 from packages.modules.po_automation.planner import long_date
@@ -24,8 +25,21 @@ class CarryOutMixin(OrdersMixin):
     def settle(self, tid: str, cid: str, order_id: str) -> None:
         """Check a new order and, when the limits allow it, carry it out without a person."""
         self.refresh(tid, cid, order_id)
-        if not self.settings(tid, cid)["automatic"]:
+        if self.settings(tid, cid)["automatic"]:
+            self._try_alone(tid, cid, order_id)
+        self._tell(tid, cid, self._order(tid, cid, order_id))
+
+    def _tell(self, tid: str, cid: str, order: Dict[str, Any]) -> None:
+        """A notice in the Inbox for an order nobody was looking at when it came in."""
+        dms = self.services.get("dms")
+        if not dms or (order["source"] != "api" and not order["started_at"] and order["status"] != "done"):
             return
+        done = order["status"] == "done"
+        asks = [c["text"] for c in json.loads(order["checks_json"]) if c["level"] in ("stop", "ask")]
+        subject = f"Customer order {order['ref_no']} was set up by itself" if done else f"Customer order {order['ref_no']} needs you"
+        dms.notify(tid, cid, "customer_po", subject, "" if done else order["problem"] or next(iter(asks), ""), f"#/module/po_automation/incoming?id={order['id']}", permission="sales.write", ref_id=order["id"])
+
+    def _try_alone(self, tid: str, cid: str, order_id: str) -> None:
         try:
             with self.db.transaction(tid):
                 order = self._waiting(tid, cid, order_id)
@@ -132,6 +146,38 @@ class CarryOutMixin(OrdersMixin):
                 made = self.procurement.create_requisition(tid, cid, lines, actor, "Production", "mrp")
                 self._link(tid, oid, "requisition", made["id"], made["req_no"], f"Find a supplier for {names}")
 
+    def order_requested(self, tid: str, cid: str, order_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
+        """Turn what was only asked for, because nobody had supplied it before, into a purchase order."""
+        costs = data.get("costs")
+        if not isinstance(costs, dict):
+            raise ValueError("Enter what each item costs")
+        with self.db.transaction(tid):
+            self.db.lock_row("poa_orders", tid, order_id)
+            self._order(tid, cid, order_id)
+            link = next((x for x in self._rows("poa_links", tid, order_id=order_id, kind="requisition") if x["ref_id"] == data.get("requisition_id")), None)
+            if not link:
+                raise KeyError("Purchase request not found")
+            req = self.procurement.get_requisition(tid, link["ref_id"])
+            if req["status"] not in ("open", "approved"):
+                raise ValueError(f"{req['req_no']} has already been dealt with")
+            vendor = next(iter(self._rows("proc_vendors", tid, id=str(data.get("vendor_id") or ""), company_id=cid)), None)
+            if not vendor:
+                raise ValueError("Choose the supplier")
+            lines, days = [], 0
+            for need in req["items"]:
+                item = self._item(tid, cid, need["item_id"])
+                cost = decimal(costs.get(item["id"]), f"The price of {item['name']}")
+                if cost <= 0:
+                    raise ValueError(f"Enter the price of {item['name']}")
+                lines.append({"item_id": item["id"], "description": item["name"], "qty": need["qty"], "unit_cost": cost, "tax_rate": item["tax_rate"]})
+                days = max(days, int(item["lead_time_days"]))
+            arrives = (dt.date.today() + dt.timedelta(days=days)).isoformat()
+            made = self.procurement.create_po(tid, cid, vendor["id"], lines, expected_date=arrives, actor_id=actor, requisition_id=req["id"])
+            names = ", ".join(f"{qty_float(ln['qty']):g} of {ln['description']}" for ln in lines)
+            self._link(tid, order_id, "purchase_order", made["id"], made["po_no"], f"Buy {names} from {made['vendor_name']}")
+            self._event(tid, order_id, actor, f"Ordered {names} from {made['vendor_name']}")
+        return self.get_order(tid, cid, order_id)
+
     def _link(self, tid: str, order_id: str, kind: str, ref_id: str, ref_no: str, label: str) -> None:
         seq = len(self._rows("poa_links", tid, order_id=order_id)) + 1
         self._insert("poa_links", {"id": new_id("pax"), "tenant_id": tid, "order_id": order_id, "seq": seq, "kind": kind, "ref_id": ref_id, "ref_no": ref_no, "label": label[:400]})
@@ -174,9 +220,7 @@ class CarryOutMixin(OrdersMixin):
                 self.db.execute("UPDATE core_approval_requests SET status = 'rejected', updated_at = ? WHERE tenant_id = ? AND id = ? AND status = 'pending'", (utc_now_iso(), tid, po["approval_request_id"] or ""))
         elif kind == "requisition":
             req = self.procurement.get_requisition(tid, ref)
-            if req["status"] == "converted":
-                raise ValueError(f"{req['req_no']} has already been ordered from a supplier. Cancel that purchase order first")
-            if req["status"] != "rejected":
+            if req["status"] != "rejected":  # refuses while a purchase order for it is still open
                 self.procurement.cancel_requisition(tid, cid, ref, why, actor)
         else:
             job = self.db.fetchone("SELECT status FROM mfg_subcontract_orders WHERE tenant_id = ? AND id = ?", (tid, ref)) or {}
@@ -203,6 +247,7 @@ class CarryOutMixin(OrdersMixin):
         """Where a set-up order stands now, from the records themselves."""
         today, links = today_iso(), []
         late: List[str] = []
+        to_order = 0
         done = {"work_order": [0, 0], "purchase_order": [0, 0]}
         for link in self._rows("poa_links", tid, "seq", order_id=order["id"]):
             kind, ref = link["kind"], link["ref_id"]
@@ -221,6 +266,9 @@ class CarryOutMixin(OrdersMixin):
             elif kind == "requisition":
                 req = self.procurement.get_requisition(tid, ref)
                 finished = req["status"] == "converted"
+                items = [self._item(tid, cid, n["item_id"]) for n in req["items"]] if req["status"] in ("open", "approved") else []
+                row["items"] = [{"item_id": i["id"], "name": i["name"], "uom": i["uom"], "qty": n["qty"], "cost": float(i["standard_cost"])} for i, n in zip(items, req["items"])]
+                to_order += bool(items)
                 row.update(status={"converted": "ordered"}.get(req["status"], req["status"]))
             elif kind == "subcontract_order":
                 sc = self.db.fetchone("SELECT status, due_date FROM mfg_subcontract_orders WHERE tenant_id = ? AND id = ?", (tid, ref)) or {}
@@ -245,6 +293,8 @@ class CarryOutMixin(OrdersMixin):
             stage = "Sent"
         elif waiting:
             stage = "Waiting for approval to buy"
+        elif to_order:
+            stage = "Needs a supplier"
         elif done["purchase_order"][0] < done["purchase_order"][1]:
             stage = "Waiting for materials"
         elif done["work_order"][0] < done["work_order"][1]:

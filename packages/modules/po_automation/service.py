@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from packages.core.utils import to_decimal, today_iso
 from packages.modules.po_automation.advice import AdviceMixin
-from packages.modules.po_automation.common import ROBOT
+from packages.modules.po_automation.common import ROBOT, SEND
 
 
 class PoAutomationService(AdviceMixin):
@@ -20,7 +20,7 @@ class PoAutomationService(AdviceMixin):
         for order in self._rows("poa_orders", tid, "created_at DESC, ref_no DESC", company_id=cid):
             checks = json.loads(order["checks_json"])
             row = {**{k: order[k] for k in ("id", "ref_no", "status", "po_number", "po_date", "needed_by", "source", "filename", "problem", "created_at")}, "customer": customers.get(order["customer_id"], order["customer_name"]),
-                   "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "waits_for": [c["text"] for c in checks if c["level"] in ("stop", "ask")]}
+                   "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "waits_for": [c["text"] for level in ("stop", "ask") for c in checks if c["level"] == level]}
             if order["status"] == "done":
                 track = self.track(tid, cid, order)
                 row.update(stage=track["stage"], due=track["due"], late=track["late"])
@@ -64,6 +64,29 @@ class PoAutomationService(AdviceMixin):
         except OSError:
             raise KeyError("The original file is no longer in storage") from None
         return {"filename": order["filename"] or order["ref_no"], "content_type": order["content_type"], "content_base64": base64.b64encode(data).decode()}
+
+    # ── Keys for other programs ───────────────────────────────────────────
+    def keys(self, tid: str) -> List[Dict[str, Any]]:
+        rows = self._rows("core_api_keys", tid, "created_at", scopes_json=json.dumps([SEND]), is_active=1)
+        return [{"id": r["id"], "name": r["name"], "starts": r["key_prefix"], "created_at": r["created_at"]} for r in rows]
+
+    def add_key(self, tid: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """A key that can hand in orders and nothing else. It is shown once."""
+        name = str(data.get("name") or "").strip()[:80]
+        if not name:
+            raise ValueError("Say what will use the key")
+        with self.db.transaction(tid):
+            made = self.auth.create_api_key(tid, user["id"], name, [SEND])
+            self._log(tid, user["id"], "key_added", "core_api_key", made["id"], {"name": name})
+        return {"key": made["api_key"]}
+
+    def remove_key(self, tid: str, key_id: str, actor: str) -> Dict[str, Any]:
+        with self.db.transaction(tid):
+            if not any(k["id"] == key_id for k in self.keys(tid)):
+                raise KeyError("Key not found")
+            self.db.execute("UPDATE core_api_keys SET is_active = 0 WHERE tenant_id = ? AND id = ?", (tid, key_id))
+            self._log(tid, actor, "key_removed", "core_api_key", key_id)
+        return {"keys": self.keys(tid)}
 
     def sample(self, tid: str, cid: str) -> Dict[str, str]:
         """A practice order in a customer's words, made from this company's own customers and items."""

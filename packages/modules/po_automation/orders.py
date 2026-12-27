@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 from decimal import Decimal
+from functools import partial
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional, Tuple
 
 from packages.core.utils import new_id, round_money, round_qty, to_decimal, today_iso, utc_now_iso
@@ -155,8 +157,8 @@ class OrdersMixin(CatalogueMixin):
         lines = self._lines(tid, order["id"])
         checks: List[Dict[str, str]] = []
 
-        def note(level: str, key: str, text: str) -> None:
-            checks.append({"level": level, "key": key, "text": text})
+        def note(level: str, key: str, text: str, line: str = "") -> None:
+            checks.append({"level": level, "key": key, "text": text, "line": line})
 
         customer = self._customer(tid, cid, order["customer_id"]) if order["customer_id"] else None
         self._check_customer(tid, cid, order, said, customer, limits, note)
@@ -169,7 +171,7 @@ class OrdersMixin(CatalogueMixin):
         if order["read_by"] == "ai":
             note("info" if limits["ai_orders"] else "ask", "ai", "AI read this document. Compare it with the original")
 
-        priced = [self._price_line(tid, cid, line, customer, limits, note) for line in lines]
+        priced = [self._price_line(tid, cid, line, customer, limits, partial(note, line=line["id"])) for line in lines]
         value = sum((p["total"] for p in priced), Decimal(0))
         ready = bool(lines) and all(p["ok"] for p in priced)
         if ready:
@@ -263,7 +265,7 @@ class OrdersMixin(CatalogueMixin):
         return out
 
     def _check_money(self, tid: str, cid: str, order: Dict[str, Any], said: Dict[str, Any], customer: Optional[Dict[str, Any]], priced: List[Dict[str, Any]], value: Decimal, limits: Dict[str, Any], note: Any) -> None:
-        if value > to_decimal(limits["max_value"]):
+        if limits["automatic"] and value > to_decimal(limits["max_value"]):
             note("ask", "value", f"The order is worth {rupees(value)} with GST, above your limit of {rupees(limits['max_value'])} for orders that run by themselves")
         if said.get("total"):
             total = to_decimal(said["total"])
@@ -291,6 +293,7 @@ class OrdersMixin(CatalogueMixin):
             return plan
         if order["option_id"] in {o["id"] for o in plan["options"]}:
             plan["choice"] = order["option_id"]
+            plan["words"] = planner.words_for(plan)
         chosen = next(o for o in plan["options"] if o["id"] == plan["choice"])
         if plan["needed_by"] and not chosen["on_time"]:
             note("info" if limits["late_orders"] else "ask", "late", f"It can go by {long_date(chosen['last'])}. The customer asked for {long_date(plan['needed_by'])}")
@@ -348,7 +351,7 @@ class OrdersMixin(CatalogueMixin):
     def change(self, tid: str, cid: str, order_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         """Correct what was read: customer, number, dates or how to send."""
         with self.db.transaction(tid):
-            order = self._waiting(tid, cid, order_id)
+            order = self._waiting(tid, cid, order_id, "unread")
             changes: Dict[str, Any] = {}
             for field in ("po_date", "needed_by"):
                 if field in data:
@@ -477,6 +480,9 @@ def file_type(raw: bytes, name: str) -> str:
     if b"\x00" in raw[:4000] or raw[:4] == b"\xd0\xcf\x11\xe0":
         raise ValueError("This kind of file can't be read. Use PDF, PNG, JPEG, Excel (.xlsx), CSV or text")
     return "text/plain"
+
+
+READS_PDF = find_spec("pypdf") is not None
 
 
 def pdf_words(raw: bytes) -> str:

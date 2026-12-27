@@ -8,6 +8,8 @@ from packages.core.utils import new_id, to_decimal, utc_now_iso
 
 ROBOT = "po_automation"  # stands for the app itself. It is no user, so it can never approve anything
 
+SEND = "po_automation.send"  # the only thing a key made here may do
+
 DEFAULTS: Dict[str, Any] = {
     "automatic": False,             # carry out orders that pass every limit without asking
     "max_value": 100000,            # with GST

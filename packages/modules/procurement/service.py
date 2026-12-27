@@ -326,8 +326,15 @@ class ProcurementService:
             req = self.get_requisition(tenant_id, req_id)
             if req["company_id"] != company_id:
                 raise KeyError("Requisition not found")
-            if req["status"] not in ("open", "approved"):
-                raise ValueError(f"{req['req_no']} is already {req['status']}")
+            if req["status"] == "rejected":
+                raise ValueError(f"{req['req_no']} is already rejected")
+            bought = self.db.fetchone(
+                "SELECT po.po_no FROM proc_po_lines l JOIN proc_purchase_orders po ON po.id = l.po_id "
+                "WHERE l.tenant_id = ? AND l.requisition_id = ? AND po.status NOT IN ('cancelled', 'rejected') LIMIT 1",
+                (tenant_id, req_id),
+            )
+            if bought:
+                raise ValueError(f"{req['req_no']} is already ordered on {bought['po_no']}. Cancel that order first")
             self.db.execute("UPDATE proc_requisitions SET status = 'rejected' WHERE tenant_id = ? AND id = ?", (tenant_id, req_id))
             self.audit.log(tenant_id, actor_id, "procurement.requisition_cancelled", "requisition", req_id, old_values={"status": req["status"]}, new_values={"status": "rejected", "reason": reason})
         return self.get_requisition(tenant_id, req_id)

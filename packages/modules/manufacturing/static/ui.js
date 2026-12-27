@@ -44,7 +44,7 @@ async function ordersTab(view) {
         ["Due", (o) => html`${date(o.due_date)} ${late.includes(o) && badge("overdue")}`],
         ["In progress", (o) => money(o.wip_value), "num"],
         ["Status", (o) => badge(o.status)],
-      ], orders, "No work orders yet.")}
+      ], orders, { empty: "No work orders yet.", search: "Find a work order or item" })}
     </div>
     ${!boms.length && html`<div class="card"><h3>New here?</h3><p class="muted small mb-12">Load a small pump factory to click through. It adds sample items, stock and ledger entries to this company, and there is no undo button.</p>${button("Load sample data", "sample")}</div>`}`);
   view.actions = {

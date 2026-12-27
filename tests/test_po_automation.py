@@ -392,6 +392,24 @@ class TestLimits(Case):
         line = self.sales.get_sales_order(self.tid, self.go(order)["sales_order_id"])["lines"][0]
         self.assertEqual((float(line["qty"]), float(line["unit_price"])), (20, 500))
 
+    def test_an_item_nobody_supplied_yet_can_be_ordered_from_the_order(self) -> None:
+        gasket = self.item("GASKET", 0, 90, 0, lead_time_days=4)
+        self.svc.save_settings(*self.k, {"automatic": False}, self.boss["id"])
+        order = self.go(self.add(("GASKET", "", 8, "Nos", 90)))
+        request = next(x for x in order["track"]["links"] if x["kind"] == "requisition")
+        self.assertEqual((order["track"]["stage"], request["items"][0]["qty"]), ("Needs a supplier", 8))
+        body = {"requisition_id": request["id"], "vendor_id": self.vendor, "costs": {gasket: 40}}
+        for wrong in ({"costs": {}}, {"costs": {gasket: 0}}, {"vendor_id": "x"}, {"costs": None}):
+            with self.assertRaises(ValueError):
+                self.svc.order_requested(*self.k, order["id"], {**body, **wrong}, self.boss["id"])
+        order = self.svc.order_requested(*self.k, order["id"], body, self.boss["id"])
+        self.assertEqual(order["track"]["stage"], "Waiting for materials")
+        with self.assertRaises(ValueError):
+            self.svc.order_requested(*self.k, order["id"], body, self.boss["id"])
+        po = next(x for x in order["track"]["links"] if x["kind"] == "purchase_order")
+        self.assertEqual(self.svc.undo(*self.k, order["id"], "", self.boss)["status"], "undone")
+        self.assertEqual((self.proc.get_po(self.tid, po["id"])["status"], self.proc.get_requisition(self.tid, request["id"])["status"]), ("cancelled", "rejected"))
+
     def test_impossible_plan_is_explained(self) -> None:
         self.app.db.execute("DELETE FROM mfg_work_center_shifts")
         order = self.add(("PUMP", "", 10, "Nos", 5000))
@@ -407,11 +425,17 @@ class TestLimits(Case):
         with zipfile.ZipFile(pack, "w") as z:
             z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
         body = {"filename": "po.xlsx", "content_base64": base64.b64encode(pack.getvalue()).decode()}
-        key = self.app.auth.create_api_key(self.tid, self.boss["id"], "mail", ["sales.write"])["api_key"]
+        key = self.app.auth.create_api_key(self.tid, self.boss["id"], "mail", ["po_automation.send"])["api_key"]
         send = lambda: self.app.handle_api("POST", "/api/v1/po-automation/incoming", {}, {"X-API-Key": key}, body)  # noqa: E731
         first, second = (json.loads(send()[2]) for _ in range(2))
         self.assertEqual((first["status"], first["already_here"], second["already_here"], first["ref_no"]), ("done", False, True, second["ref_no"]))
-        self.assertEqual(self.app.handle_api("PUT", "/api/v1/po-automation/settings", {}, {"X-API-Key": key}, {})[0], 403)
+        for method, path in (("PUT", "/settings"), ("GET", "/orders"), ("POST", "/orders"), ("POST", "/keys")):
+            self.assertEqual(self.app.handle_api(method, "/api/v1/po-automation" + path, {}, {"X-API-Key": key}, {})[0], 403)
+        self.assertEqual(self.svc.keys(self.tid)[0]["name"], "mail")
+        self.svc.remove_key(self.tid, self.svc.keys(self.tid)[0]["id"], self.boss["id"])
+        self.assertEqual(send()[0], 401)
+        inbox = self.app.db.fetchall("SELECT subject FROM dms_notifications WHERE event = 'customer_po' AND user_id = ?", (self.boss["id"],))
+        self.assertEqual([n["subject"] for n in inbox], [f"Customer order {first['ref_no']} was set up by itself"])
         for bad in (b"\x00\x01binary", b""):
             with self.assertRaises(ValueError):
                 self.svc.take_in(*self.k, {"filename": "a.exe", "content_base64": base64.b64encode(bad).decode()}, self.boss)
@@ -455,8 +479,9 @@ class TestAi(Case):
         self.app.services["ai"] = StandIn(ValueError("This month's limit is used up"))
         order = self.svc.take_in(*self.k, {"filename": "po.png", "content_base64": self.PICTURE}, self.boss)
         self.assertEqual((order["status"], order["problem"]), ("unread", "This month's limit is used up"))
+        order = self.svc.change(*self.k, order["id"], {"customer_id": self.agro, "po_number": "77"}, self.boss["id"])  # in either sequence
+        self.assertEqual(order["status"], "unread")
         order = self.svc.add_line(*self.k, order["id"], {"item_id": self.valve, "qty": 3}, self.boss["id"])
-        order = self.svc.change(*self.k, order["id"], {"customer_id": self.agro, "po_number": "77"}, self.boss["id"])
         self.assertEqual(self.go(order)["status"], "done")
 
     def test_odd_answers_are_refused_or_left_empty(self) -> None:

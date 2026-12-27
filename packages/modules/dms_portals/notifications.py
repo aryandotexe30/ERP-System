@@ -26,6 +26,7 @@ NOTICES: Dict[str, Notice] = {
     "ticket_created": Notice("A new support ticket", "cmms.ticket", True, "New ticket: {subject}", ""),
     "payment_received": Notice("A customer pays", "finance.write", True, "{amount} received", "{party}, {number}"),
     "order_confirmed": Notice("A new sales order", "sales.write", False, "New order {number} from {party}", "{amount}"),
+    "customer_po": Notice("A customer's purchase order comes in", "sales.write", True, "{subject}", "{body}"),
     "goods_received": Notice("Goods arrive", "procurement.write", False, "Goods received: {number}", ""),
     "document_expiring": Notice("A document is about to expire", "dms.write", True, "{title} expires on {date}", "Add the renewed copy as a new version."),
     "portal_quote": Notice("A customer answers a quote", "dms.portal", True, "{party} {response} quote {number}", "{note}"),

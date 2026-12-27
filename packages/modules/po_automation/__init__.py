@@ -12,6 +12,8 @@ from packages.modules.po_automation.service import PoAutomationService
 def _register_services(services: Dict[str, Any]) -> None:
     svc = PoAutomationService(services)
     services["po_automation"] = svc
+    if services.get("dms"):
+        services["dms"].register_record_type("customer_po", "Customer order", "poa_orders", "ref_no", "customer_name", "sales.read", "#/module/po_automation/incoming?q={no}")
     services["events"].subscribe(events_schema.MFG_WORK_ORDER_COMPLETED, svc.on_goods_in)
     services["events"].subscribe(events_schema.PROCUREMENT_GRN_RECEIVED, svc.on_goods_in)
 
@@ -24,7 +26,10 @@ def get_manifest() -> ModuleManifest:
         db_prefix="poa_",
         description="Reads customers' purchase orders, plans them within real stock and capacity, and sets everything up",
         dependencies=["sales_crm_pos", "inventory", "procurement", "manufacturing", "reports"],
-        permissions=["po_automation.limits"],
+        permissions=[
+            "po_automation.limits",  # what may go ahead without a person, and keys for other programs
+            "po_automation.send",    # hand in an order from another program
+        ],
         nav_items=[NavItem(id="po_automation", label="Customer orders", icon="tasks", route="#/module/po_automation", permission="sales.read", group="Core ERP", order=49)],
         migrations=POA_MIGRATIONS,
         register_routes=register_routes,

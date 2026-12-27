@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any, Callable, Dict
 
 from packages.core.http_router import HTTPError, Request, Router
+from packages.modules.po_automation.common import SEND
+from packages.modules.po_automation.orders import READS_PDF
 from packages.modules.po_automation.service import PoAutomationService
 
 BASE = "/api/v1/po-automation"
@@ -31,8 +33,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     get("/orders", READ, lambda t, c, r: svc.list_orders(t, c))
     post("/orders", WRITE, lambda t, c, i, d, u: svc.take_in(t, c, d, u))
-    # For another program, such as a mail forwarder, with an API key limited to sales.write.
-    post("/incoming", WRITE, lambda t, c, i, d, u: _receipt(svc.take_in(t, c, d, u, "api")))
+    # For another program, such as a mail forwarder, with an API key that can do nothing but this.
+    post("/incoming", SEND, lambda t, c, i, d, u: _receipt(svc.take_in(t, c, d, u, "api")))
     get("/sample", WRITE, lambda t, c, r: svc.sample(t, c))
     get("/orders/{id}", READ, lambda t, c, r: svc.get_order(t, c, r.path_params["id"]))
     get("/orders/{id}/original", READ, lambda t, c, r: svc.original(t, c, r.path_params["id"]))
@@ -48,6 +50,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/orders/{id}/reopen", WRITE, lambda t, c, i, d, u: svc.reopen(t, c, i, u["id"]))
     post("/orders/{id}/undo", WRITE, lambda t, c, i, d, u: svc.undo(t, c, i, str(d.get("reason") or ""), u))
 
+    post("/orders/{id}/buy", "procurement.write", lambda t, c, i, d, u: svc.order_requested(t, c, i, d, u["id"]))
+
     get("/catalogue", READ, lambda t, c, r: {"items": svc.catalogue(t, c)})
     get("/catalogue/{id}", READ, lambda t, c, r: svc.catalogue_item(t, c, r.path_params["id"]))
     post("/catalogue/{id}/names", WRITE, lambda t, c, i, d, u: svc.add_name(t, c, i, d, u["id"]))
@@ -56,7 +60,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/catalogue/{id}/prices", ITEMS, lambda t, c, i, d, u: svc.set_price(t, c, i, d, u["id"]))
     post("/catalogue/{id}/card", ITEMS, lambda t, c, i, d, u: svc.set_card(t, c, i, d, u["id"]))
 
-    router.add("GET", BASE + "/settings", lambda r: {"settings": svc.settings(r.tenant_id, company(r)), "ai": svc.ai_state(r.tenant_id, r.require_user())}, permission=READ, tags=["Customer orders"])
+    router.add("GET", BASE + "/settings", lambda r: {"settings": svc.settings(r.tenant_id, company(r)), "ai": svc.ai_state(r.tenant_id, r.require_user()), "reads_pdf": READS_PDF}, permission=READ, tags=["Customer orders"])
+    get("/keys", LIMITS, lambda t, c, r: {"keys": svc.keys(t)})
+    post("/keys", LIMITS, lambda t, c, i, d, u: svc.add_key(t, d, u))
+    post("/keys/{id}", LIMITS, lambda t, c, i, d, u: svc.remove_key(t, i, u["id"]), "DELETE")
     post("/settings", LIMITS, lambda t, c, i, d, u: svc.save_settings(t, c, d, u["id"]), "PUT")
 
 

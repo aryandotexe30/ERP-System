@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 from packages.core.utils import utc_now_iso
 from packages.modules.po_automation import reading
 from packages.modules.po_automation.carry_out import CarryOutMixin
+from packages.modules.po_automation.orders import READS_PDF
 from packages.modules.po_automation.planner import long_date, num
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ class AdviceMixin(CarryOutMixin):
     # ── Reading ───────────────────────────────────────────────────────────
     def start_ai(self, tid: str, cid: str, order_id: str, user: Dict[str, Any]) -> None:
         why_not = self.ai_state(tid, user)
+        no_words = "This file can only be read with AI."
         with self.db.transaction(tid):
             self.db.lock_row("poa_orders", tid, order_id)
             order = self._order(tid, cid, order_id)
@@ -68,10 +70,15 @@ class AdviceMixin(CarryOutMixin):
                 raise ValueError("This order has already been read")
             if not order["file_key"]:
                 raise ValueError("There is no file to read")
+            if order["content_type"] == "application/pdf" and not READS_PDF:
+                no_words = "Reading PDFs without AI needs the pypdf package, which isn't installed on this computer."
             if why_not:
-                self._update("poa_orders", tid, order_id, {"problem": f"This file has no text that can be read without AI. {why_not}"})
-                return
-            self._update("poa_orders", tid, order_id, {"status": "reading", "problem": "", "started_at": utc_now_iso()})
+                self._update("poa_orders", tid, order_id, {"problem": f"{no_words} {why_not}"})
+            else:
+                self._update("poa_orders", tid, order_id, {"status": "reading", "problem": "", "started_at": utc_now_iso()})
+        if why_not:
+            self._tell(tid, cid, self._order(tid, cid, order_id))
+            return
         self._run(self._read_with_ai, tid, cid, order_id, user)
 
     def _read_with_ai(self, tid: str, cid: str, order_id: str, user: Dict[str, Any]) -> None:
@@ -86,6 +93,7 @@ class AdviceMixin(CarryOutMixin):
                 logger.exception("AI could not read customer order %s", order_id)
             with self.db.transaction(tid):
                 self._update("poa_orders", tid, order_id, {"status": "unread", "problem": str(exc) if known else "AI could not read this file. Try again, or add the lines by hand"})
+            self._tell(tid, cid, self._order(tid, cid, order_id))
             return
         with self.db.transaction(tid):
             self.db.lock_row("poa_orders", tid, order_id)
