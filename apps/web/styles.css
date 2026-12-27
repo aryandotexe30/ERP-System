@@ -225,6 +225,8 @@ dialog legend + * { clear: both; }
 /* ── Tables ─────────────────────────────────────────────────────────── */
 .table-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .table-tools .btn { margin-left: auto; }
+.is-cut tbody tr:nth-child(n + 101), .table-box:not(.is-cut) .more { display: none; }
+.more { margin-top: 12px; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -306,11 +308,14 @@ td:first-child > .btn:only-child:hover { text-decoration: underline; text-underl
 .todo .mark { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 9px; background: var(--warn-soft); color: var(--warn); }
 .todo .is-danger .mark { background: var(--danger-soft); color: var(--danger); }
 .todo .is-info .mark { background: var(--accent-soft); color: var(--accent); }
+.todo .is-ok .mark { background: var(--ok-soft); color: var(--ok); }
 .todo .what { flex: 1; min-width: 0; }
 .todo .what b { font-weight: 600; }
 .ask { display: flex; gap: 8px; }
 .ask input { margin: 0; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.view-root .tabs + .chips { margin: 0 0 14px; }
+.period label { margin-bottom: 0; }
 .chip { min-height: 34px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 17px; background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 0.93rem; }
 .chip:hover { border-color: var(--border-strong); }
 .answer { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }

@@ -10,6 +10,8 @@ const KINDS = [
 ];
 const label = (kind) => KINDS.find(([id]) => id === kind)[1];
 
+const rows = (n) => `${n} ${n === 1 ? "row" : "rows"}`;
+
 const encode = (file) => new Promise((done, fail) => {
   const reader = new FileReader();
   reader.onload = () => done(reader.result.split(",")[1] || "");
@@ -53,20 +55,20 @@ export async function importTab(view) {
 async function checkedScreen(view, { id, body, checked, warehouses }) {
   const { problems, ready_count: ready, ignored } = checked;
   const good = !problems.length;
-  view.show(card(body.name, html`<p>${good ? badge("passed", `${ready} rows are ready`) : badge("failed", `${problems.length} of ${ready + problems.length} rows need correcting`)}</p>
+  view.show(card(body.name, html`<p>${good ? badge("passed", ready === 1 ? "1 row is ready" : `${ready} rows are ready`) : badge("failed", `${problems.length} of ${ready + problems.length} rows need correcting`)}</p>
     <p class="muted small">Columns used: ${checked.columns.join(", ")}.${ignored.length > 0 && ` Left out: ${ignored.join(", ")}.`}</p>
     ${!good && html`<p>Correct these in the file, save it and choose it again.</p>${table([["Row", (p) => p.row, "num"], ["Name", (p) => p.what || "–"], ["What is wrong", (p) => p.problem]], problems, { search: "Find a row", export: "Rows to correct" })}`}`,
-    { actions: html`${button("Choose another file", "back")}${good && button(`Bring in ${ready} rows`, "save", {}, "primary")}` }));
+    { actions: html`${button("Choose another file", "back")}${good && button(`Bring in ${rows(ready)}`, "save", {}, "primary")}` }));
   const save = async (extra = {}) => {
     const { saved } = await view.api(`${IMPORT}/${id}`, { method: "POST", body: JSON.stringify({ ...body, ...extra }) });
-    view.toast(`${saved} rows brought in`);
+    view.toast(`${rows(saved)} brought in`);
     view.go(importTab);
   };
   const stores = warehouses.filter((w) => w.warehouse_type === "standard").map((w) => [w.id, w.name]);
   view.actions = {
     back: () => view.go(importTab),
     save: () => (id === "items" && checked.columns.includes("Stock in hand")
-      ? openForm({ title: "Where is this stock?", submit: `Bring in ${ready} rows`, fields: [{ name: "warehouse_id", label: "Warehouse", type: "select", required: true, value: stores[0]?.[0], options: stores }], onSubmit: save })
-      : confirmAction(`Bring in ${ready} rows?`, `They are added to ${label(id).toLowerCase()}.`, "Bring in", () => save())),
+      ? openForm({ title: "Where is this stock?", submit: `Bring in ${rows(ready)}`, fields: [{ name: "warehouse_id", label: "Warehouse", type: "select", required: true, value: stores[0]?.[0], options: stores }], onSubmit: save })
+      : confirmAction(`Bring in ${rows(ready)}?`, `Added to ${label(id).toLowerCase()}.`, "Bring in", () => save())),
   };
 }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 import sqlite3
@@ -149,6 +150,15 @@ class ERPApplication:
         @r.get("/api/v1/openapi.json", require_auth=False, tags=["System"])
         def openapi(req: Request) -> Any:
             return self.router.openapi_spec()
+
+        @r.get("/api/v1/setup", require_auth=False, tags=["Setup"])
+        def setup_status(req: Request) -> Any:
+            sample = self.db.fetchone("SELECT id FROM core_users WHERE email = 'admin@msme-erp.local' AND must_change_password = 1")
+            return {"needed": self._needs_setup(), "sample_company": bool(sample) and not self.config.is_saas}
+
+        @r.post("/api/v1/setup", require_auth=False, tags=["Setup"])
+        def run_setup(req: Request) -> Any:
+            return self._set_up_company(req.json_dict())
 
         @r.post("/api/v1/auth/login", require_auth=False, tags=["Auth"])
         def login(req: Request) -> Any:
@@ -300,6 +310,44 @@ class ERPApplication:
         @r.post("/api/v1/control-plane/export-tenant", permission="core.admin", tags=["Control Plane"])
         def cp_export(req: Request) -> Any:
             return self.control_plane.export_tenant(req.tenant_id)
+
+    # ── First run ───────────────────────────────────────────────────────────
+    def _needs_setup(self) -> bool:
+        """An on-premise installation without any user. Cloud accounts are created by the provider instead."""
+        return not self.config.is_saas and not self.db.fetchone("SELECT id FROM core_users LIMIT 1")
+
+    def _set_up_company(self, d: Dict[str, Any]) -> Dict[str, Any]:
+        """Create the company and its first administrator, and sign them in. Works only while there are no users."""
+        def field(name: str, label: str) -> str:
+            value = str(d.get(name) or "").strip()
+            if not value:
+                raise ValueError(f"Enter {label}")
+            return value
+
+        business, owner = field("company_name", "the name of your business"), field("full_name", "your name")
+        email, password = field("email", "your email"), str(d.get("password") or "")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("Check the email address")
+        if len(password) < 8:
+            raise ValueError("Use a password of at least 8 characters")
+        details = {"name": business, "legal_name": business, "gstin": d.get("gstin", ""), "state_code": field("state_code", "your state")}
+        with self.db.transaction("default"):
+            tid = self.tenancy.ensure_default_tenant()["id"]
+            self.db.lock_row("core_tenants", tid, tid)  # two people setting up at once: the second one is refused
+            if not self._needs_setup():
+                raise PermissionError("This installation is already set up. Sign in instead.")
+            company = next(iter(self.tenancy.list_companies(tid)), None)
+            if not company:
+                company = self.tenancy.create_company(tenant_id=tid, code="HQ", name=business, legal_name=business, tax_id="", state_code=details["state_code"], country=self.config.default_country, base_currency=self.config.default_currency, default_language=self.config.default_language, address={})
+                self.tenancy.create_branch(tid, company["id"], "HO", "Head Office", state_code=details["state_code"], is_head_office=True)
+                now = dt.date.today()
+                year = now.year if now.month >= 4 else now.year - 1
+                self.tenancy.create_fiscal_year(tid, company["id"], f"FY {year}-{(year + 1) % 100:02d}", f"{year}-04-01", f"{year + 1}-03-31")
+            user = self.auth.create_user(tid, email, owner, password, roles=["Admin"], department="Management")
+            self.services["documents"].update_profile(tid, company["id"], details, user["id"])
+            self.services["finance"].ensure_default_coa(tid, company["id"])
+            self.services["inventory"].ensure_default_warehouses(tid, company["id"])
+        return self.auth.authenticate(tid, email, password)
 
     def seed_demo_data(self, allow_demo: bool = False) -> Dict[str, Any]:
         """Populate realistic MSME demo data idempotently across all modules."""
