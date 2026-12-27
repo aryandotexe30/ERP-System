@@ -72,6 +72,8 @@ Nothing records which requisition a purchase order fills, and nothing moves a re
 ### R13. Balance per batch
 A batch holding 5 can be issued 8. Please add a method to `InventoryContract` that returns on-hand quantity and status per batch for an item and warehouse, and raise `ValueError` when an issue exceeds the batch's balance.
 
+**Existing data, low priority:** `61317ea` picks a batch for the demo sale, so new databases are right. Older ones hold a sale of 12 PUMP-100 with no batch, so batch B-2026-01 adds up to 30 while stock is 18. Issues without a batch need to be matched to batches, or shown as unassigned, before per-batch balances can be trusted.
+
 ### R14. Inventory contract
 Please add `list_warehouses`, `create_warehouse` and `convert_uom` to `InventoryContract` with their current signatures.
 
