@@ -73,6 +73,8 @@ export const card = (title, body, { actions, note } = {}) => html`<section class
 
 export const empty = (text, action = "", name = "folder") => html`<div class="empty">${icon(name)}<div>${text}</div>${action}</div>`;
 
+const ROWS_SHOWN = 100;
+
 /**
  * columns: [label, row => cell, kind?]. kind "num" aligns right, "do" holds the row's buttons.
  * options: the text for an empty table, or { empty, search: "placeholder", export: "file name" }.
@@ -83,10 +85,11 @@ export function table(columns, rows, options = {}) {
   const tools = (opts.search || opts.export) && html`<div class="table-tools">
     ${opts.search && html`<label class="search">${icon("search")}<span class="sr-only">${opts.search}</span><input type="search" data-filter placeholder="${opts.search}"></label><span class="muted small" data-count role="status"></span>`}
     ${opts.export && html`<button type="button" class="btn sm btn-ghost" data-export="${opts.export}">${icon("download")}Excel file</button>`}</div>`;
-  return html`<div class="table-box">${tools}<div class="table-wrap"><table class="stack">
+  const cut = rows.length > ROWS_SHOWN;
+  return html`<div class="table-box ${cut && "is-cut"}">${tools}<div class="table-wrap"><table class="stack">
     <thead><tr>${columns.map(([label, , kind]) => html`<th class="${kind}" scope="col">${label || html`<span class="sr-only">Actions</span>`}</th>`)}</tr></thead>
     <tbody>${rows.map((row) => html`<tr>${columns.map(([label, cell, kind]) => html`<td class="${kind}" data-label="${label}">${cell(row)}</td>`)}</tr>`)}</tbody>
-  </table></div></div>`;
+  </table></div>${cut && html`<button type="button" class="btn sm more" data-more>Show all ${rows.length}</button>`}</div>`;
 }
 
 /** Details of one record: [[label, value], …]. Empty values are left out. */
@@ -331,6 +334,8 @@ async function open(root, ctx, set, screen, tab, args) {
 function filterRows(box) {
   const wanted = box.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const host = box.closest(".table-box");
+  // A long table shows its first rows. A search looks through all of them.
+  if (host.querySelector("[data-more]")) host.classList.toggle("is-cut", !wanted.length);
   let shown = 0;
   const rows = [...host.querySelectorAll("tbody tr")];
   for (const row of rows) {
@@ -373,6 +378,8 @@ export function startUi() {
   document.addEventListener("click", (e) => {
     const el = e.target.closest?.("[data-export]");
     if (el) exportTable(el);
+    const more = e.target.closest?.("[data-more]");
+    if (more) { more.closest(".table-box").classList.remove("is-cut"); more.remove(); }
   });
   const tip = document.createElement("div");
   tip.className = "tip hidden";

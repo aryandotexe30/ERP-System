@@ -49,6 +49,8 @@ For a single screen without tabs, use `screens({ base: BASE, screen: myScreen })
 | `actions` | What each `button(label, action, data)` runs. An error is shown as a message. |
 | `reload()`, `go(screen, args)`, `jump(tabId, screen, args)` | Draw again, open a detail screen, open a screen under another tab. |
 | `navigate("#/sales/orders?q=SO-2026-0001")` | Go to another area. `?q=` fills the table search and `?do=create` runs that action. |
+| `patch(path, body)` | Change a record. `changed(fields, record, data)` gives only what the person changed. |
+| `query` | What the address carries after `?`, such as `side` and `id` in `#/module/reports/statements?side=customer&id=…`. |
 | `toast(text)`, `toast(text, "error")` | A short message. |
 
 `can("hrms.write")` from `/js/api.js` says whether to show a button. The server must still check.
@@ -57,12 +59,12 @@ For a single screen without tabs, use `screens({ base: BASE, screen: myScreen })
 
 - **Text and figures**: `html`, `icon(name)`, `money` (₹1,234.00), `rupees` (₹1,234), `rupeesShort` (₹1.2 L), `qty`, `date`, `dateTime`, `dueNote` ("3 days late"), `today`, `sentence`.
 - **Layout**: `card(title, body, { actions, note })`, `figures([[label, value, note, isBad]])`, `facts([[label, value]])` for one record's details, `statement([[label, amount, "total"]])`, `empty(text, button)`, `badge(status, label)`.
-- **Tables**: column kinds are `"num"` (right aligned) and `"do"` (the row's buttons). On a phone each row becomes a card by itself.
+- **Tables**: column kinds are `"num"` (right aligned) and `"do"` (the row's buttons). On a phone each row becomes a card by itself. A table shows its first 100 rows with a "Show all" button; search and the Excel file cover every row.
 - **Charts**: `columnChart([{ label, value }])`, `barChart([{ label, value, late }])`, `meter(value, max, isLow)`.
-- **Forms**: `openForm`. Field types are `text`, `number`, `date`, `select`, `checkbox`, `textarea`, and other HTML input types. Also `help`, `wide`, `placeholder`, `pattern` with `patternHelp`, and `rows` for repeating lines. `live(data)` shows a running total and `onChange(name, scope)` fills in fields.
+- **Forms**: `openForm`. Field types are `text`, `number`, `date`, `select`, `checkbox`, `textarea`, `file` (with `accept`), and other HTML input types. `{ heading: "…" }` splits a long form. Also `help`, `wide`, `placeholder`, `pattern` with `patternHelp`, and `rows` for repeating lines. `live(data)` shows a running total and `onChange(name, scope)` fills in fields.
 - **Before something hard to undo**: `confirmAction(title, note, button, run)`.
-- **Printing**: `openSheet(html)`.
-- **India**: `/js/india.js` has the states, GST rates, GSTIN pattern and amounts in words.
+- **Printing**: `printLink(doc, id, label)` for saved records that `/print.html` knows, `openSheet(html)` for anything else.
+- **India**: `/js/india.js` has the states, GST rates, GSTIN pattern and `whatsApp(phone, text)`, a link with the message ready to send.
 
 `badge` knows the usual statuses. Add a new one to `TONES` in `ui.js` when it should not be blue.
 
