@@ -42,6 +42,7 @@ export const today = () => new Date().toLocaleDateString("en-CA");
 const toDate = (iso) => new Date(String(iso).length === 10 ? `${iso}T00:00:00` : iso);
 export const date = (iso) => (iso ? toDate(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "");
 export const dateTime = (iso) => (iso ? toDate(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
+const IS_DATE = /^\d{1,2} \p{L}+ \d{4}$/u;
 export const daysUntil = (iso) => Math.round((toDate(iso) - toDate(today())) / 86400000);
 export function dueNote(iso) {
   const n = daysUntil(iso);
@@ -88,7 +89,10 @@ export function table(columns, rows, options = {}) {
   const cut = rows.length > ROWS_SHOWN;
   return html`<div class="table-box ${cut && "is-cut"}">${tools}<div class="table-wrap"><table class="stack">
     <thead><tr>${columns.map(([label, , kind]) => html`<th class="${kind}" scope="col">${label || html`<span class="sr-only">Actions</span>`}</th>`)}</tr></thead>
-    <tbody>${rows.map((row) => html`<tr>${columns.map(([label, cell, kind]) => html`<td class="${kind}" data-label="${label}">${cell(row)}</td>`)}</tr>`)}</tbody>
+    <tbody>${rows.map((row) => html`<tr>${columns.map(([label, cell, kind]) => {
+      const value = cell(row);
+      return html`<td class="${kind || (IS_DATE.test(value) && "one-line")}" data-label="${label}">${value}</td>`;
+    })}</tr>`)}</tbody>
   </table></div>${cut && html`<button type="button" class="btn sm more" data-more>Show all ${rows.length}</button>`}</div>`;
 }
 

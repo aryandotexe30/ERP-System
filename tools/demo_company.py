@@ -367,6 +367,10 @@ class Demo:
             support_samples(services["cmms"], *k, self.user["owner"])
         if "dms" in services:
             document_samples(services["dms"], *k, services["dms"].actor(self.app.auth.get_user(self.tid, self.user["owner"])))
+            # Nine months of notices were read as they came. The last few are still new.
+            fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, self.user["owner"]))]
+            marks = ", ".join("?" for _ in fresh) or "''"
+            self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({marks})", (self.tid, *fresh))
 
     def build_stock(self) -> None:
         if self.free("SA-CASING") < 60 and self.free("RM-SHEET") > 900:
@@ -401,7 +405,7 @@ class Demo:
             if qty:
                 self.sales.create_sales_order(*k, cust["id"], [{"item_id": i[sku], "qty": qty, "unit_price": self.price[sku]}], warehouse_id=self.main, enforce_credit_limit=False, actor_id=self.user["sales"])
         self.proc.create_po(*k, self.vendors["motor"]["id"], [{"item_id": i["BO-MOTOR1"], "description": "Motor 1HP", "qty": 80, "unit_cost": 2350, "tax_rate": 18}], actor_id=self.user["buyer"])  # waits for the owner
-        work = self.mfg.create_work_order(t, c, {"item_id": i["SA-CASING"], "qty": 20}, self.user["owner"])
+        work = self.mfg.create_work_order(t, c, {"item_id": i["SA-CASING"], "qty": 20, "due_date": (dt.date.today() + dt.timedelta(days=4)).isoformat()}, self.user["owner"])
         self.mfg.release_work_order(t, c, work["id"], {}, self.user["owner"])
         self.mfg.issue_materials(t, c, work["id"], {}, self.user["stores"])
         first = self.mfg.get_work_order(t, c, work["id"])["job_cards"][0]

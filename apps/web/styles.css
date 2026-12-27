@@ -235,7 +235,7 @@ th { color: var(--muted); font-weight: 550; font-size: 0.9rem; border-bottom-col
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--surface-2); }
 th.num, td.num { text-align: right; }
-td.num { white-space: nowrap; }
+td.num, td.one-line, td a[href*="print.html"] { white-space: nowrap; }
 td.do { text-align: right; white-space: nowrap; }
 td.do .btn { vertical-align: middle; }
 td.do .btn + .btn { margin-left: 6px; }
