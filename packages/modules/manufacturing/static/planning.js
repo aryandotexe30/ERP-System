@@ -1,4 +1,4 @@
-import { badge, button, html, openForm, qty, table, words } from "./kit.js";
+import { badge, button, dateTime, html, openForm, qty, table, today, words } from "./kit.js";
 
 const itemCell = (r) => html`${r.item_name} <span class="muted small">${r.sku}</span>`;
 const shortDate = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
@@ -19,12 +19,12 @@ export async function planningTab(view) {
   ]);
   const open = mrp.orders.filter((o) => o.status === "suggested");
   view.show(html`
-    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>1. Demand forecast</h3><div class="mfg-actions">${button("Set a week", "forecast")} ${button("Forecast from past sales", "forecastAuto", {}, "primary")}</div></div>
+    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>1. Demand forecast</h3><div class="actions">${button("Set a week", "forecast")} ${button("Forecast from past sales", "forecastAuto", {}, "primary")}</div></div>
       ${weekGrid(forecasts, "No forecast yet. Open sales orders are always planned for, with or without one.")}</div>
-    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>2. Master schedule</h3><div class="mfg-actions">${button("Fix a week", "mps")} ${button("Build schedule", "mpsAuto", {}, "primary")}</div></div>
+    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>2. Master schedule</h3><div class="actions">${button("Fix a week", "mps")} ${button("Build schedule", "mpsAuto", {}, "primary")}</div></div>
       ${weekGrid(mps, "Not built yet. It turns demand into weekly quantities for the goods you make.")}</div>
-    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>3. What to make and buy</h3><div class="mfg-actions">${button("Planning rules", "params")} ${button("Run MRP", "mrp", {}, "primary")}</div></div>
-      ${mrp.run && html`<p class="muted small mb-12">${mrp.run.run_no}, run ${new Date(mrp.run.created_at).toLocaleString("en-IN")}. Running it again replaces suggestions you have not acted on.</p>`}
+    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>3. What to make and buy</h3><div class="actions">${button("Planning rules", "params")} ${button("Run MRP", "mrp", {}, "primary")}</div></div>
+      ${mrp.run && html`<p class="muted small mb-12">${mrp.run.run_no}, run ${dateTime(mrp.run.created_at)}. Running it again replaces suggestions you have not acted on.</p>`}
       ${table([
         ["Do", (o) => words(o.supply_type)], ["Item", itemCell], ["Quantity", (o) => html`${qty(o.qty)} ${o.uom}`, "num"],
         ["Start", (o) => (o.supply_type === "expedite" ? "" : shortDate(o.start_date))], ["Needed", (o) => html`${shortDate(o.due_date)} ${o.is_late ? html`<span class="badge badge-danger">late start</span>` : ""}`],
@@ -42,11 +42,10 @@ export async function planningTab(view) {
 
   const itemField = { name: "item_id", label: "Item", type: "select", required: true, options: items.map((i) => [i.id, `${i.sku} · ${i.name}`]) };
   const vendorOptions = vendors.map((v) => [v.id, v.name]);
-  const today = new Date().toLocaleDateString("en-CA");
   const save = (path) => (d) => view.post(path, d).then(view.reload);
   const weekForm = (title, note, path) => () => openForm({
     title, note, onSubmit: save(path),
-    fields: [itemField, { name: "week", label: "Any day in the week", type: "date", required: true, value: today }, { name: "qty", label: "Quantity", type: "number", required: true }],
+    fields: [itemField, { name: "week", label: "Any day in the week", type: "date", required: true, value: today() }, { name: "qty", label: "Quantity", type: "number", required: true }],
   });
   view.actions = {
     forecast: weekForm("Set a week's forecast", "", "/planning/forecasts"),

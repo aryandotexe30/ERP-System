@@ -1,0 +1,187 @@
+// Billing counter. A bill is saved in this browser first and then sent, so billing carries on when the connection drops.
+import { api, can, state, toast } from "./api.js";
+import { button, card, dateTime, empty, html, icon, money, openSheet, qty, screens, sentence, table } from "./ui.js";
+
+const QUEUE_KEY = "erp_offline_pos_queue";
+const SHELF_KEY = "erp_counter_shelf";
+const MODES = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card"]];
+
+const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
+const queue = () => load(QUEUE_KEY, []);
+const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+function saveQueue(list) {
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(list));
+  showQueue();
+}
+
+/** The count of unsent bills in the top bar. */
+export function showQueue() {
+  const pill = document.getElementById("offline-queue-pill");
+  const n = queue().length;
+  pill.classList.toggle("hidden", !n || !can("sales.write"));
+  pill.innerHTML = html`${icon("clock")}${n} ${n === 1 ? "bill" : "bills"} not sent`;
+  pill.onclick = () => { location.hash = "#/pos"; };
+}
+
+/** Send saved bills one at a time, so one refused bill does not hold up the rest. Bills already received are skipped by the server. */
+async function sendQueue(warehouseId) {
+  let sent = 0;
+  for (const bill of queue()) {
+    let error = "";
+    try {
+      const { error: _old, ...order } = bill;
+      await api("/api/v1/pos/sync-batch", { method: "POST", body: JSON.stringify({ warehouse_id: warehouseId, orders: [order] }) });
+    } catch (err) {
+      if (err.status === 0) return { sent, offline: true };
+      error = err.message;
+    }
+    saveQueue(error ? queue().map((b) => (b.client_txn_id === bill.client_txn_id ? { ...b, error } : b)) : queue().filter((b) => b.client_txn_id !== bill.client_txn_id));
+    if (!error) sent += 1;
+  }
+  return { sent, offline: false };
+}
+
+function totals(items) {
+  let net = 0;
+  let tax = 0;
+  for (const l of items) {
+    const base = round(l.qty * l.unit_price);
+    net += base;
+    tax += round((base * l.tax_rate) / 100);
+  }
+  return { net: round(net), tax: round(tax), total: round(net + tax) };
+}
+
+function receipt(title, when, items, mode) {
+  const { company } = state.bootstrap;
+  const t = totals(items);
+  openSheet(html`<header><div><h2>${company.name}</h2><div>GSTIN ${company.tax_id}</div></div><div class="num"><b>${title}</b><div>${when}</div></div></header>
+    <table class="mt-12"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${items.map((l) => html`<tr><td>${l.name}</td><td class="num">${qty(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.qty * l.unit_price)}</td></tr>`)}</tbody></table>
+    <table class="sums"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr><tr><td>Paid by</td><td class="num">${mode === "upi" ? "UPI" : sentence(mode)}</td></tr></tbody></table><p class="mt-16">Thank you. Please come again.</p>`);
+}
+
+const cart = new Map(); // item id → quantity, kept while the page is open
+
+async function counter(view) {
+  let shelf;
+  let offline = false;
+  try {
+    const [{ items }, { warehouses }, { customers }] = await Promise.all([view.get("/inventory/items"), view.get("/inventory/warehouses"), view.get("/sales/customers")]);
+    shelf = {
+      warehouse: (warehouses.find((w) => w.warehouse_type === "standard") || warehouses[0] || {}).id || "",
+      customers: customers.map((c) => ({ id: c.id, name: c.name })),
+      items: items.filter((i) => Number(i.selling_price) > 0).map((i) => ({ id: i.id, name: i.name, sku: i.sku, barcode: i.barcode, uom: i.uom, price: Number(i.selling_price), tax_rate: Number(i.tax_rate), available: i.available })),
+    };
+    localStorage.setItem(SHELF_KEY, JSON.stringify(shelf));
+  } catch (err) {
+    shelf = load(SHELF_KEY, null);
+    if (err.status !== 0 || !shelf) throw err;
+    offline = true;
+  }
+  const past = offline ? null : await view.maybe("/pos/orders");
+  const waiting = queue();
+  view.show(html`
+    ${offline && html`<div class="note">The server can't be reached. You can keep billing. Bills are saved on this device and sent when the connection is back.</div>`}
+    ${waiting.length > 0 && html`<div class="card"><div class="card-head"><div><h3>${waiting.length} ${waiting.length === 1 ? "bill" : "bills"} not sent yet</h3><p>Saved on this device</p></div>${button("Send now", "send", {}, "primary")}</div>
+      ${table([["Bill", (b) => b.items.map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (b) => money(totals(b.items).total), "num"], ["Why", (b) => (b.error ? html`<span class="late">${b.error}</span>` : "Waiting for the connection")], ["", (b) => b.error && button("Discard", "discard", { id: b.client_txn_id }), "do"]], waiting)}</div>`}
+    <div class="counter">
+      <section class="card">${shelf.items.length ? html`<label class="search" style="max-width:none">${icon("search")}<span class="sr-only">Find or scan an item</span><input id="scan" type="search" placeholder="Scan a barcode or type a name" autocomplete="off"></label><div class="shelf"></div>`
+        : empty("Items with a selling price show up here.", html`<a class="btn" href="#/inventory/items?do=create">Add an item</a>`, "boxes")}</section>
+      <section class="card bill" aria-label="Current bill"></section>
+    </div>
+    ${past?.orders.length > 0 && card("Recent bills", table([["Receipt", (o) => button(o.receipt_no, "receipt", { id: o.id })], ["When", (o) => dateTime(o.synced_at)], ["Items", (o) => JSON.parse(o.items_json).map((i) => `${qty(i.qty)} ${i.name}`).join(", ")], ["Total", (o) => money(o.grand_total), "num"]], past.orders.slice(0, 10)))}`);
+
+  const shelfBox = view.root.querySelector(".shelf");
+  const billBox = view.root.querySelector(".bill");
+  const scan = view.root.querySelector("#scan");
+  const byId = new Map(shelf.items.map((i) => [i.id, i]));
+  let mode = "upi";
+  let customer = "";
+
+  const drawShelf = () => {
+    const wanted = scan.value.trim().toLowerCase();
+    const list = shelf.items.filter((i) => `${i.name} ${i.sku} ${i.barcode}`.toLowerCase().includes(wanted));
+    shelfBox.innerHTML = html`${list.map((i) => html`<button type="button" class="product" data-add-item="${i.id}" ${i.available <= 0 && "disabled"}><b>${i.name}</b><span><span class="price">${money(i.price)}</span><span class="sub">${i.available > 0 ? `${qty(i.available)} ${i.uom} left` : "Out of stock"}</span></span></button>`)}${!list.length && html`<p class="muted">Nothing matches.</p>`}`;
+  };
+  const lines = () => [...cart].filter(([id]) => byId.has(id)).map(([id, n]) => ({ item_id: id, name: byId.get(id).name, qty: n, unit_price: byId.get(id).price, tax_rate: byId.get(id).tax_rate }));
+  const drawBill = () => {
+    const items = lines();
+    const t = totals(items);
+    billBox.innerHTML = html`<div class="card-head"><h3>Bill</h3>${items.length > 0 && html`<button type="button" class="link" data-clear>Clear</button>`}</div>
+      ${items.length ? items.map((l) => html`<div class="bill-line"><span>${l.name}<span class="sub">${money(l.unit_price)} + ${qty(l.tax_rate)}% GST</span></span>
+        <span class="stepper"><button type="button" data-step="-1" data-id="${l.item_id}" aria-label="One less ${l.name}">−</button><input type="number" min="0" step="any" inputmode="decimal" data-qty="${l.item_id}" value="${l.qty}" aria-label="Quantity of ${l.name}"><button type="button" data-step="1" data-id="${l.item_id}" aria-label="One more ${l.name}">+</button></span>
+        <span class="num">${money(l.qty * l.unit_price)}</span></div>`) : html`<p class="muted">Tap an item to add it.</p>`}
+      ${items.length > 0 && html`<table class="statement mt-12"><tbody><tr><td>GST</td><td class="num">${money(t.tax)}</td></tr><tr class="total"><td>Total</td><td class="num">${money(t.total)}</td></tr></tbody></table>
+        <fieldset class="pay-modes"><legend class="sr-only">How are they paying?</legend>${MODES.map(([id, label]) => html`<label><input type="radio" name="mode" value="${id}" ${id === mode && "checked"}>${label}</label>`)}</fieldset>
+        <label>Customer<select data-customer><option value="">Walk-in customer</option>${shelf.customers.map((c) => html`<option value="${c.id}" ${c.id === customer && "selected"}>${c.name}</option>`)}</select></label>
+        <button type="button" class="btn btn-primary big" data-act="charge">Take ${money(t.total)}</button>`}`;
+  };
+  const put = (id, n) => {
+    const { available, uom } = byId.get(id);
+    if (n > available) toast(`Only ${qty(available)} ${uom} left`, "error");
+    const next = Math.min(n, available);
+    if (next > 0) cart.set(id, next); else cart.delete(id);
+    drawBill();
+  };
+  if (scan) {
+    drawShelf();
+    scan.oninput = drawShelf;
+    // A barcode scanner types the code and presses Enter.
+    scan.onkeydown = (e) => {
+      if (e.key !== "Enter" || !scan.value.trim()) return;
+      const code = scan.value.trim().toLowerCase();
+      const hit = shelf.items.find((i) => i.barcode.toLowerCase() === code || i.sku.toLowerCase() === code);
+      const id = hit?.id || (shelfBox.querySelectorAll("[data-add-item]").length === 1 && shelfBox.querySelector("[data-add-item]").dataset.addItem);
+      if (!id) return;
+      put(id, (cart.get(id) || 0) + 1);
+      scan.value = "";
+      drawShelf();
+    };
+    shelfBox.onclick = (e) => {
+      const el = e.target.closest("[data-add-item]");
+      if (el) put(el.dataset.addItem, (cart.get(el.dataset.addItem) || 0) + 1);
+    };
+  }
+  billBox.onclick = (e) => {
+    const step = e.target.closest("[data-step]");
+    if (step) put(step.dataset.id, (cart.get(step.dataset.id) || 0) + Number(step.dataset.step));
+    if (e.target.closest("[data-clear]")) { cart.clear(); drawBill(); }
+  };
+  billBox.onchange = (e) => {
+    if (e.target.dataset.qty) put(e.target.dataset.qty, Number(e.target.value) || 0);
+    if (e.target.name === "mode") mode = e.target.value;
+    if ("customer" in e.target.dataset) customer = e.target.value;
+  };
+  drawBill();
+
+  view.actions = {
+    charge: async () => {
+      const items = lines();
+      const named = shelf.customers.find((c) => c.id === customer);
+      const bill = { client_txn_id: `BILL-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, items, payments: [{ mode, amount: totals(items).total }], ...(named && { customer_id: named.id, customer_name: named.name }) };
+      saveQueue([...queue(), bill]);
+      cart.clear();
+      const { offline: down } = await sendQueue(shelf.warehouse);
+      const refused = queue().find((b) => b.client_txn_id === bill.client_txn_id && b.error);
+      if (refused) toast(`The bill was not accepted. ${refused.error}`, "error");
+      else {
+        toast(down ? "Saved on this device. It will be sent when the connection is back." : "Bill saved");
+        receipt("Receipt", dateTime(new Date().toISOString()), items, mode);
+      }
+      if (view.current()) view.reload();
+    },
+    send: async () => {
+      const { sent, offline: down } = await sendQueue(shelf.warehouse);
+      toast(down ? "Still no connection. The bills are safe on this device." : `${sent} sent${queue().length ? `, ${queue().length} refused` : ""}`, down || queue().length ? "error" : "");
+      view.reload();
+    },
+    discard: ({ id }) => { saveQueue(queue().filter((b) => b.client_txn_id !== id)); view.reload(); },
+    receipt: ({ id }) => {
+      const o = past.orders.find((x) => x.id === id);
+      receipt(o.receipt_no, dateTime(o.synced_at), JSON.parse(o.items_json), JSON.parse(o.payments_json)[0]?.mode || "cash");
+    },
+  };
+}
+
+export const renderCounter = screens({ base: "/api/v1", screen: counter });

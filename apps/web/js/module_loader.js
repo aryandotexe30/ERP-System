@@ -1,21 +1,11 @@
-import { api, escapeHtml, state, toast } from "./api.js";
+import { empty, html } from "./ui.js";
 
-export async function renderExternalModule(root, navItem, navigate) {
+/** Load a module's own screen. ctx is described in apps/web/UI_GUIDE.md. */
+export async function renderExternalModule(root, navItem, ctx) {
   if (!navItem.frontend_script) {
-    root.innerHTML = `<div class="card"><h3>${escapeHtml(navItem.label)}</h3><p class="muted">Module <code>${escapeHtml(navItem.module_id)}</code> is loaded on the backend API without a custom UI script.</p></div>`;
+    root.innerHTML = html`<div class="card">${empty(`${navItem.label} is switched on, but has no screens yet.`)}</div>`;
     return;
   }
   const mod = await import(navItem.frontend_script);
-  if (typeof mod.render === "function") {
-    mod.render(root, {
-      api,
-      toast,
-      navigate,
-      escapeHtml,
-      user: state.bootstrap?.user || null,
-      tenant: state.bootstrap?.tenant || null,
-      company: state.bootstrap?.company || null,
-      module: navItem,
-    });
-  }
+  if (typeof mod.render === "function") await mod.render(root, { ...ctx, module: navItem });
 }

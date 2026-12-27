@@ -1,4 +1,4 @@
-import { badge, button, html, openForm, qty, table, words } from "./kit.js";
+import { badge, button, date, html, openForm, qty, table, words } from "./kit.js";
 import { SEVERITIES, fact, itemCell, itemOptions, today, when } from "./shared.js";
 import { capaScreen, startCapa } from "./capas.js";
 import { ncrScreen } from "./ncrs.js";
@@ -11,7 +11,7 @@ export async function complaintsTab(view) {
   const { complaints } = await view.get("/complaints");
   view.show(html`<div class="card"><div class="row between mb-12"><h3>Customer complaints</h3>${button("Record a complaint", "create", {}, "primary")}</div>
     ${table([["Number", (c) => button(c.complaint_no, "view", { id: c.id })], ["Customer", (c) => c.customer_name], ["Complaint", (c) => c.subject], ["Item", itemCell], ["Batch", (c) => c.batch_no || ""],
-      ["Received", (c) => c.received_on], ["Answer by", (c) => c.respond_by], ["Severity", (c) => badge(c.severity)], ["Status", state]], complaints, "No complaints recorded.")}</div>`);
+      ["Received", (c) => date(c.received_on)], ["Answer by", (c) => date(c.respond_by)], ["Severity", (c) => badge(c.severity)], ["Status", state]], complaints, "No complaints recorded.")}</div>`);
   view.actions = {
     view: ({ id }) => view.go(complaintScreen, id),
     create: async () => {
@@ -33,9 +33,9 @@ export async function complaintScreen(view, id) {
   const c = await view.get(`/complaints/${id}`);
   view.show(html`<div class="card">
       <div class="row between wrap gap-12"><h3>${c.complaint_no} · ${c.subject}</h3><div>${badge(c.severity)} ${state(c)}</div></div>
-      <div class="qms-facts">${fact("Customer", c.customer_name)}${fact("Item", c.item_id && itemCell(c))}${fact("Batch", c.batch_no)}${fact("Quantity", c.qty ? `${qty(c.qty)} ${c.uom}` : "")}${fact("Order or invoice", c.ref_no)}${fact("Received", c.received_on)}${fact("Answer by", c.respond_by)}</div>
+      <div class="facts">${fact("Customer", c.customer_name)}${fact("Item", c.item_id && itemCell(c))}${fact("Batch", c.batch_no)}${fact("Quantity", c.qty ? `${qty(c.qty)} ${c.uom}` : "")}${fact("Order or invoice", c.ref_no)}${fact("Received", date(c.received_on))}${fact("Answer by", date(c.respond_by))}</div>
       ${c.description && html`<p class="small mb-12">${c.description}</p>`}
-      <div class="qms-actions">${button("← All complaints", "back")}${c.status === "open" && button("Resolve", "resolve", {}, "primary")}${c.item_id && c.batch_no && button("Batch history", "batch")}
+      <div class="actions">${button("← All complaints", "back")}${c.status === "open" && button("Resolve", "resolve", {}, "primary")}${c.item_id && c.batch_no && button("Batch history", "batch")}
         ${c.ncrs.length ? c.ncrs.map((n) => button(`Open ${n.ncr_no}`, "ncr", { id: n.id })) : button("Report as a defect", "raise")}
         ${c.capas.length ? c.capas.map((x) => button(`Open ${x.capa_no}`, "capa", { id: x.id })) : button("Start corrective action", "startCapa")}</div></div>
     ${c.status === "resolved" && html`<div class="card"><h3>Resolved: ${words(c.resolution)}</h3><p class="small">${c.findings}</p><p class="small">${c.resolution_note}</p><p class="muted small">${c.resolved_by_name}, ${when(c.resolved_at)}</p></div>`}`);

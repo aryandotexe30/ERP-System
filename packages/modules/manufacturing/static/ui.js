@@ -1,4 +1,4 @@
-import { STYLES, badge, button, html, money, openForm, qty, table, words } from "./kit.js";
+import { badge, button, date, dateTime, html, money, openForm, qty, screens, table, today, words } from "./kit.js";
 import { jobWorkTab } from "./jobwork.js";
 import { renderKiosk } from "./kiosk.js";
 import { planningTab } from "./planning.js";
@@ -14,62 +14,9 @@ const TABS = [
   ["reports", "WIP & efficiency", reportsTab],
 ];
 
-export function render(container, ctx) {
-  container.innerHTML = "";
-  if (!document.getElementById("mfg-styles")) {
-    const style = document.createElement("style");
-    style.id = "mfg-styles";
-    style.textContent = STYLES;
-    document.head.append(style);
-  }
-  const root = document.createElement("div");
-  container.append(root);
-  const kiosk = ctx.module?.id === "manufacturing_kiosk";
-  open(root, ctx, kiosk ? renderKiosk : TABS[0][2], kiosk ? null : TABS[0][0]);
-}
-
-/** Draw a screen. Each draw gets its own view object, so a slow answer never overwrites a newer screen. */
-async function open(root, ctx, screen, tab, args) {
-  const token = (root.mfgToken = Symbol("view"));
-  const get = (path) => ctx.api(BASE + path);
-  const send = (method) => (path, body = {}) => ctx.api(BASE + path, { method, body: JSON.stringify(body) });
-  const view = {
-    root, get, post: send("POST"), put: send("PUT"), api: ctx.api, toast: ctx.toast, actions: {},
-    current: () => root.mfgToken === token,
-    reload: () => open(root, ctx, screen, tab, args),
-    go: (next, nextArgs) => open(root, ctx, next, tab, nextArgs),
-    show(body) {
-      if (!view.current()) return;
-      const tabs = tab && html`<div class="tabs" role="tablist">${TABS.map(([id, label]) =>
-        html`<button type="button" role="tab" aria-selected="${id === tab}" class="tab ${id === tab && "active"}" data-tab="${id}">${label}</button>`)}</div>`;
-      root.innerHTML = html`${tabs}${body}`;
-    },
-  };
-  root.onclick = async (e) => {
-    const tabButton = e.target.closest("[data-tab]");
-    if (tabButton) {
-      const [id, , next] = TABS.find(([t]) => t === tabButton.dataset.tab);
-      open(root, ctx, next, id);
-      return;
-    }
-    const el = e.target.closest("[data-act]");
-    if (!el) return;
-    el.disabled = true;
-    try {
-      await view.actions[el.dataset.act](JSON.parse(el.dataset.args));
-    } catch (err) {
-      ctx.toast(err.message);
-    } finally {
-      el.disabled = false;
-    }
-  };
-  if (!root.innerHTML) view.show(html`<p class="muted">Loading…</p>`);
-  try {
-    await screen(view, args);
-  } catch (err) {
-    view.show(html`<div class="error-box">${err.message}</div>`);
-  }
-}
+const main = screens({ tabs: TABS, base: BASE });
+const kiosk = screens({ screen: renderKiosk, base: BASE });
+export const render = (container, ctx) => (ctx.module?.id === "manufacturing_kiosk" ? kiosk : main)(container, ctx);
 
 const itemOptions = async (view) => (await view.api("/api/v1/inventory/items")).items.map((i) => [i.id, `${i.sku} · ${i.name} (${i.uom})`]);
 const itemCell = (r) => html`${r.item_name} <span class="muted small">${r.sku}</span>`;
@@ -78,8 +25,7 @@ const itemCell = (r) => html`${r.item_name} <span class="muted small">${r.sku}</
 async function ordersTab(view) {
   const [{ work_orders: orders }, { boms }] = await Promise.all([view.get("/work-orders"), view.get("/boms")]);
   const open_ = orders.filter((o) => ["released", "in_progress"].includes(o.status));
-  const today = new Date().toLocaleDateString("en-CA");
-  const late = open_.filter((o) => o.due_date < today);
+  const late = open_.filter((o) => o.due_date < today());
   const makeable = new Map(boms.filter((b) => b.status === "active" && !b.is_phantom).map((b) => [b.item_id, `${b.sku} · ${b.item_name}`]));
   view.show(html`
     <div class="kpi-grid">
@@ -95,7 +41,7 @@ async function ordersTab(view) {
         ["Item", itemCell],
         ["Made", (o) => html`${qty(o.qty_received)} / ${qty(o.qty_planned)} ${o.uom}`, "num"],
         ["Rejected", (o) => qty(o.qty_rejected), "num"],
-        ["Due", (o) => html`${o.due_date} ${late.includes(o) && badge("overdue")}`],
+        ["Due", (o) => html`${date(o.due_date)} ${late.includes(o) && badge("overdue")}`],
         ["In progress", (o) => money(o.wip_value), "num"],
         ["Status", (o) => badge(o.status)],
       ], orders, "No work orders yet.")}
@@ -113,8 +59,8 @@ async function ordersTab(view) {
       fields: [
         { name: "item_id", label: "Item to make", type: "select", required: true, options: [...makeable] },
         { name: "qty", label: "Quantity", type: "number", required: true },
-        { name: "planned_start", label: "Start", type: "date", value: today },
-        { name: "due_date", label: "Due", type: "date", value: today },
+        { name: "planned_start", label: "Start", type: "date", value: today() },
+        { name: "due_date", label: "Due", type: "date", value: today() },
         { name: "priority", label: "Priority (1 is most urgent)", type: "number", value: 5 },
         { name: "batch_no", label: "Batch number" },
       ],
@@ -131,8 +77,8 @@ async function orderScreen(view, id) {
   view.show(html`
     <div class="card">
       <div class="row between wrap gap-12 mb-12"><div><h3>${o.wo_no} · ${o.item_name}</h3>
-        <div class="muted small">${qty(o.qty_received)} of ${qty(o.qty_planned)} ${o.uom} received${o.qty_rejected ? html`, ${qty(o.qty_rejected)} rejected` : ""} · due ${o.due_date} · priority ${o.priority}</div></div>${badge(o.status)}</div>
-      <div class="mfg-actions">
+        <div class="muted small">${qty(o.qty_received)} of ${qty(o.qty_planned)} ${o.uom} received${o.qty_rejected ? html`, ${qty(o.qty_rejected)} rejected` : ""} · due ${date(o.due_date)} · priority ${o.priority}</div></div>${badge(o.status)}</div>
+      <div class="actions">
         ${button("← All orders", "back")}
         ${o.status === "draft" && button("Release to shop floor", "release", {}, "primary")}
         ${(live || (o.status === "completed" && waiting.length > 0)) && button("Issue materials", "issue", {}, "primary")}
@@ -229,7 +175,7 @@ async function bomsTab(view) {
     ${table([
       ["BOM", (b) => button(`${b.bom_no} v${b.version}`, "view", { id: b.id })], ["Item", itemCell],
       ["Type", (b) => (b.is_phantom ? "phantom" : b.bom_type)], ["Makes", (b) => html`${qty(b.base_qty)} ${b.uom}`, "num"],
-      ["From", (b) => b.effective_from || ""], ["Status", (b) => badge(b.status)],
+      ["From", (b) => date(b.effective_from)], ["Status", (b) => badge(b.status)],
     ], boms, "No BOMs yet.")}</div>`);
   view.actions = { view: ({ id }) => view.go(bomScreen, id), create: () => bomForm(view) };
 }
@@ -264,12 +210,12 @@ async function bomForm(view, bom) {
 
 async function bomScreen(view, id) {
   const [b, tree, cost] = await Promise.all([view.get(`/boms/${id}`), view.get(`/boms/${id}/explode?qty=1`), view.get(`/boms/${id}/cost`)]);
-  const branch = (nodes) => html`<ul class="mfg-tree">${nodes.map((n) => html`<li>${itemCell(n)} · <b>${qty(n.qty)}</b> ${n.uom}
+  const branch = (nodes) => html`<ul class="tree">${nodes.map((n) => html`<li>${itemCell(n)} · <b>${qty(n.qty)}</b> ${n.uom}
     ${n.is_phantom && html`<span class="badge badge-info">phantom</span>`}${n.children.length > 0 && branch(n.children)}</li>`)}</ul>`;
   view.show(html`
     <div class="card"><div class="row between mb-12"><div><h3>${b.bom_no} v${b.version} · ${b.item_name}</h3>
-      <div class="muted small">Makes ${qty(b.base_qty)} ${b.uom}${b.effective_from && html` · in force from ${b.effective_from}`}${b.effective_to && html` until ${b.effective_to}`}</div></div>${badge(b.status)}</div>
-      <div class="mfg-actions">${button("← All BOMs", "back")}
+      <div class="muted small">Makes ${qty(b.base_qty)} ${b.uom}${b.effective_from && html` · in force from ${date(b.effective_from)}`}${b.effective_to && html` until ${date(b.effective_to)}`}</div></div>${badge(b.status)}</div>
+      <div class="actions">${button("← All BOMs", "back")}
         ${b.status === "draft" && button("Edit", "edit")}
         ${b.status === "draft" && b.version === 1 && button("Activate", "activate", {}, "primary")}
         ${b.status === "active" && button("Raise a change note", "change", {}, "primary")}</div></div>
@@ -296,7 +242,7 @@ async function bomScreen(view, id) {
 async function changesTab(view) {
   const { ecns } = await view.get("/ecns");
   view.show(html`<div class="card"><h3>Engineering change notes</h3>${table([
-    ["Note", (e) => button(e.ecn_no, "view", { id: e.id })], ["Change", (e) => e.title], ["Item", itemCell], ["Takes effect", (e) => e.effective_date || ""], ["Status", (e) => badge(e.status)],
+    ["Note", (e) => button(e.ecn_no, "view", { id: e.id })], ["Change", (e) => e.title], ["Item", itemCell], ["Takes effect", (e) => date(e.effective_date)], ["Status", (e) => badge(e.status)],
   ], ecns, "No change notes. Open an active BOM to raise one.")}</div>`);
   view.actions = { view: ({ id }) => view.go(changeScreen, id) };
 }
@@ -305,7 +251,7 @@ async function changeScreen(view, id) {
   const e = await view.get(`/ecns/${id}`);
   view.show(html`<div class="card"><div class="row between mb-12"><div><h3>${e.ecn_no} · ${e.title}</h3>
       <div class="muted small">${e.item_name}: version ${e.from_version} to ${e.to_version}${e.reason && html` · ${e.reason}`}</div></div>${badge(e.status)}</div>
-    <div class="mfg-actions mb-12">${button("← All change notes", "back")} ${button("Open new version", "bom")}
+    <div class="actions mb-12">${button("← All change notes", "back")} ${button("Open new version", "bom")}
       ${e.status === "draft" && button("Submit for approval", "submit", {}, "primary")}
       ${e.status === "submitted" && html`${button("Approve", "decide", { decision: "approved" }, "ok")} ${button("Reject", "decide", { decision: "rejected" })}`}
       ${e.status === "approved" && button("Implement", "implement", {}, "primary")}</div>
@@ -316,7 +262,7 @@ async function changeScreen(view, id) {
     back: () => view.go(changesTab), bom: () => view.go(bomScreen, e.to_bom_id), submit: () => act("submit"), decide: (d) => act("decide", d),
     implement: () => openForm({
       title: "Implement the change", submit: "Implement", note: "Orders already released keep the old version.",
-      fields: [{ name: "effective_date", label: "Takes effect on", type: "date", value: new Date().toLocaleDateString("en-CA") }], onSubmit: (d) => act("implement", d),
+      fields: [{ name: "effective_date", label: "Takes effect on", type: "date", value: today() }], onSubmit: (d) => act("implement", d),
     }),
   };
 }
@@ -326,7 +272,7 @@ async function resourcesTab(view) {
   const [{ work_centers: centers }, { shifts }, { routings }] = await Promise.all([view.get("/work-centers"), view.get("/shifts"), view.get("/routings")]);
   const nameOf = Object.fromEntries(centers.map((c) => [c.id, c.name]));
   view.show(html`
-    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>Work centers</h3><div class="mfg-actions">${centers.length > 0 && button("Add machine", "machine")}${button("Add work center", "center", {}, "primary")}</div></div>
+    <div class="card"><div class="row between wrap gap-8 mb-12"><h3>Work centers</h3><div class="actions">${centers.length > 0 && button("Add machine", "machine")}${button("Add work center", "center", {}, "primary")}</div></div>
       ${table([["Code", (c) => c.code], ["Name", (c) => c.name], ["Machines", (c) => (c.machines.length ? c.machines.map((m) => html`${m.name} ${badge(m.status)} `) : `${c.stations} station(s)`)],
         ["Shifts", (c) => c.shifts.map((s) => s.name).join(", ") || "none"], ["Cost per hour", (c) => money(c.labour_rate + c.machine_rate + c.overhead_rate), "num"]], centers)}</div>
     <div class="grid-2">
@@ -372,6 +318,6 @@ async function reportsTab(view) {
         ["Outside work", (o) => money(o.act_subcontract), "num"], ["Received", (o) => money(o.value_received), "num"], ["Still in progress", (o) => money(o.wip_value), "num"]], wip.orders, "Nothing in progress.")}</div>
     <div class="card"><h3>Equipment effectiveness, last 30 days</h3>${table([["Work center", (r) => r.name], ["Minutes run", (r) => qty(r.run_minutes), "num"], ["Availability", (r) => pct(r.availability_pct), "num"],
       ["Performance", (r) => pct(r.performance_pct), "num"], ["Quality", (r) => pct(r.quality_pct), "num"], ["OEE", (r) => pct(r.oee_pct), "num"]], rows)}</div>
-    <div class="card"><h3>Stoppages</h3>${table([["Work center", (d) => names[d.work_center_id]], ["Reason", (d) => d.reason], ["Kind", (d) => d.category], ["Started", (d) => new Date(d.started_at).toLocaleString()],
+    <div class="card"><h3>Stoppages</h3>${table([["Work center", (d) => names[d.work_center_id]], ["Reason", (d) => d.reason], ["Kind", (d) => d.category], ["Started", (d) => dateTime(d.started_at)],
       ["Minutes", (d) => (d.ended_at ? qty(d.minutes) : "still stopped"), "num"]], downtime, "No stoppages recorded.")}</div>`);
 }

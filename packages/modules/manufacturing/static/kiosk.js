@@ -1,4 +1,4 @@
-import { badge, button, html, openForm, qty } from "./kit.js";
+import { badge, button, date, html, openForm, qty } from "./kit.js";
 
 const REFRESH_MS = 20000;
 const STATION_KEY = "mfg_kiosk_station";
@@ -24,12 +24,12 @@ export async function renderKiosk(view) {
     ${options.open_downtime.map((d) => html`<div class="error-box row between">
       <span><b>${names[d.machine_id] || names[d.work_center_id]}</b> stopped: ${d.reason}</span>${button("Running again", "resume", { id: d.id })}</div>`)}
     ${jobs.length ? "" : html`<div class="card"><p class="muted">No jobs waiting here. Release a work order to send jobs to the shop floor.</p></div>`}
-    <div class="mfg-kiosk">${jobs.map((c) => html`<article class="mfg-job ${c.status === "running" && "is-running"}">
+    <div class="kiosk">${jobs.map((c) => html`<article class="job ${c.status === "running" && "is-running"}">
       <div class="row between"><span class="muted small">${c.jc_no} · ${c.work_center}</span>${badge(c.status)}</div>
       <h4>${c.name}</h4>
       <div>${c.item_name} <span class="muted small">${c.sku}</span></div>
-      <div><span class="mfg-big">${qty(c.qty_good)}</span> of ${qty(c.qty_planned)} ${c.uom} done${c.qty_rejected ? html` · ${qty(c.qty_rejected)} rejected` : ""}</div>
-      <div class="muted small">${qty(c.qty_available)} ready to work on · due ${c.due_date}${c.operator_name && html` · ${c.operator_name}`}${c.machine && html` · ${c.machine}`}</div>
+      <div><span class="big">${qty(c.qty_good)}</span> of ${qty(c.qty_planned)} ${c.uom} done${c.qty_rejected ? html` · ${qty(c.qty_rejected)} rejected` : ""}</div>
+      <div class="muted small">${qty(c.qty_available)} ready to work on · due ${date(c.due_date)}${c.operator_name && html` · ${c.operator_name}`}${c.machine && html` · ${c.machine}`}</div>
       ${c.running_since && html`<div class="small">Running since ${new Date(c.running_since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>`}
       ${c.instructions && html`<div class="small">${c.instructions}</div>`}
       <div class="row gap-8">
