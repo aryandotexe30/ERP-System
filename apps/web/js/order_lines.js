@@ -28,6 +28,11 @@ export const storeField = (warehouses, name, label) => {
   const options = stores(warehouses).map((w) => [w.id, w.name]);
   return { name, label, type: "select", required: true, value: options[0]?.[0], options };
 };
+/** What each of these warehouses holds: warehouse id → item id → item, with on_hand and available for that place alone. */
+export async function stockByStore(view, warehouses) {
+  const lists = await Promise.all(stores(warehouses).map(async (w) => [w.id, (await view.api(`/api/v1/inventory/items?warehouse_id=${encodeURIComponent(w.id)}`)).items]));
+  return new Map(lists.map(([id, items]) => [id, new Map(items.map((i) => [i.id, i]))]));
+}
 export const inUse = (rows) => rows.filter((r) => Number(r.is_active));
 
 const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;

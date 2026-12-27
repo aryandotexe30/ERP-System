@@ -1,7 +1,7 @@
 import { can } from "./api.js";
 import { GSTIN, STATES } from "./india.js";
 import { badge, button, card, changed, date, dueNote, facts, figures, html, money, notesLink, openForm, printLink, qty, rupees, screens, table, today } from "./ui.js";
-import { fillPrice, inUse, itemLines, lineTotals, nextCode, stores, toLines } from "./order_lines.js";
+import { fillPrice, inUse, itemLines, lineTotals, nextCode, storeField, stores, toLines } from "./order_lines.js";
 
 const APPROVAL_LIMIT = 100000; // the server's default limit for a second person's approval
 const write = () => can("procurement.write");
@@ -90,11 +90,61 @@ function billForm(view, grn, name) {
   });
 }
 
+/** Send faulty or wrong goods back. The price and GST are those of the receipt. */
+async function sendBackForm(view, grn, order) {
+  const supplier = order.vendor_name;
+  const came = order.lines.filter((l) => Number(l.received_qty) > 0);
+  const [{ warehouses }, { items }] = await Promise.all([view.api("/api/v1/inventory/warehouses"), view.api("/api/v1/inventory/items")]);
+  const item = (id) => items.find((i) => i.id === id) || {};
+  const place = storeField(warehouses, "warehouse_id", "Take them from");
+  openForm({
+    title: `Send back goods from ${grn.grn_no}`, submit: "Send back", note: `The goods leave your stock. A debit note lowers what you owe ${supplier}.`,
+    fields: [{ name: "item_id", label: "Item", type: "select", required: true, wide: true, value: came.length === 1 ? came[0].item_id : "", options: came.map((l) => [l.item_id, `${l.description}, ${qty(l.received_qty)} came`]) },
+      { name: "qty", label: "Quantity", type: "number", required: true }, { ...place, value: grn.warehouse_id, options: warehouses.map((w) => [w.id, w.name]) },
+      ...(came.some((l) => item(l.item_id).track_batch) ? [{ name: "batch_no", label: "Batch" }] : []),
+      { name: "reason", label: "Reason", required: true, wide: true, placeholder: "Damaged, wrong size, more than ordered" }],
+    onSubmit: async (d) => {
+      if (!(Number(d.qty) > 0)) throw new Error("Enter a quantity above zero.");
+      const back = await view.post("/returns", { ...d, qty: Number(d.qty), vendor_id: grn.vendor_id, grn_id: grn.id });
+      view.toast(`${back.return_no} recorded. ${supplier} owes you a credit.`);
+      view.reload();
+    },
+  });
+}
+
+/** Freight and other costs of bringing goods in become part of what the stock cost. */
+async function extraCostForm(view, grn) {
+  const { vendors } = await view.get("/vendors");
+  openForm({
+    title: `Add freight to ${grn.grn_no}`, submit: "Add the cost", note: "The cost is shared over the goods by value, so your stock and profit are right. A bill to pay is made for it.",
+    fields: [{ name: "freight_cost", label: "Freight ₹", type: "number" }, { name: "other_charges", label: "Loading and other costs ₹", type: "number" },
+      { name: "vendor_id", label: "Who is paid", type: "select", required: true, value: grn.vendor_id, options: inUse(vendors).map((v) => [v.id, v.name]), help: "Add the transporter as a supplier to choose them here" },
+      { name: "lc_reference", label: "Their bill or LR number", required: true }],
+    live: (d) => html`<b>${money(Number(d.freight_cost || 0) + Number(d.other_charges || 0))}</b> <span class="muted">added to the stock</span>`,
+    onSubmit: async (d) => {
+      if (!(Number(d.freight_cost || 0) + Number(d.other_charges || 0) > 0)) throw new Error("Enter the freight or another cost.");
+      await view.post(`/grns/${grn.id}/landed-cost`, d);
+      view.toast("Added to the cost of the goods. The bill is in Accounts.");
+      view.reload();
+    },
+  });
+}
+
+/** What the buttons on a receipt do. */
+const receiptActions = (view, grns, orders) => {
+  const find = (id) => grns.find((g) => g.id === id);
+  const order = (id) => orders.find((o) => o.id === find(id).po_id);
+  return {
+    bill: ({ id }) => billForm(view, find(id), order(id).vendor_name), sendBack: ({ id }) => sendBackForm(view, find(id), order(id)), extra: ({ id }) => extraCostForm(view, find(id)),
+  };
+};
+
 /** Receipts with their bill, where this person may see bills. */
 const receiptsTable = (grns, bills, orders) => table([
   ["Receipt", (g) => html`<b>${g.grn_no}</b>`], ["Date", (g) => date(g.receipt_date)], ["Order", (g) => { const p = orders.find((o) => o.id === g.po_id); return html`${p?.po_no}<span class="sub">${p?.vendor_name}</span>`; }],
   ["Bill", (g) => (!bills ? "–" : (bills.find((b) => b.grn_id === g.id)?.bill_no || html`<span class="late">Not entered</span>`))],
   ["", (g) => write() && bills && !bills.some((b) => b.grn_id === g.id) && button("Enter bill", "bill", { id: g.id }), "do"],
+  ["", (g) => write() && html`${button("Add freight", "extra", { id: g.id })}${button("Send back", "sendBack", { id: g.id })}`, "do"],
 ], grns, { search: grns.length > 8 && "Find a receipt", empty: "Nothing received yet." });
 
 const billsOrNull = async (view) => (can("finance.read") ? (await view.api("/api/v1/finance/ap/bills").catch(() => null))?.bills || null : null);
@@ -108,7 +158,7 @@ async function orderScreen(view, id) {
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>
     ${card("Goods received", receiptsTable(grns.filter((g) => g.po_id === id), bills, orders))}`);
   view.actions = {
-    back: () => view.go(ordersTab), receive: () => receiveForm(view, p), bill: ({ id: g }) => billForm(view, grns.find((x) => x.id === g), p.vendor_name),
+    back: () => view.go(ordersTab), receive: () => receiveForm(view, p), ...receiptActions(view, grns, orders),
     cancel: () => openForm({
       title: `Cancel ${p.po_no}?`, note: "Tell the supplier yourself. This can't be undone.", submit: "Cancel the order", fields: [{ name: "reason", label: "Reason", wide: true, required: true }],
       onSubmit: async (d) => { await view.post(`/purchase-orders/${id}/cancel`, d); view.toast(`${p.po_no} cancelled`); view.reload(); },
@@ -119,7 +169,15 @@ async function orderScreen(view, id) {
 async function receiptsTab(view) {
   const [{ grns }, { purchase_orders: orders }, bills] = await Promise.all([view.get("/grns"), view.get("/purchase-orders"), billsOrNull(view)]);
   view.show(card("Goods received", receiptsTable(grns, bills, orders), { note: "Enter the supplier's bill once their invoice arrives" }));
-  view.actions = { bill: ({ id }) => { const g = grns.find((x) => x.id === id); billForm(view, g, orders.find((o) => o.id === g.po_id)?.vendor_name); } };
+  view.actions = receiptActions(view, grns, orders);
+}
+
+async function returnsTab(view) {
+  const { returns } = await view.get("/returns");
+  view.show(card("Sent back to suppliers", table([
+    ["Return", (r) => html`<b>${r.return_no}</b>`], ["Date", (r) => date(r.created_at)], ["Supplier", (r) => r.vendor_name], ["Item", (r) => r.item_name], ["Quantity", (r) => `${qty(r.qty)} ${r.uom}`, "num"],
+    ["Reason", (r) => r.reason || "–"], ["Debit note", (r) => r.debit_note_id && printLink("debit_note", r.debit_note_id, r.debit_note_no, "")], ["Credit with GST", (r) => money(r.grand_total), "num"],
+  ], returns, { search: "Find a return or supplier", export: "Returns to suppliers", empty: "Nothing sent back. To return goods, open Goods received and choose Send back." })));
 }
 
 /** Add a supplier, or change the one given. */
@@ -146,11 +204,11 @@ async function suppliersTab(view) {
     ["Supplier", (v) => html`<b>${v.name}</b><span class="sub">${v.code}</span>${!Number(v.is_active) && badge("inactive", "Not active")}`], ["Contact", (v) => html`${v.phone && html`<a href="tel:${v.phone}">${v.phone}</a>`}${v.email && html`<span class="sub">${v.email}</span>`}`],
     ["GSTIN", (v) => html`${v.gstin_tax_id || "–"}${v.msme_reg_no && html`<span class="sub">${v.msme_reg_no}</span>`}`], ["Days to pay", (v) => v.payment_terms_days, "num"], ["On time", (v) => `${qty(v.on_time_rate)}%`, "num"], ["Good quality", (v) => `${qty(v.quality_score)}%`, "num"],
     ["", (v) => write() && button("Change", "edit", { id: v.id }), "do"],
-  ], vendors, { search: "Find a supplier", export: "Suppliers", empty: "No suppliers yet." }), { actions: write() && button("New supplier", "create", {}, "primary") }));
+  ], vendors, { search: "Find a supplier", export: "Suppliers", empty: "No suppliers yet." }), { actions: html`${can("finance.read") && html`<a class="btn sm" href="#/module/reports/statements?side=vendor">Statements</a>`}${write() && button("New supplier", "create", {}, "primary")}` }));
   view.actions = { create: () => supplierForm(view, vendors), edit: ({ id }) => supplierForm(view, vendors, vendors.find((v) => v.id === id)) };
 }
 
 export const renderProcurement = screens({
   base: "/api/v1/procurement",
-  tabs: [["orders", "Orders", ordersTab], ["receipts", "Goods received", receiptsTab], ["suppliers", "Suppliers", suppliersTab]],
+  tabs: [["orders", "Orders", ordersTab], ["receipts", "Goods received", receiptsTab], ["returns", "Returns", returnsTab], ["suppliers", "Suppliers", suppliersTab]],
 });

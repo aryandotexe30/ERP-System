@@ -5,12 +5,13 @@ import { documentsTab, printed, welcome } from "./portal_shared.js";
 const MAX_INVOICE = 8 * 1024 * 1024;
 const REQUEST = { invited: ["pending", "Waiting for you"], replied: ["accepted", "Price sent"], declined: ["draft", "You declined"], won: ["won", "You were chosen"], closed: ["closed", "Closed"] };
 const INVOICE = { submitted: ["pending", "Being checked"], accepted: ["accepted", "Accepted"], rejected: ["rejected", "Refused"] };
+const BILL = { debit_note: "Debit note", opening_balance: "Balance brought in" };
 const answerOf = (o) => (!o.reply ? (o.open ? badge("pending", "Waiting for you") : "–") : o.reply.response === "accepted" ? badge("accepted", "You accepted") : badge("open", "You asked a question"));
 
 async function homeTab(view) {
   const me = await view.get("/home");
   const todo = [[me.to_answer, "order", "to confirm", "orders", "See orders"], [me.price_requests, "price request", "to answer", "prices", "Give a price"]].filter(([n]) => n > 0);
-  view.show(html`${welcome(me)}${figures([["We owe you", money(me.owed)], ["Orders to deliver", me.to_deliver], ["Orders to confirm", me.to_answer], ["Price requests to answer", me.price_requests]])}
+  view.show(html`${welcome(me)}${figures([[me.owed < 0 ? "Paid to you in advance" : "We owe you", money(Math.abs(me.owed))], ["Orders to deliver", me.to_deliver], ["Orders to confirm", me.to_answer], ["Price requests to answer", me.price_requests]])}
     ${card("To do", todo.length ? html`<ul class="plain">${todo.map(([n, what, act, tab, label]) => html`<li class="row between">${n} ${what}${n > 1 && "s"} ${act} ${button(label, "tab", { tab }, "primary")}</li>`)}</ul>` : html`<p class="muted">Nothing is waiting for you.</p>`)}`);
   view.actions = { tab: ({ tab }) => view.jump(tab, tab === "orders" ? ordersTab : pricesTab) };
 }
@@ -91,8 +92,8 @@ async function invoicesTab(view) {
 async function paymentsTab(view) {
   const { bills, payments } = await view.get("/payments");
   view.show(html`${card("Bills in our books", table([
-      ["Your invoice", (b) => html`${b.vendor_invoice_no || b.bill_no}<span class="sub">${b.bill_no}</span>`], ["Date", (b) => date(b.bill_date)], ["Amount", (b) => money(b.grand_total), "num"], ["TDS held back", (b) => (b.tds_amount > 0 ? money(b.tds_amount) : "–"), "num"],
-      ["Paid", (b) => money(b.paid_amount), "num"], ["Still to pay", (b) => (b.balance_due > 0 ? html`${money(b.balance_due)}<span class="sub">Due ${date(b.due_date)}</span>` : badge("paid")), "num"],
+      ["Your invoice", (b) => html`${b.vendor_invoice_no || b.bill_no}<span class="sub">${BILL[b.kind] || ""} ${b.bill_no}</span>`], ["Date", (b) => date(b.bill_date)], ["Amount", (b) => money(b.grand_total), "num"], ["TDS held back", (b) => (b.tds_amount > 0 ? money(b.tds_amount) : "–"), "num"],
+      ["Paid", (b) => money(b.paid_amount), "num"], ["Still to pay", (b) => (b.kind === "debit_note" ? "–" : b.balance_due > 0 ? html`${money(b.balance_due)}<span class="sub">Due ${date(b.due_date)}</span>` : badge("paid")), "num"],
     ], bills, { empty: "No bills yet.", export: "Bills" }))}
     ${card("Payments made to you", table([["Date", (p) => date(p.payment_date)], ["Payment", (p) => p.payment_no], ["For", (p) => p.for || "On account"], ["How", (p) => html`${sentence(p.payment_mode)}<span class="sub">${p.reference}</span>`], ["Amount", (p) => money(p.amount), "num"]], payments, { empty: "No payments yet.", export: "Payments" }))}`);
 }

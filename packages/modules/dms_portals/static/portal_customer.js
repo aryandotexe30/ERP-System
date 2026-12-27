@@ -3,12 +3,12 @@ import { documentsTab, printed, welcome } from "./portal_shared.js";
 
 const ORDER = { in_progress: ["in_progress", "Being prepared"], part_sent: ["partial", "Partly sent"], delivered: ["delivered", "Sent in full"], cancelled: ["cancelled", "Cancelled"] };
 const QUOTE = { sent: ["pending", "Waiting for you"], accepted: ["accepted", "Accepted"], rejected: ["draft", "Declined"], converted: ["completed", "Ordered"], expired: ["expired", "Expired"] };
-const KIND = { tax_invoice: "Invoice", credit_note: "Credit note", debit_note: "Debit note", proforma: "Proforma" };
+const KIND = { tax_invoice: "Invoice", credit_note: "Credit note", debit_note: "Debit note", proforma: "Proforma", opening_balance: "Balance brought in" };
 const orderState = (o) => badge(...ORDER[o.state]);
 const quoteState = (q) => badge(...(QUOTE[q.status] || ["draft", q.status]));
 
 const invoiceColumns = [
-  ["Invoice", (i) => html`${printed("invoice", i.id, i.invoice_no)}${i.kind !== "tax_invoice" && html`<span class="sub">${KIND[i.kind] || i.kind}</span>`}`], ["Date", (i) => date(i.issue_date)], ["Amount", (i) => money(i.grand_total), "num"],
+  ["Invoice", (i) => html`${i.kind === "opening_balance" ? i.invoice_no : printed("invoice", i.id, i.invoice_no)}${i.kind !== "tax_invoice" && html`<span class="sub">${KIND[i.kind] || i.kind}</span>`}`], ["Date", (i) => date(i.issue_date)], ["Amount", (i) => money(i.grand_total), "num"],
   ["To pay", (i) => (i.kind === "credit_note" ? "–" : i.balance_due > 0 ? money(i.balance_due) : badge("paid")), "num"], ["Due", (i) => (i.balance_due > 0 && i.kind !== "credit_note" ? html`${date(i.due_date)}${i.overdue && html`<span class="sub late">Overdue</span>`}` : "–")],
 ];
 const orderColumns = [

@@ -41,6 +41,7 @@ class DocumentsService:
             "sales_order": self._sales_order,
             "challan": self._challan,
             "purchase_order": self._purchase_order,
+            "debit_note": self._supplier_debit_note,
             "receipt": self._receipt,
         }
 
@@ -331,6 +332,37 @@ class DocumentsService:
                 "state_label": state_label(vendor_state), "phone": vendor.get("phone", ""), "email": vendor.get("email", ""),
             },
             "meta": meta, "terms_key": "purchase_terms", "notice": notice,
+            **self._lines(tenant_id, rows, "unit_cost", self._inter_state(tenant_id, company_id, vendor_state)),
+        }
+
+    def _supplier_debit_note(self, tenant_id: str, company_id: str, record_id: str) -> Dict[str, Any]:
+        """Sent to a supplier with goods that go back: what is taken off their account, and against which of their bills."""
+        note = self._record("fin_ap_bills", "Debit note", tenant_id, company_id, record_id)
+        if note["bill_type"] != "debit_note":
+            raise KeyError("Debit note not found")
+        rows = self.db.fetchall("SELECT * FROM fin_ap_bill_lines WHERE tenant_id = ? AND bill_id = ?", (tenant_id, record_id))
+        vendor = self.db.fetchone("SELECT * FROM proc_vendors WHERE tenant_id = ? AND id = ?", (tenant_id, note["vendor_id"])) or {}
+        gstin = vendor.get("gstin_tax_id", "")
+        vendor_state = vendor.get("state_code") or gstin[:2]
+        meta = [["Date", note["bill_date"], "date"]]
+        back = self.db.fetchone("SELECT return_no, grn_id FROM proc_returns WHERE tenant_id = ? AND id = ?", (tenant_id, note["ref_id"])) if note["ref_type"] == "purchase_return" else None
+        if back:
+            meta.append(["Return no.", back["return_no"], ""])
+            grn = self.db.fetchone("SELECT grn_no FROM proc_grns WHERE tenant_id = ? AND id = ?", (tenant_id, back["grn_id"])) if back["grn_id"] else None
+            bill = self.db.fetchone(
+                "SELECT vendor_invoice_no FROM fin_ap_bills WHERE tenant_id = ? AND grn_id = ? AND vendor_invoice_no <> '' AND status <> 'cancelled' LIMIT 1", (tenant_id, back["grn_id"]),
+            ) if grn else None
+            if grn:
+                meta.append(["Goods receipt no.", grn["grn_no"], ""])
+            if bill:
+                meta.append(["Against your invoice", bill["vendor_invoice_no"], ""])
+        return {
+            "title": "Debit Note", "number": note["bill_no"], "party_label": "Supplier",
+            "party": {
+                "name": note["vendor_name"], "address": vendor.get("address", ""), "ship_to": "", "gstin": gstin,
+                "state_label": state_label(vendor_state), "phone": vendor.get("phone", ""), "email": vendor.get("email", ""),
+            },
+            "meta": meta,
             **self._lines(tenant_id, rows, "unit_cost", self._inter_state(tenant_id, company_id, vendor_state)),
         }
 

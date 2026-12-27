@@ -26,6 +26,9 @@ BUILT_IN: Dict[str, RecordType] = {
     "supplier": RecordType("Supplier", "proc_vendors", "code", "name", "procurement.read", "#/procurement/suppliers?q={no}"),
     "item": RecordType("Item", "inv_items", "sku", "name", "inventory.read", "#/inventory/items?q={no}"),
     "work_order": RecordType("Work order", "mfg_work_orders", "wo_no", "", "manufacturing.read", "#/module/manufacturing"),
+    "project": RecordType("Project", "proj_projects", "project_no", "name", "projects.read", "#/module/projects"),
+    "vehicle": RecordType("Vehicle", "fleet_vehicles", "reg_no", "model", "fleet.read", "#/module/fleet"),
+    "employee": RecordType("Employee", "hrms_employees", "employee_no", "full_name", "hrms.write", "#/module/hrms"),
     "ncr": RecordType("Quality problem", "qms_ncrs", "ncr_no", "", "qms.read", "#/module/qms"),
 }
 

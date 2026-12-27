@@ -69,7 +69,7 @@ class PortalViewsMixin(PortalAccountsMixin):
                     "open_orders": still_open[:5], "open_count": len(still_open), "quotes_waiting": sum(1 for q in self.customer_quotes(me) if q["can_reply"])}
         orders, payments = self.supplier_orders(me), self.supplier_payments(me)
         return {**base, "to_answer": sum(1 for o in orders if not o["reply"] and o["open"]), "price_requests": sum(1 for r in self.supplier_requests(me) if r["can_reply"] and not r["reply"] and r["state"] != "declined"),
-                "to_deliver": sum(1 for o in orders if o["open"]), "owed": round(sum(b["balance_due"] for b in payments["bills"]), 2)}
+                "to_deliver": sum(1 for o in orders if o["open"]), "owed": payments["owed"]}
 
     def portal_documents(self, me: PortalAccount) -> List[Dict[str, Any]]:
         out = []
@@ -193,7 +193,7 @@ class PortalViewsMixin(PortalAccountsMixin):
             if r["status"] in ("draft", "cancelled") or r["invoice_type"] == "proforma":
                 continue
             credit = r["invoice_type"] == "credit_note"
-            entries.append((r["issue_date"], r["created_at"], "Credit note" if credit else "Invoice", r["invoice_no"], to_decimal(r["grand_total"]) * (-1 if credit else 1)))
+            entries.append((r["issue_date"], r["created_at"], {"credit_note": "Credit note", "debit_note": "Debit note", "opening_balance": "Balance brought in"}.get(r["invoice_type"], "Invoice"), r["invoice_no"], to_decimal(r["grand_total"]) * (-1 if credit else 1)))
         for r in self._own(me, "fin_payments", "party_id", party_type="customer"):
             if r["status"] == "cleared":
                 paid_in = r["direction"] == "inbound"
@@ -468,8 +468,12 @@ class PortalViewsMixin(PortalAccountsMixin):
         bills = []
         for row in self._own(me, "fin_ap_bills", "vendor_id"):
             if row["status"] not in ("draft", "cancelled"):
-                bills.append({**only(row, "id", "bill_no", "vendor_invoice_no", "bill_date", "due_date", "grand_total", "tds_amount", "paid_amount", "status"), "balance_due": self._balance(row)})
+                bills.append({"kind": row["bill_type"], **only(row, "id", "bill_no", "vendor_invoice_no", "bill_date", "due_date", "grand_total", "tds_amount", "paid_amount", "status"), "balance_due": self._balance(row)})
         by_id = {b["id"]: b["vendor_invoice_no"] or b["bill_no"] for b in bills}
         paid = [{**only(p, "payment_no", "payment_date", "amount", "payment_mode", "reference"), "for": by_id.get(p["bill_id"], "")}
                 for p in self._own(me, "fin_payments", "party_id", party_type="vendor") if p["status"] == "cleared" and p["direction"] == "outbound"]
-        return {"bills": bills, "payments": paid}
+        owed = sum((to_decimal(b["grand_total"]) * (-1 if b["kind"] == "debit_note" else 1) for b in bills), ZERO)
+        for p in self._own(me, "fin_payments", "party_id", party_type="vendor"):
+            if p["status"] == "cleared":  # advances count too; money that came back adds again
+                owed += to_decimal(p["amount"]) * (-1 if p["direction"] == "outbound" else 1)
+        return {"bills": bills, "payments": paid, "owed": float(owed)}

@@ -1,6 +1,7 @@
 import { api, can, clearAuth, escapeHtml, setAuth, state, toast } from "./api.js";
 import { openFinder } from "./finder.js";
 import { renderExternalModule } from "./module_loader.js";
+import { STATES } from "./india.js";
 import { html, icon, openForm, startUi } from "./ui.js";
 import { renderAdmin } from "./views_admin.js";
 import { renderDashboard } from "./views_dashboard.js";
@@ -169,7 +170,7 @@ const changePassword = () => openForm({
 });
 
 /** The step after signing in with a starting password. The server refuses everything else until it is done. */
-function choosePassword(email, old) {
+function choosePassword(old) {
   $("sign-in-card").classList.add("hidden");
   $("password-card").classList.remove("hidden");
   $("password-new").focus();
@@ -183,7 +184,7 @@ function choosePassword(email, old) {
       if (next !== $("password-again").value) throw new Error("The two passwords are not the same.");
       if (next === old) throw new Error("Choose a password that is different from the starting one.");
       await sendPassword(old, next);
-      if (email === DEMO.email) localStorage.setItem("erp_demo_used", "1");
+      $("demo-note").classList.add("hidden");
       e.target.reset();
       await bootApp();
       $("password-card").classList.add("hidden");
@@ -197,6 +198,47 @@ function choosePassword(email, old) {
   };
 }
 
+/** A new installation has no users yet: ask for the business and its owner, then open the app. */
+function setUpCompany() {
+  $("sign-in-card").classList.add("hidden");
+  $("setup-card").classList.remove("hidden");
+  const form = $("setup-form");
+  const { gstin, state_code: stateField, password } = form.elements;
+  stateField.replaceChildren(new Option("Choose…", ""), ...STATES.map(([code, name]) => new Option(name, code)));
+  gstin.onchange = () => { // the first two digits of a GSTIN are the state
+    gstin.value = gstin.value.trim().toUpperCase();
+    if (STATES.some(([code]) => code === gstin.value.slice(0, 2))) stateField.value = gstin.value.slice(0, 2);
+  };
+  $("setup-show").onchange = (e) => { password.type = e.target.checked ? "text" : "password"; };
+  form.elements.company_name.focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    try {
+      const res = await api("/api/v1/setup", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      setAuth(res.access_token, "default");
+      form.reset();
+      await bootApp();
+      $("setup-card").classList.add("hidden");
+      $("sign-in-card").classList.remove("hidden");
+    } catch (err) {
+      $("setup-error").textContent = err.message;
+      $("setup-error").classList.remove("hidden");
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
+
+/** Before signing in: a new installation is set up first, and the sample company offers its sign-in. */
+async function openSignIn() {
+  $("login-screen").classList.remove("hidden");
+  const setup = await api("/api/v1/setup").catch(() => ({}));
+  $("demo-note").classList.toggle("hidden", !setup.sample_company);
+  if (setup.needed) setUpCompany();
+}
+
 async function bootApp() {
   try {
     state.bootstrap = await api("/api/v1/core/bootstrap");
@@ -204,8 +246,8 @@ async function bootApp() {
     // Only a refused sign-in signs you out. If the server is just unreachable, keep it and say so.
     if (err.status === 401 || err.status === 403) clearAuth();
     else showLoginError(err.message);
-    $("login-screen").classList.remove("hidden");
     $("app-shell").classList.add("hidden");
+    await openSignIn();
     return;
   }
   const { user, company } = state.bootstrap;
@@ -232,7 +274,7 @@ $("login-form").onsubmit = async (e) => {
     const tenantId = $("login-tenant").value.trim() || "default";
     const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email: $("login-email").value.trim(), password: $("login-password").value }) });
     setAuth(res.access_token, tenantId);
-    if (res.must_change_password) choosePassword($("login-email").value.trim(), $("login-password").value);
+    if (res.must_change_password) choosePassword($("login-password").value);
     else await bootApp();
   } catch (err) {
     showLoginError(err.message === "Invalid credentials" ? "That email and password don't match." : err.message);
@@ -240,8 +282,6 @@ $("login-form").onsubmit = async (e) => {
     submit.disabled = false;
   }
 };
-// The sample sign-in works until its password is changed.
-$("demo-note").classList.toggle("hidden", Boolean(localStorage.getItem("erp_demo_used")));
 $("demo-fill").onclick = () => {
   $("login-email").value = DEMO.email;
   $("login-password").value = DEMO.password;
@@ -261,4 +301,4 @@ $("find-btn").innerHTML = html`${icon("search")}<span>Find anything</span><kbd>$
 paintTheme();
 startUi();
 if (state.token) bootApp();
-else $("login-screen").classList.remove("hidden");
+else openSignIn();

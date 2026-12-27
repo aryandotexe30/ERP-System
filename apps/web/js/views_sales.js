@@ -1,6 +1,6 @@
 import { can, state } from "./api.js";
 import { GSTIN, STATES, stateName, whatsApp } from "./india.js";
-import { fillPrice, inUse, itemLines, lineTotals, nextCode, storeField, toLines } from "./order_lines.js";
+import { fillPrice, inUse, itemLines, lineTotals, nextCode, stockByStore, storeField, toLines } from "./order_lines.js";
 import { badge, button, card, changed, date, facts, figures, html, icon, money, notesLink, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
 
 const write = () => can("sales.write");
@@ -38,14 +38,15 @@ const totalNote = (d) => { const t = lineTotals(d.lines, "unit_price"); return h
 
 async function orderForm(view, customers) {
   const [items, { warehouses }] = [await itemsForSale(view, customers), await view.api("/api/v1/inventory/warehouses")];
+  const stock = await stockByStore(view, warehouses);
   openForm({
     title: "New sales order", submit: "Confirm order",
     fields: [customerField(customers), storeField(warehouses, "warehouse_id", "Deliver from"),
       itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }],
     onChange: (name, line) => name === "item_id" && fillPrice(line, items, "unit_price", "selling_price"),
     live: (d) => {
-      const short = d.reserve_stock ? d.lines.map((l) => [items.find((i) => i.id === l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
-      return html`${totalNote(d)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
+      const short = d.reserve_stock ? d.lines.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
+      return html`${totalNote(d)}${short.map(([i]) => html`<span class="sub late">Only ${qty(i.available)} ${i.uom} of ${i.name} free there. Untick "Set this stock aside" to take the order anyway.</span>`)}`;
     },
     onSubmit: async (d) => {
       const order = await view.post("/sales/orders", { ...d, lines: toLines(d.lines, items, "unit_price") });
@@ -127,10 +128,16 @@ async function quoteScreen(view, id) {
 // ── Deliveries ──────────────────────────────────────────────────────────
 async function deliverForm(view, order) {
   const { warehouses } = await view.api("/api/v1/inventory/warehouses");
+  const stock = await stockByStore(view, warehouses);
   const waiting = order.lines.filter((l) => left(l) > 0);
+  // Send from the first place that has everything
+  const from = [...stock].find(([, held]) => waiting.every((l) => held.get(l.item_id)?.on_hand >= left(l)))?.[0];
+  const place = storeField(warehouses, "warehouse_id", "Send from");
   openForm({
     title: `Deliver ${order.order_no}`, submit: "Deliver and create invoice", note: `What you send now leaves your stock and is billed to ${order.customer_name}. Send less to deliver the rest later.`,
-    fields: [...waiting.map((l) => ({ name: l.id, label: l.description, type: "number", required: true, value: left(l), wide: waiting.length === 1, help: `${qty(left(l))} to send` })), { heading: "How it goes" }, storeField(warehouses, "warehouse_id", "Send from"), { name: "carrier", label: "Transporter" }, { name: "tracking_no", label: "Vehicle or LR number" }],
+    fields: [...waiting.map((l) => ({ name: l.id, label: l.description, type: "number", required: true, value: left(l), wide: waiting.length === 1, help: `${qty(left(l))} to send` })), { heading: "How it goes" }, { ...place, value: from || place.value }, { name: "carrier", label: "Transporter" }, { name: "tracking_no", label: "Vehicle or LR number" }],
+    live: (d) => waiting.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(d[l.id] || 0)]).filter(([i, n]) => i && n > i.on_hand)
+      .map(([i]) => html`<span class="sub late">Only ${qty(i.on_hand)} ${i.uom} of ${i.name} there</span>`),
     onSubmit: async ({ warehouse_id, carrier, tracking_no, ...sent }) => {
       const quantities = Object.fromEntries(waiting.map((l) => [l.id, Number(sent[l.id])]).filter(([, n]) => n > 0));
       if (!Object.keys(quantities).length) throw new Error("Enter how many you are sending.");
@@ -204,7 +211,7 @@ async function customersTab(view) {
     ["Customer", (c) => button(c.name, "open", { id: c.id })], ["Contact", (c) => html`${c.phone && html`<a href="tel:${c.phone}">${c.phone}</a>`}${c.email && html`<span class="sub">${c.email}</span>`}`],
     ["GSTIN", (c) => html`${c.gstin || "–"}<span class="sub">${stateName(c.state_code)}</span>`], ["Owes you", (c) => html`<b>${money(c.outstanding)}</b>${c.credit_hold && html`<span class="sub late">Over the limit or late</span>`}`, "num"],
     ["Credit limit", (c) => (Number(c.credit_limit) ? rupees(c.credit_limit) : "None"), "num"],
-  ], customers, { search: "Find a name, phone or GSTIN", export: "Customers", empty: "No customers yet." }), { actions: write() && button("New customer", "create", {}, "primary") }));
+  ], customers, { search: "Find a name, phone or GSTIN", export: "Customers", empty: "No customers yet." }), { actions: html`${can("finance.read") && html`<a class="btn sm" href="#/module/reports/statements?side=customer">Statements</a>`}${write() && button("New customer", "create", {}, "primary")}` }));
   view.actions = {
     open: ({ id }) => view.go(customerScreen, id),
     create: () => customerForm(view, customers),
@@ -239,7 +246,7 @@ function customerForm(view, customers, customer) {
 async function customerScreen(view, id) {
   const [{ customers }, { orders }, ar] = await Promise.all([view.get("/sales/customers"), view.get("/sales/orders"), can("finance.read") ? view.maybe("/finance/ar/invoices") : null]);
   const c = customers.find((x) => x.id === id);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${c.name}</h3><p>${c.code}</p></div><div class="actions">${button("All customers", "back")}${notesLink("customer", id)}${write() && button("Change", "edit")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${c.name}</h3><p>${c.code}</p></div><div class="actions">${button("All customers", "back")}${notesLink("customer", id)}${can("finance.read") && html`<a class="btn sm" href="#/module/reports/statements?${new URLSearchParams({ side: "customer", id })}">Statement</a>`}${write() && button("Change", "edit")}</div></div>
       ${facts([["Owes you", money(c.outstanding)], ["Credit limit", Number(c.credit_limit) ? money(c.credit_limit) : "None"], ["Phone", c.phone && html`<a href="tel:${c.phone}">${c.phone}</a>`], ["Email", c.email], ["GSTIN", c.gstin], ["State", stateName(c.state_code)], ["Days to pay", c.payment_terms_days], ["Billing address", c.billing_address], ["Status", !Number(c.is_active) && badge("inactive", "Not active")]])}</section>
     <div class="grid-2">${ar && card("Invoices", table([["Invoice", (i) => html`${printLink("invoice", i.id, i.invoice_no, "")}`], ["Date", (i) => date(i.issue_date)], ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "Credit" : money(i.balance_due)), "num"]], ar.invoices.filter((i) => i.customer_id === id), "No invoices yet."))}
       ${card("Orders", table([["Order", (o) => button(o.order_no, "order", { id: o.id })], ["Date", (o) => date(o.order_date)], ["Total", (o) => money(o.grand_total), "num"], ["Status", soBadge]], orders.filter((o) => o.customer_id === id), "No orders yet."))}</div>`);

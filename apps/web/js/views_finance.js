@@ -5,7 +5,9 @@ import { GST_RATES, whatsApp } from "./india.js";
 
 const MODES = [["bank_transfer", "Bank transfer"], ["upi", "UPI"], ["cash", "Cash"], ["cheque", "Cheque"], ["card", "Card"]];
 const write = () => can("finance.write");
-const isDue = (x) => x.balance_due > 0 && !["paid", "cancelled", "draft"].includes(x.status);
+/** Credit notes, and debit notes to suppliers, lower what is due. */
+export const isCredit = (x) => x.invoice_type === "credit_note" || x.bill_type === "debit_note";
+const isDue = (x) => x.balance_due > 0 && !isCredit(x) && !["paid", "cancelled", "draft"].includes(x.status);
 const STATUS = { open: "Unpaid", partial: "Part paid", paid: "Paid" };
 const payBadge = (x) => (isDue(x) && daysUntil(x.due_date) < 0 ? badge("overdue", "Late") : badge(x.status, STATUS[x.status]));
 const dueCell = (x) => html`${date(x.due_date)}${isDue(x) && html`<span class="sub">${dueNote(x.due_date)}</span>`}`;
@@ -48,15 +50,16 @@ const payBill = (view, bill) => paymentForm(view, {
 
 // ── Overview ────────────────────────────────────────────────────────────
 async function overview(view) {
-  const [s, { invoices }, { bills }, gst] = await Promise.all([view.get("/reports/statements"), view.get("/ar/invoices"), view.get("/ap/bills"), view.get("/reports/gst")]);
+  const [s, { invoices }, { bills }, tb] = await Promise.all([view.get("/reports/statements"), view.get("/ar/invoices"), view.get("/ap/bills"), view.get("/reports/trial-balance")]);
   const pl = s.profit_and_loss;
   const bs = s.balance_sheet;
   const sum = (list) => list.reduce((t, x) => t + x.balance_due, 0);
-  const owed = invoices.filter((i) => isDue(i) && i.invoice_type !== "credit_note");
+  const netDue = (list) => sum(list.filter(isDue)) - sum(list.filter((x) => isCredit(x) && x.status !== "cancelled"));
+  const owed = invoices.filter(isDue);
   const late = owed.filter((i) => daysUntil(i.due_date) < 0);
-  const net = gst.gstr3b_net_payable;
+  const net = taxDue(tb).gst;
   view.show(html`
-    ${figures([["Cash and bank", rupees(s.cash_position)], ["To collect", rupees(sum(owed)), late.length ? `${rupees(sum(late))} is late` : "Nothing late", late.length > 0], ["To pay", rupees(sum(bills.filter(isDue)))],
+    ${figures([["Cash and bank", rupees(s.cash_position)], ["To collect", rupees(netDue(invoices)), late.length ? `${rupees(sum(late))} is late` : "Nothing late", late.length > 0], ["To pay", rupees(netDue(bills))],
       [net > 0 ? "GST to pay" : "GST credit", rupees(Math.abs(net))]])}
     <div class="grid-2">
       ${card("Profit and loss", html`${statement([["Sales", pl.revenue], ["Cost of goods sold", -pl.cogs], ["Gross profit", pl.gross_profit, "total"], ["Running costs", -pl.operating_expenses], [pl.net_profit < 0 ? "Net loss" : "Net profit", pl.net_profit, "total"]])}`, { note: "Everything recorded to date" })}
@@ -120,8 +123,8 @@ async function invoicesTab(view) {
     ["Total", (i) => money(i.grand_total), "num"], ["Still due", (i) => (i.invoice_type === "credit_note" ? "–" : money(i.balance_due)), "num"],
     ["Status", (i) => (i.invoice_type === "credit_note" ? badge("credit", "Credit note") : payBadge(i))],
     ["", (i) => {
-      const remind = isDue(i) && i.invoice_type !== "credit_note" && remindLink(i, customer(i), state.bootstrap.company);
-      return html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}${daysUntil(i.due_date) < 0 ? "Remind" : "WhatsApp"}</a>`}${write() && isDue(i) && i.invoice_type !== "credit_note" && button("Record payment", "pay", { id: i.id })}`;
+      const remind = isDue(i) && remindLink(i, customer(i), state.bootstrap.company);
+      return html`${remind && html`<a class="btn sm" href="${remind}" target="_blank" rel="noopener">${icon("chat")}${daysUntil(i.due_date) < 0 ? "Remind" : "WhatsApp"}</a>`}${write() && isDue(i) && button("Record payment", "pay", { id: i.id })}`;
     }, "do"],
   ], invoices, { search: "Find an invoice or customer", export: "Invoices", empty: "No invoices yet. Delivering a sales order or billing at the counter creates one." }),
     { note: "Click an invoice number to print it or save it as a PDF", actions: write() && html`${can("sales.read") && button("Invoice for a service", "create")}${can("sales.write") && html`<a class="btn sm btn-primary" href="#/sales/orders?do=create">Sell stock</a>`}` }));
@@ -136,8 +139,8 @@ async function billsTab(view) {
   const { bills } = await view.get("/ap/bills");
   view.show(card("Bills from suppliers", table([
     ["Bill", (b) => html`<b>${b.bill_no}</b>${b.vendor_invoice_no && html`<span class="sub">Their no. ${b.vendor_invoice_no}</span>`}`], ["Supplier", (b) => b.vendor_name],
-    ["Due", dueCell], ["Check", (b) => { const [tone, label] = MATCH[b.match_status] || [b.match_status, b.match_status]; return badge(tone, label); }],
-    ["Total", (b) => money(b.grand_total), "num"], ["Still due", (b) => money(b.balance_due), "num"], ["Status", payBadge],
+    ["Due", (b) => (isCredit(b) ? "–" : dueCell(b))], ["Check", (b) => { if (isCredit(b)) return "–"; if (b.bill_type === "opening_balance") return "From before"; const [tone, label] = MATCH[b.match_status] || [b.match_status, b.match_status]; return badge(tone, label); }],
+    ["Total", (b) => money(b.grand_total), "num"], ["Still due", (b) => (isCredit(b) ? "–" : money(b.balance_due)), "num"], ["Status", (b) => (isCredit(b) ? badge("credit", "Debit note") : payBadge(b))],
     ["", (b) => write() && isDue(b) && button("Pay", "pay", { id: b.id }), "do"],
   ], bills, { search: "Find a bill or supplier", export: "Bills", empty: "No bills yet. Enter one from a goods receipt in Purchases." }), { note: "What you owe, after TDS", actions: write() && can("procurement.read") && button("Bill for an expense", "create", {}, "primary") }));
   view.actions = { create: () => billEntryForm(view), pay: ({ id }) => payBill(view, bills.find((b) => b.id === id)) };
@@ -154,17 +157,45 @@ async function paymentsTab(view) {
 }
 
 // ── GST ─────────────────────────────────────────────────────────────────
+const HEADS = [["cgst", "2110", "CGST"], ["sgst", "2120", "SGST"], ["igst", "2130", "IGST"], ["tds", "2200", "TDS"]];
+
+/** What is still to be paid to the government, from the ledger, so payments already made count. Below zero is credit. */
+export function taxDue(trialBalance) {
+  const balance = (code) => trialBalance.accounts.find((a) => a.account_code === code)?.balance || 0;
+  return { gst: balance("2100") + balance("2110") + balance("2120") + balance("2130") - balance("1300"), tds: balance("2200") };
+}
+
+function taxForm(view, due) {
+  const total = (d) => [...HEADS.map(([id]) => id), "late"].reduce((s, id) => s + Number(d[id] || 0), 0);
+  openForm({
+    title: "Record GST or TDS paid", submit: "Record payment", note: "Copy the amounts from the challan. This records a payment you have already made; it does not pay the government.",
+    fields: [...HEADS.map(([id, , label]) => ({ name: id, label: `${label} ₹`, type: "number" })), { name: "late", label: "Interest and late fee ₹", type: "number" },
+      { name: "from", label: "Paid from", type: "select", required: true, value: "1010", options: [["1010", "Bank"], ["1000", "Cash"]] }, { name: "entry_date", label: "Date", type: "date", required: true, value: today() }, { name: "challan", label: "Challan number (CPIN or CIN)", required: true }],
+    live: (d) => html`<b>${money(total(d))}</b> <span class="muted">paid. Due now: GST ${money(Math.max(0, due.gst))}, TDS ${money(due.tds)}</span>`,
+    onSubmit: async (d) => {
+      if (!(total(d) > 0)) throw new Error("Enter at least one amount.");
+      const lines = [...HEADS.map(([id, code]) => [code, d[id]]), ["6400", d.late]].filter(([, amount]) => Number(amount) > 0).map(([account_code, amount]) => ({ account_code, debit: Number(amount), credit: 0 }));
+      await view.post("/journals", { entry_date: d.entry_date, description: `Tax paid to the government, challan ${d.challan}`, ref_type: "tax_payment", lines: [...lines, { account_code: d.from, debit: 0, credit: Number(total(d).toFixed(2)) }] });
+      view.toast("Tax payment recorded");
+      view.reload();
+    },
+  });
+}
+
 async function gstTab(view) {
-  const g = await view.get("/reports/gst");
+  const [g, tb] = await Promise.all([view.get("/reports/gst"), view.get("/reports/trial-balance")]);
   const out = g.gstr1_outward_supplies;
-  const net = g.gstr3b_net_payable;
+  const due = taxDue(tb);
+  const net = due.gst;
+  const paid = g.gstr3b_net_payable - net;
   view.show(html`
-    ${figures([["GST on your sales", rupees(out.total_output_tax)], ["GST on your purchases", rupees(g.gstr2b_itc.eligible_itc)], [net > 0 ? "GST to pay" : "Credit to carry forward", rupees(Math.abs(net))], ["TDS to deposit", rupees(g.tds_payable)]])}
+    ${figures([["GST on your sales", rupees(out.total_output_tax)], ["GST on your purchases", rupees(g.gstr2b_itc.eligible_itc)], [net > 0 ? "GST to pay" : "Credit to carry forward", rupees(Math.abs(net))], ["TDS to deposit", rupees(due.tds)]])}
     <div class="grid-2">
       ${card("GST on sales", statement([["Taxable sales", out.taxable_value], ["CGST", out.cgst], ["SGST", out.sgst], ["IGST", out.igst], ["Total GST collected", out.total_output_tax, "total"]]), { note: "For GSTR-1" })}
-      ${card("What you pay", statement([["GST collected on sales", out.total_output_tax], ["Less credit on purchases", -g.gstr2b_itc.eligible_itc], [net > 0 ? "To pay" : "Credit to carry forward", Math.abs(net), "total"]]), { note: "For GSTR-3B" })}
+      ${card("What you pay", statement([["GST collected on sales", out.total_output_tax], ["Less credit on purchases", -g.gstr2b_itc.eligible_itc], Math.abs(paid) > 0.004 && ["Less paid already", -paid], [net > 0 ? "To pay" : "Credit to carry forward", Math.abs(net), "total"]]), { note: "For GSTR-3B", actions: write() && button("Record tax paid", "paid") })}
     </div>
-    <p class="muted small">These totals cover everything recorded so far, not one month. Check them with your accountant against GSTR-2B before filing.</p>`);
+    <section class="card row between"><p>These totals cover everything recorded so far. For one month, with the lists your accountant files from, open the monthly report.</p><a class="btn btn-primary" href="#/module/reports/gst">GST for a month</a></section>`);
+  view.actions = { paid: () => taxForm(view, due) };
 }
 
 // ── Ledger ──────────────────────────────────────────────────────────────

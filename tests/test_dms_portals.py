@@ -426,6 +426,13 @@ class PortalWorkTests(PortalCase):
         later = self.portal(self.a, "GET", "/statement?from=2099-01-01")
         self.assertEqual((later["opening"], later["closing"], later["lines"]), (68.0, 68.0, []))
 
+    def test_what_we_owe_a_supplier_counts_debit_notes_and_advances(self) -> None:
+        self.fin.create_ap_bill(*self.ctx, self.x["party"], "XRAY", [{"description": "Rods", "qty": 1, "unit_price": 1000, "tax_rate": 0}], vendor_invoice_no="X1")
+        self.fin.create_ap_bill(*self.ctx, self.x["party"], "XRAY", [{"description": "Returned", "qty": 1, "unit_price": 200, "tax_rate": 0}], vendor_invoice_no="X2", bill_type="debit_note")
+        self.fin.record_payment(*self.ctx, "outbound", "vendor", self.x["party"], 300)
+        self.assertEqual(self.portal(self.x, "GET", "/home")["owed"], 500)
+        self.assertEqual(self.portal(self.y, "GET", "/home")["owed"], 0)
+
     def test_quote_answer_once_and_hidden_until_approved(self) -> None:
         self.portal(self.a, "POST", f"/quotes/{self.a['quote']}/reply", {"response": "accepted", "note": "Go"})
         self.portal(self.a, "POST", f"/quotes/{self.a['quote']}/reply", {"response": "rejected"}, 400)
