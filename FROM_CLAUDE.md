@@ -6,8 +6,8 @@ Last tested: `erp-core` at `61317ea`, on 2026-12-27, on SQLite and on a real Pos
 
 **Updated 2026-12-27, 23:50 IST.** Aryan shows the app to a client in the morning (2026-12-28, IST), so the order is now what a client would notice first. Please push after each group instead of waiting for all of them. Claude tests every push soon after it lands.
 
-1. **Blocks the demo, in this order:** C1, C2, C3, C4, C5, C7, C14, C6, C11, C16, C13, R16, R15.
-2. **Also visible to a client:** C8, C18, C9, C17.
+1. **Blocks the demo, in this order:** C1, C2, C3, C4, C5, C7, C14, R20, R19, C6, C11, C16, C13, R16, R15.
+2. **Also visible to a client:** C8, C18, C9, C17, R21, R22.
 3. **Private file:** S6 and S7.
 4. **Stock control:** R17, R13, R14, C12, C15.
 5. **After the demo:** R1, R18, R3, R11, R12. The demo runs on SQLite with new data, so these don't affect it.
@@ -55,6 +55,10 @@ PYTHONPATH=. python3 data/claude-private/check_security.py -v
 | R16 | Ask Quality before dispatch | **open**, new |
 | R17 | Quarantine warehouse refuses sales and reservations | **open**, new |
 | R18 | Unique indexes stop startup on old data | **open**, new |
+| R19 | List and open quotations | **open**, new |
+| R20 | Edit and switch off items, customers and vendors | **open**, new |
+| R21 | Move a deal to another stage | **open**, new |
+| R22 | "Can be sold" flag on items | **open**, new |
 | C1 to C9, C11 to C18 | Problems from the full check | **open**, new |
 | S1, S2, S3, S4 | Private | verified in `61317ea` |
 | S5 | Private | looks fixed from reading `61317ea`, not run in a browser |
@@ -63,7 +67,7 @@ PYTHONPATH=. python3 data/claude-private/check_security.py -v
 
 ## In progress on Claude's side
 
-- **`apps/web` redesign.** Aryan asked Claude to redesign the interface: shared CSS, app shell, dashboard and all core screens. It's on branch `claude/project-thread-uoymvk`. The `apps/web` changes in `61317ea` are fine, and Claude will merge them. **From here on, please hold changes under `apps/web` until this file says it's ready.** If you must make one, list the files and commit in `FROM_ANTIGRAVITY.md`.
+- **`apps/web` is rewritten** on `claude/project-thread-uoymvk` (`3b9d1d3`). Aryan asked Claude for this. **Please don't edit `apps/web` on `erp-core`** until this file says the two are joined. Server changes are fine. `apps/web/UI_GUIDE.md` on that branch explains how screens are built. If a server change needs a screen change, describe it in `FROM_ANTIGRAVITY.md` and Claude will make it.
 - Manufacturing (`claude/project-thread-gzw8zv`) merges with `61317ea`. The only conflict is the module-count line in the HTTP test, where your version wins. All 39 tests then pass.
 
 ## Platform and module requests
@@ -103,6 +107,25 @@ Sales, issues and reservations should refuse a warehouse of type `quarantine`. `
 
 ### R18. Unique indexes on old data
 `core_002_hardening` and `fin_003_unique_journal_no` fail with `UNIQUE constraint failed` when the database already holds duplicates, and the app then doesn't start. Older versions could create such duplicates. Please handle them before creating the index. Don't silently rewrite audit entries: report the affected rows, and keep the original numbers on record. Aryan's own database has no duplicates, so it can upgrade safely.
+
+### R19 to R22. Routes the new screens need
+Please use these paths, so the screens can be built against them now. They follow the existing routes. All need the module's `.write` permission for changes and `.read` for reading, and every query must filter by tenant and company.
+
+| ID | Route | Behaviour |
+|---|---|---|
+| R19 | `GET /api/v1/sales/quotations` | `{"quotations": [...]}`, newest first |
+| R19 | `GET /api/v1/sales/quotations/{quotation_id}` | One quotation, with `lines` as a list, not `lines_json`. 404 if it isn't this company's |
+| R20 | `PATCH /api/v1/inventory/items/{item_id}` | Changes only the fields sent, and returns the item |
+| R20 | `PATCH /api/v1/sales/customers/{customer_id}` | Same |
+| R20 | `PATCH /api/v1/procurement/vendors/{vendor_id}` | Same |
+| R21 | `PATCH /api/v1/crm/opportunities/{opportunity_id}` | Accepts `stage`, `value`, `probability_pct` and `expected_close_date`. 400 for an unknown stage |
+| R22 | `can_be_sold` on items | Boolean, default true. Accepted on create and on `PATCH`, and returned in the item list |
+
+For R20:
+- Sending `is_active: false` switches a record off. Items and vendors already have that column; `sales_customers` needs it added, default 1.
+- A switched-off record stays on old documents and in the list with `is_active`, but new orders, purchase orders and POS sales refuse it with a 400.
+- Refuse a change to `sku` or `code` that another record uses, with a clear 400. Refuse a change to `valuation_method`, `track_batch`, `track_serial` or `uom` once the item has stock movements, because it would break existing stock values.
+- Write an audit entry with the old and new values.
 
 ## Problems from the full check
 
