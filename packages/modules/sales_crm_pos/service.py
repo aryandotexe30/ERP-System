@@ -299,6 +299,8 @@ class SalesCRMPOSService:
             quote = self.get_quotation(tenant_id, company_id, quotation_id)
             if quote["order_id"]:
                 raise ValueError(f"{quote['quote_no']} already has a sales order")
+            if quote["status"] == "project":
+                raise ValueError(f"{quote['quote_no']} is being done and billed as a project")
             if quote["approval_status"] in ("pending", "rejected"):
                 raise ValueError(f"The discount on {quote['quote_no']} is not approved")
             keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
@@ -381,9 +383,12 @@ class SalesCRMPOSService:
 
     def cancel_sales_order(self, tenant_id: str, company_id: str, order_id: str, reason: str = "", actor_id: str = "system") -> Dict[str, Any]:
         with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_orders", tenant_id, order_id)
             order = self.get_sales_order(tenant_id, order_id)
             if order["company_id"] != company_id:
                 raise KeyError("Sales order not found")
+            if order["status"] == "project":
+                raise ValueError(f"{order['order_no']} is being done as a project. Cancel the project first")
             if order["status"] == "cancelled":
                 raise ValueError(f"{order['order_no']} is already cancelled")
             if any(to_decimal(ln["delivered_qty"]) > 0 for ln in order["lines"]):
@@ -419,6 +424,64 @@ class SalesCRMPOSService:
                 self.db.execute("UPDATE sales_order_lines SET reservation_id = ? WHERE tenant_id = ? AND id = ?", (res["id"] if res else None, tenant_id, ln["id"]))
                 held[ln["id"]] = float(qty)
         return held
+
+    # ── Orders and quotes done as a project ────────────────────────────────
+    def project_source(self, tenant_id: str, company_id: str, kind: str, source_id: str) -> Dict[str, Any]:
+        """What a project takes over from a sales order or quote, and why it can't be started, if so."""
+        if kind == "order":
+            row = self.get_sales_order(tenant_id, source_id)
+            if row["company_id"] != company_id:
+                raise KeyError("Sales order not found")
+            number = row["order_no"]
+            if row["status"] == "cancelled":
+                blocked = f"{number} is cancelled"
+            elif row["status"] not in ("confirmed", "project") or any(to_decimal(ln["delivered_qty"]) > 0 for ln in row["lines"]):
+                blocked = f"{number} has goods delivered and billed on it, so it can't become a project"
+            else:
+                blocked = ""
+        elif kind == "quote":
+            row = self.get_quotation(tenant_id, company_id, source_id)
+            number, blocked = row["quote_no"], ""
+            if row["order_id"]:
+                blocked = f"{number} already has a sales order. Start the project from the order"
+            elif row["approval_status"] in ("pending", "rejected"):
+                blocked = f"The discount on {number} is not approved"
+            elif row["status"] == "rejected":
+                blocked = f"The customer declined {number}"
+        else:
+            raise ValueError("Choose a sales order or a quote")
+        rates = {float(ln["tax_rate"]) for ln in row["lines"]}
+        return {"kind": kind, "id": row["id"], "number": number, "customer_id": row["customer_id"], "customer_name": row["customer_name"], "subtotal": money_float(row["subtotal"]),
+                "tax_rate": rates.pop() if len(rates) == 1 else None, "customer_po_no": row.get("customer_po_no") or "", "items": [ln["description"] for ln in row["lines"]],
+                "taken": row["status"] == "project", "blocked": blocked}
+
+    def hand_to_project(self, tenant_id: str, company_id: str, kind: str, source_id: str, actor_id: str = "system") -> Dict[str, Any]:
+        """From here the project bills the customer, so the order can't be delivered or invoiced as well."""
+        with self.db.transaction(tenant_id):
+            table = "sales_orders" if kind == "order" else "sales_quotations"
+            self.db.lock_row(table, tenant_id, source_id)
+            source = self.project_source(tenant_id, company_id, kind, source_id)
+            if source["taken"]:
+                raise ValueError(f"{source['number']} is already being done as a project")
+            if source["blocked"]:
+                raise ValueError(source["blocked"])
+            if kind == "order":
+                for ln in self.get_sales_order(tenant_id, source_id)["lines"]:
+                    if ln["reservation_id"]:
+                        self.inventory.release_reservation(tenant_id, ln["reservation_id"], actor_id)
+                self.db.execute("UPDATE sales_order_lines SET reservation_id = NULL WHERE tenant_id = ? AND order_id = ?", (tenant_id, source_id))
+            self.db.execute(f"UPDATE {table} SET status = 'project' WHERE tenant_id = ? AND id = ?", (tenant_id, source_id))
+            self.audit.log(tenant_id, actor_id, "sales.became_project", table[:-1], source_id, new_values={"status": "project"})
+        return source
+
+    def release_from_project(self, tenant_id: str, company_id: str, kind: str, source_id: str, actor_id: str = "system") -> None:
+        """The project was cancelled without a bill, so the order or quote is open again. Stock is not set aside again."""
+        with self.db.transaction(tenant_id):
+            table = "sales_orders" if kind == "order" else "sales_quotations"
+            self.db.lock_row(table, tenant_id, source_id)
+            back = "'confirmed'" if kind == "order" else "CASE WHEN e_signed_by IS NULL THEN 'sent' ELSE 'accepted' END"
+            self.db.execute(f"UPDATE {table} SET status = {back} WHERE tenant_id = ? AND company_id = ? AND id = ? AND status = 'project'", (tenant_id, company_id, source_id))
+            self.audit.log(tenant_id, actor_id, "sales.project_cancelled", table[:-1], source_id, old_values={"status": "project"})
 
     def list_deliveries(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall(
@@ -523,6 +586,8 @@ class SalesCRMPOSService:
             so = self.get_sales_order(tenant_id, order_id)
             if so["status"] == "cancelled":
                 raise ValueError(f"{so['order_no']} is cancelled")
+            if so["status"] == "project":
+                raise ValueError(f"{so['order_no']} is being done and billed as a project")
             unknown = set(quantities or {}) - {ln["id"] for ln in so["lines"]}
             if unknown:
                 raise ValueError(f"Some lines are not on {so['order_no']}")

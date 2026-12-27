@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from packages.modules.projects.common import (
     BILLING_METHODS, CATEGORIES, HUNDRED, ZERO, choice, day, flag, iso_date, money, new_id, next_workday, number, optional_date, percent,
@@ -51,11 +51,12 @@ class PlanningMixin(PeopleMixin):
 
     def create_project(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         with self.db.transaction(tid):
+            link, data = self._take_source(tid, cid, data, actor)
             template = self._get("proj_templates", tid, data["template_id"], "Template", cid) if data.get("template_id") else None
             values = self._project_values(tid, cid, data)
             number_ = self.numbering.next_number(tid, cid, "PRJ")
             cost_center = self.finance.create_cost_center(tid, cid, number_, values["name"], "Projects")
-            row = {**self._stamp(tid, cid, "proj", actor), "project_no": number_, "status": "planned", "cost_center_id": cost_center["id"], **values}
+            row = {**self._stamp(tid, cid, "proj", actor), "project_no": number_, "status": "planned", "cost_center_id": cost_center["id"], **link, **values}
             self._insert("proj_projects", row)
             self._save_budgets(tid, row["id"], data.get("budgets") or {})
             if template:
@@ -63,11 +64,40 @@ class PlanningMixin(PeopleMixin):
             self._log(tid, actor, "project_created", "proj_project", row["id"], {"project_no": number_, "name": values["name"]})
             return present(self._project(tid, cid, row["id"]))
 
+    def _take_source(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Take over a sales order or quote, so its customer and price carry over and it is billed only here."""
+        source_id = data.get("source_id")
+        if not source_id:
+            return {}, data
+        sales = self.services.get("sales")
+        if not sales:
+            raise ValueError("Orders and quotes need the Sales module")
+        if data.get("billing_method") == "non_billable":
+            raise ValueError("The customer is paying for this order, so choose how they pay")
+        source = sales.hand_to_project(tid, cid, choice(data.get("source_kind"), "Start from", ("order", "quote")), source_id, actor)
+        merged = {"contract_value": source["subtotal"], **data, "customer_id": source["customer_id"]}
+        if merged.get("tax_rate") is None:
+            if source["tax_rate"] is None:
+                raise ValueError(f"The items on {source['number']} have different GST rates. Choose the rate for this project")
+            merged["tax_rate"] = source["tax_rate"]
+        return {"source_kind": source["kind"], "source_id": source["id"], "source_no": source["number"]}, merged
+
+    def sales_source(self, tid: str, cid: str, kind: Any, source_id: Any) -> Dict[str, Any]:
+        """Fills in the new project form, or finds the project that already took this order or quote."""
+        sales = self.services.get("sales")
+        if not sales:
+            raise ValueError("Orders and quotes need the Sales module")
+        source = sales.project_source(tid, cid, choice(kind, "Start from", ("order", "quote")), source_id)
+        taken = [p["id"] for p in self._rows("proj_projects", tid, company_id=cid, source_id=source["id"]) if p["status"] != "cancelled"]
+        return {**source, "project_id": taken[0] if taken else None}
+
     def update_project(self, tid: str, cid: str, project_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         with self.db.transaction(tid):
             old = self._open_project(tid, cid, project_id)
             values = self._project_values(tid, cid, data, old)
             billed = [b for b in self._rows("proj_billings", tid, project_id=project_id) if b["status"] == "issued"]
+            if old["source_id"] and (values["customer_id"] != old["customer_id"] or values["billing_method"] == "non_billable"):
+                raise ValueError(f"This project comes from {old['source_no']}, so its customer stays and must be billed here")
             if billed and values["billing_method"] != old["billing_method"]:
                 raise ValueError("This project is already invoiced, so the way it is charged can't change")
             if billed and (values["customer_id"], values["customer_name"]) != (old["customer_id"], old["customer_name"]):
@@ -109,6 +139,10 @@ class PlanningMixin(PeopleMixin):
                 for t in tasks:
                     if t["end_date"]:
                         self._update("proj_tasks", tid, t["id"], {"baseline_start": t["start_date"], "baseline_end": t["end_date"]})
+            if project["source_id"] and "cancelled" in (status, project["status"]):
+                sales = self.services["sales"]
+                move = sales.release_from_project if status == "cancelled" else sales.hand_to_project
+                move(tid, cid, project["source_kind"], project["source_id"], actor)
             self._update("proj_projects", tid, project_id, {"status": status})
             self._log(tid, actor, "project_status", "proj_project", project_id, {"status": status})
             return present(self._project(tid, cid, project_id))

@@ -13,13 +13,18 @@ export async function myWeekTab(view, args = {}) {
   try {
     sheet = await view.get(`/week?week=${args.week || today()}${args.person ? `&person_id=${args.person}` : ""}`);
   } catch (err) {
-    // A manager without a timesheet of their own can still fill in someone else's.
-    if (!people.length || args.person) {
-      view.show(card("My hours", empty(err.message, approves() && button("Go to Team", "team", {}, "primary"), "clock")));
-      view.actions = { team: () => view.navigate("#/module/projects/team") };
-      return;
-    }
-    return myWeekTab(view, { ...args, person: people[0].id });
+    view.show(card("My hours", empty(err.message, "", "clock")));
+    return;
+  }
+  if (!sheet.person) {
+    const names = people.map((p) => html`<option value="${p.id}">${p.name}</option>`);
+    view.show(card("My hours", people.length
+      ? empty("You are not on the team list, so you have no hours of your own. You can fill in someone else's.", html`<label><span class="sr-only">Person</span><select data-person><option value="">Choose a person</option>${names}</select></label>`, "clock")
+      : empty("Add the people who work on projects, then record their hours here.", button("Go to Team", "team", {}, "primary"), "users")));
+    view.actions = { team: () => view.navigate("#/module/projects/team") };
+    const pick = view.root.querySelector("[data-person]");
+    if (pick) pick.onchange = () => pick.value && view.go(myWeekTab, { ...args, person: pick.value });
+    return;
   }
   const { days, person } = sheet;
   const lines = [...sheet.lines, ...sheet.suggested.map((s) => ({ ...s, cells: days.map(() => []) })), ...(args.extra || [])]

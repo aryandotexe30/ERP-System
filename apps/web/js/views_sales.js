@@ -5,8 +5,9 @@ import { badge, button, card, changed, date, facts, figures, html, icon, money, 
 
 const write = () => can("sales.write");
 const left = (l) => Math.max(0, Number(l.qty) - Number(l.delivered_qty));
-const canDeliver = (o) => o.status !== "cancelled" && o.lines.some((l) => left(l) > 0);
-const STATUS = { confirmed: ["pending", "To deliver"], partial_delivered: ["partial_delivered", "Part delivered"], invoiced: ["invoiced", "Delivered and billed"] };
+const canDeliver = (o) => !["cancelled", "project"].includes(o.status) && o.lines.some((l) => left(l) > 0);
+const STATUS = { confirmed: ["pending", "To deliver"], partial_delivered: ["partial_delivered", "Part delivered"], invoiced: ["invoiced", "Delivered and billed"], project: ["running", "Being done as a project"] };
+const asProject = (kind, id, taken) => write() && can("projects.write") && state.bootstrap.nav_items.some((n) => n.module_id === "projects") && html`<a class="btn sm" href="#/module/projects?${kind}=${id}">${taken ? "Open the project" : "Start a project"}</a>`;
 const soBadge = (o) => badge(...(STATUS[o.status] || [o.status]));
 
 // ── Orders ───────────────────────────────────────────────────
@@ -62,15 +63,16 @@ async function orderForm(view, customers) {
 const inDays = (n) => new Date(Date.now() + n * 86400000).toLocaleDateString("en-CA");
 function quoteBadge(q) {
   if (q.order_id) return badge("converted", "Became an order");
+  if (q.status === "project") return badge("running", "Being done as a project");
   if (q.approval_status === "pending") return badge("pending", "Discount needs approval");
   if (q.approval_status === "rejected") return badge("rejected", "Discount refused");
   return q.valid_until && q.valid_until < today() ? badge("expired", "Expired") : badge("sent", "Waiting for customer");
 }
-const canOrder = (q) => !q.order_id && !["pending", "rejected"].includes(q.approval_status);
+const canOrder = (q) => !q.order_id && q.status !== "project" && !["pending", "rejected"].includes(q.approval_status);
 
 async function quotesTab(view) {
   const { quotations } = await view.get("/sales/quotations");
-  const open = quotations.filter((q) => !q.order_id && q.approval_status !== "rejected");
+  const open = quotations.filter((q) => !q.order_id && q.status !== "project" && q.approval_status !== "rejected");
   view.show(html`
     ${figures([["Waiting for an answer", open.length], ["Worth", rupees(open.reduce((s, q) => s + Number(q.grand_total), 0))], ["Became orders", quotations.filter((q) => q.order_id).length]])}
     ${card("Quotes", table([
@@ -120,7 +122,7 @@ const priced = (lines) => table([["Item", (l) => l.description], ["Quantity", (l
 async function quoteScreen(view, id) {
   const [q, { customers }] = await Promise.all([view.get(`/sales/quotations/${id}`), view.get("/sales/customers")]);
   const share = canOrder(q) && whatsApp(customers.find((c) => c.id === q.customer_id)?.phone, `Hello, here is our quote ${q.quote_no} from ${state.bootstrap.company.name}.\n${q.lines.map((l) => `${qty(l.qty)} x ${l.description}`).join("\n")}\nTotal with GST: ${money(q.grand_total)}${q.valid_until ? `\nValid until ${date(q.valid_until)}` : ""}`);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}${notesLink("quotation", id)}
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${q.quote_no} · ${q.customer_name}</h3></div><div class="actions">${button("All quotes", "back")}${printLink("quotation", id)}${notesLink("quotation", id)}${(q.status === "project" || (canOrder(q) && q.status !== "rejected")) && asProject("quote", id, q.status === "project")}
       ${share && html`<a class="btn sm" href="${share}" target="_blank" rel="noopener">${icon("chat")}WhatsApp</a>`}${write() && canOrder(q) && button("Make it an order", "order", {}, "primary")}${q.order_id && button("Open the order", "opened", {}, "primary")}</div></div>
     ${facts([["Status", quoteBadge(q)], ["Date", date(q.created_at)], ["Valid until", date(q.valid_until)], ["Discount", Number(q.discount_pct) ? `${qty(q.discount_pct)}%` : ""], ["Before GST", money(q.subtotal)], ["GST", money(q.tax_total)], ["Total", html`<b>${money(q.grand_total)}</b>`]])}
     ${q.approval_status === "pending" && html`<div class="note">Someone else must approve this discount before the quote can become an order.${can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
@@ -192,8 +194,8 @@ async function orderScreen(view, id) {
   const [{ orders }, { deliveries }] = await Promise.all([view.get("/sales/orders"), view.get("/sales/deliveries")]);
   const o = orders.find((x) => x.id === id);
   const sent = deliveries.filter((d) => d.order_id === id);
-  const canCancel = o.status !== "cancelled" && !o.lines.some((l) => Number(l.delivered_qty) > 0);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
+  const canCancel = !["cancelled", "project"].includes(o.status) && !o.lines.some((l) => Number(l.delivered_qty) > 0);
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${(canCancel || o.status === "project") && asProject("order", id, o.status === "project")}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
       ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Customer's PO", o.customer_po_no && `${o.customer_po_no}${o.customer_po_date && `, ${date(o.customer_po_date)}`}`], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
