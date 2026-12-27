@@ -49,7 +49,7 @@ export async function runScreen(view, id) {
   view.show(html`
     ${card(r.person ? `Final settlement of ${r.person}` : `Salaries for ${r.month_name}`, facts([["Number", r.run_no], ["Status", runBadge(r)], ["Prepared by", r.prepared_by_name], ["Approved by", r.approved_by_name], ["Paid on", date(r.paid_on)]]),
       { actions: html`${button("← Payrolls", "back")}${draft && run && html`${button("Work out again", "again")}${button("Delete draft", "remove")}`}${r.status === "posted" && can("hrms.payroll.approve") && button("Reopen", "reopen")}${main}` })}
-    ${figures([["Net pay", money(t.net), headcount(t.people)], ["Gross pay", money(t.gross)], ["Deductions", money(t.deductions)], ["Cost to the company", money(t.gross + t.employer_total + t.reimbursements)]])}
+    ${figures([["Net pay", money(t.net), headcount(t.people)], ["Gross pay", money(t.gross)], ["Deductions", money(t.deductions)], Number(t.reimbursements) > 0 && ["Expenses paid back", money(t.reimbursements)], ["Cost to the company", money(t.gross + t.employer_total + t.reimbursements)]])}
     ${t.skipped.length > 0 && card("Left out of this payroll", table([["Name", (s) => s.full_name], ["Why", (s) => s.reason]], t.skipped), { note: "Fix these and work it out again." })}
     ${draft && warned.length > 0 && card("Please check", table([["Name", (s) => s.data.employee.full_name], ["What", (s) => s.data.warnings.map((w) => html`<div>${w}</div>`)]], warned))}
     ${card("Payslips", table([["Name", (s) => button(s.data.employee.full_name, "slip", { id: s.id })], ["Number", (s) => s.data.employee.employee_no], ["Paid days", (s) => Number(s.data.days.paid), "num"], ["Gross", (s) => money(s.gross), "num"], ["PF", (s) => money(Number(s.data.pf.employee) + Number(s.data.pf.voluntary)), "num"],
