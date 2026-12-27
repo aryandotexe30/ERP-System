@@ -7,6 +7,12 @@ export const GST = [["0", "None, or not claimed back"], ["5", "5%"], ["12", "12%
 export const VIA = [["cash", "Cash"], ["bank", "Bank or UPI"]];
 export const label = (list, id) => Object.fromEntries(list)[id] || sentence(id);
 export const km = (v) => (v === null || v === undefined ? "–" : `${qty(Math.round(v * 10) / 10)} km`);
+// A newly opened screen starts at its top. Drawing the same one again keeps the place.
+let shown = null;
+export function arrive(key) {
+  if (shown !== key) scrollTo(0, 0);
+  shown = key;
+}
 export const writes = () => can("fleet.write");
 export const approves = () => can("fleet.approve");
 

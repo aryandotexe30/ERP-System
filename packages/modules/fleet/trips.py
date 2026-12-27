@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from packages.modules.fleet.common import (
-    ACC_FREIGHT_INCOME, ZERO, amount_of, choice, day_of, days_until, moment, new_id, number, past_moment, plain, present, required, round_money, say_time,
+    ACC_FREIGHT_INCOME, ZERO, amount_of, choice, day_of, days_until, moment, new_id, number, past_date, past_moment, plain, present, required, round_money, say_time,
     text, to_decimal, today, utc_now_iso,
 )
 from packages.modules.fleet.money import GST_RATES, MoneyMixin
@@ -252,6 +252,11 @@ class TripsMixin(MoneyMixin):
             "actor_id": actor, "created_at": utc_now_iso(),
         })
 
+    @staticmethod
+    def _same_minute(at: str, earliest: str) -> str:
+        """Forms send whole minutes, so an entry in the same minute as the one before it is not earlier."""
+        return max(at, earliest) if at[:16] == earliest[:16] else at
+
     def _moving(self, tid: str, cid: str, trip_id: str) -> Dict[str, Any]:
         trip = self._get("fleet_trips", tid, cid, trip_id, "Trip", lock=True)
         if trip["status"] != "on_road":
@@ -264,6 +269,7 @@ class TripsMixin(MoneyMixin):
         at = past_moment(data.get("at"), "Time")
         with self.db.transaction(tid):
             trip = self._moving(tid, cid, trip_id)
+            at = self._same_minute(at, trip["started_at"])
             if at < trip["started_at"]:
                 raise ValueError(f"The trip started at {say_time(trip['started_at'])}")
             self._write_log(tid, trip_id, at, kind, text(data["place"], 120), None, text(data.get("note"), 300), actor)
@@ -289,6 +295,7 @@ class TripsMixin(MoneyMixin):
             stop = self._pick(self._rows("fleet_stops", tid, trip_id=trip["id"]), stop_id, "Stop")  # again, now that the trip is locked
             if stop["status"] != "pending":
                 raise ValueError(f"{stop['place']} is already marked")
+            at = self._same_minute(at, trip["started_at"])
             if at < trip["started_at"]:
                 raise ValueError(f"The trip started at {say_time(trip['started_at'])}")
             self._update("fleet_stops", tid, stop_id, {"status": result, "done_at": at, "received_by": text(data.get("received_by"), 100), "note": note})
@@ -307,6 +314,7 @@ class TripsMixin(MoneyMixin):
             if waiting:
                 raise ValueError(f"First mark what happened at: {', '.join(waiting)}")
             latest = max((e["happened_at"] for e in self._rows("fleet_route_log", tid, trip_id=trip_id)), default=trip["started_at"])
+            at = self._same_minute(at, latest)
             if at < latest:
                 raise ValueError(f"The last entry of this trip is at {say_time(latest)}. It cannot finish before that")
             vehicle = self._get("fleet_vehicles", tid, cid, trip["vehicle_id"], "Vehicle", lock=True)
@@ -331,7 +339,7 @@ class TripsMixin(MoneyMixin):
                 raise ValueError(f"Only ₹{plain(abs(holds))} is open on this trip")
             if amount:
                 self._move_driver_money(tid, cid, trip["driver_id"], {
-                    "kind": "returned" if holds > 0 else "paid", "amount": amount, "via": data.get("via"), "trip_id": trip_id, "note": f"Settled {trip['trip_no']}"}, actor)
+                    "kind": "returned" if holds > 0 else "paid", "amount": amount, "via": data.get("via"), "trip_id": trip_id, "happened_on": data.get("happened_on"), "note": "Settled"}, actor)
             self._update("fleet_trips", tid, trip_id, {"status": "settled"})
             self._log(tid, actor, "trip_settled", "fleet_trips", trip_id, {"driver_held": str(holds), "amount": str(amount)})
         return self.get_trip(tid, cid, trip_id)
@@ -355,7 +363,7 @@ class TripsMixin(MoneyMixin):
             invoice = self.finance.create_ar_invoice(
                 tid, cid, customer["id"], customer["name"],
                 [{"description": description, "hsn_sac": "996791", "qty": 1, "unit_price": float(freight), "tax_rate": float(rate), "account_code": ACC_FREIGHT_INCOME}],
-                issue_date=today(), ref_type="fleet_trip", ref_id=trip_id, actor_id=actor, place_of_supply=customer.get("state_code") or None,
+                issue_date=past_date(data.get("issue_date"), "Invoice date"), ref_type="fleet_trip", ref_id=trip_id, actor_id=actor, place_of_supply=customer.get("state_code") or None,
                 company_state=company.get("state_code") or None, customer_gstin=customer.get("gstin") or "",
             )
             self._update("fleet_trips", tid, trip_id, {"invoice_id": invoice["id"], "invoice_no": invoice["invoice_no"]})

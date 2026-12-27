@@ -1,5 +1,5 @@
 import { badge, button, card, date, dateTime, empty, facts, figures, html, money, openForm, openSheet, qty, rupees, statement, table } from "/js/ui.js";
-import { approves, confirming, fromInput, GST, km, paymentFields, state, toInput, VIA, withGst, writes } from "./shared.js";
+import { approves, arrive, confirming, fromInput, GST, km, paymentFields, state, today, toInput, VIA, withGst, writes } from "./shared.js";
 import { expenseForm, fuelForm } from "./money.js";
 
 const route = (t) => html`${t.origin} to ${t.destination}`;
@@ -7,6 +7,7 @@ const soon = (hours) => { const d = new Date(Date.now() + hours * 3600000); d.se
 
 export async function tripsTab(view) {
   const { trips } = await view.get("/trips");
+  arrive("trips");
   const count = (s) => trips.filter((t) => t.status === s).length;
   const week = weekPlan(trips);
   view.show(html`
@@ -98,6 +99,7 @@ export function stopForm(view, path, stop, done = view.reload) {
 
 export async function tripScreen(view, id) {
   const t = await view.get(`/trips/${id}`);
+  arrive(id);
   const planned = t.status === "planned", moving = t.status === "on_road", back = ["completed", "settled"].includes(t.status);
   const w = writes(), a = approves();
   const byKind = new Map();
@@ -160,10 +162,10 @@ export async function tripScreen(view, id) {
     settle: () => {
       const owed = t.driver_holds < 0, open = Math.abs(t.driver_holds);
       openForm({ title: `Settle with ${t.driver_name}`, submit: "Settle", note: !open ? "Everything matches. Nothing has to change hands." : `${owed ? `You owe ${t.driver_name}` : `${t.driver_name} still has`} ${money(open)}. Check the bills before you settle.`,
-        fields: open ? [{ name: "amount", label: owed ? "You pay now (₹)" : "Returned now (₹)", type: "number", value: open, help: "Any rest stays in the driver's account" }, { name: "via", label: "By", type: "select", required: true, options: VIA, value: "cash" }] : [],
+        fields: open ? [{ name: "amount", label: owed ? "You pay now (₹)" : "Returned now (₹)", type: "number", value: open, help: "Any rest stays in the driver's account" }, { name: "via", label: "By", type: "select", required: true, options: VIA, value: "cash" }, { name: "happened_on", label: "Date", type: "date", required: true, value: today() }] : [],
         onSubmit: (d) => view.post(`/trips/${id}/settle`, d).then(view.reload) });
     },
-    bill: () => openForm({ title: `Bill ${t.customer_name}`, submit: "Make invoice", note: "The invoice appears in Accounts and in what the customer owes you.", fields: [{ name: "gst_rate", label: "GST on freight", type: "select", required: true, value: "5", options: [["0", "0%, customer pays GST directly"], ...GST.slice(1)], help: "Ask your accountant which rate you chose for transport" }],
+    bill: () => openForm({ title: `Bill ${t.customer_name}`, submit: "Make invoice", note: "The invoice appears in Accounts and in what the customer owes you.", fields: [{ name: "gst_rate", label: "GST on freight", type: "select", required: true, value: "5", options: [["0", "0%, customer pays GST directly"], ...GST.slice(1)], help: "Ask your accountant which rate you chose for transport" }, { name: "issue_date", label: "Invoice date", type: "date", required: true, value: today() }],
       live: (d) => html`Total <b>${money(withGst(t.freight_amount, d.gst_rate))}</b>`, onSubmit: (d) => view.post(`/trips/${id}/bill`, d).then(view.reload) }),
     void: ({ id: expense, no }) => voidForm(view, expense, no),
   };

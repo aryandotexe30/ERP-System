@@ -243,6 +243,9 @@ class TestTrips(FleetCase):
         self.start(trip)
         with self.assertRaisesRegex(ValueError, "cannot finish before"):
             self.finish(trip, at=hours(-6))
+        self.svc.log_route(*self.ctx, trip["id"], {"place": "Chakan"}, self.user)
+        logged = self.svc.get_trip(*self.ctx, trip["id"])["log"][-1]["happened_at"]
+        self.assertEqual(logged, self.finish(trip, at=logged[:17] + "00+00:00")["ended_at"])
 
 
 class TestOdometerAndFuel(FleetCase):

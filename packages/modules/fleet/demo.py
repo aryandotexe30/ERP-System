@@ -66,7 +66,8 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
         ids: Dict[str, str] = {}
         for reg, model, kind, fuel, load, tank, normal, rate, opening, name, papers in fleet:
             vid = ids[reg] = svc.create_vehicle(tid, cid, {
-                "reg_no": reg, "model": model, "kind": kind, "fuel_type": fuel, "capacity_kg": load, "tank_size": tank, "expected_mileage": normal, "odometer": opening, "odometer_on": day(58), "driver_id": driver[name]}, actor)["id"]
+                "reg_no": reg, "model": model, "kind": kind, "fuel_type": fuel, "capacity_kg": load, "tank_size": tank, "expected_mileage": normal, "odometer": opening, "odometer_on": day(58)}, actor)["id"]
+            svc.assign_driver(tid, cid, vid, {"driver_id": driver[name], "from_date": day(58)}, actor)
             for paper, left in zip(("insurance", "fitness", "permit", "pollution"), papers):
                 term = 180 if paper == "pollution" else 365
                 svc.add_document(tid, cid, "vehicle", vid, {
@@ -96,9 +97,9 @@ def load_sample_data(svc: Any, tid: str, cid: str, actor: str) -> Dict[str, Any]
                     svc.add_fuel(tid, cid, {"vehicle_id": vid, "filled_on": day(ago), "quantity": round(since / normal / drop, 1), "rate": rate, "odometer": odometer, "paid_from": "bank", "station": "HP, Chinchwad"}, actor)
                     since = 0
                 if not last:
-                    svc.settle_trip(tid, cid, trip["id"], {"amount": 200, "via": "cash"}, actor)
+                    svc.settle_trip(tid, cid, trip["id"], {"amount": 200, "via": "cash", "happened_on": day(ago - 1)}, actor)
                     if customers and freight and n < 3:
-                        svc.bill_freight(tid, cid, trip["id"], {"gst_rate": "5"}, actor)
+                        svc.bill_freight(tid, cid, trip["id"], {"gst_rate": "5", "issue_date": day(ago - 1)}, actor)
 
         truck, ace, pickup, van = ids.values()
         for vid, task, every_km, every_days, ago, run in (

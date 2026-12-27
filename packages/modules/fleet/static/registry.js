@@ -1,5 +1,5 @@
 import { barChart, button, card, date, dateTime, empty, facts, figures, html, money, openForm, qty, rupees, table } from "/js/ui.js";
-import { approves, FUELS, KINDS, km, label, paperActions, paperForm, papersCard, paperTable, state, today, VIA, writes } from "./shared.js";
+import { approves, arrive, FUELS, KINDS, km, label, paperActions, paperForm, papersCard, paperTable, state, today, VIA, writes } from "./shared.js";
 import { fuelForm, fuelTable } from "./money.js";
 import { tripScreen, voidForm } from "./trips.js";
 import { jobForm, jobTable, planForm, planTable, upkeepActions } from "./upkeep.js";
@@ -9,6 +9,7 @@ const tripTable = (trips) => table([["Trip", (t) => button(t.trip_no, "trip", { 
 // ── Vehicles ────────────────────────────────────────────────────────────
 export async function vehiclesTab(view) {
   const { vehicles } = await view.get("/vehicles");
+  arrive("vehicles");
   view.show(card("Vehicles", table([
     ["Vehicle", (v) => button(v.reg_no, "open", { id: v.id })], ["Type", (v) => html`${v.model || label(KINDS, v.kind)}<span class="sub">${label(FUELS, v.fuel_type)}</span>`], ["Usual driver", (v) => v.driver_name || html`<span class="muted">No one</span>`],
     ["Carries", (v) => (v.capacity_kg ? `${qty(v.capacity_kg)} kg` : ""), "num"], ["Odometer", (v) => km(v.odometer), "num"],
@@ -40,6 +41,7 @@ export async function vehicleForm(view, v) {
 
 export async function vehicleScreen(view, id) {
   const v = await view.get(`/vehicles/${id}`);
+  arrive(id);
   const active = v.status === "active", w = writes(), y = v.year;
   view.show(html`
     <section class="card"><div class="card-head"><div><h3>${v.reg_no}</h3><p>${[v.model, label(KINDS, v.kind), label(FUELS, v.fuel_type)].filter(Boolean).join(" · ")}</p></div>${state(v.state)}</div>
@@ -53,7 +55,7 @@ export async function vehicleScreen(view, id) {
     ${card("Workshop", jobTable(v.jobs, "Never been in the workshop.", false), { actions: active && w && button("Report a problem", "job") })}
     ${y && y.total > 0 && card("Where the money went", barChart([["Fuel", y.fuel], ["Tolls and parking", y.tolls], ["Repairs and tyres", y.repairs], ["Insurance and papers", y.papers], ["Other", y.other]].map(([l, value]) => ({ label: l, value }))), { note: "Last 12 months" })}
     ${card("Fuel", fuelTable(v.fuel.slice(0, 12), "No fuel recorded yet.", false))}
-    <div class="grid-2">${card("Trips", tripTable(v.trips))}${card("Who drove it", table([["Driver", (d) => d.name], ["From", (d) => date(d.from_date)], ["To", (d) => (d.to_date ? date(d.to_date) : "Now")]], v.drivers, "No usual driver so far."))}</div>`);
+    ${card("Trips", tripTable(v.trips))}${card("Who drove it", table([["Driver", (d) => d.name], ["From", (d) => date(d.from_date)], ["To", (d) => (d.to_date ? date(d.to_date) : "Now")]], v.drivers, "No usual driver so far."))}`);
   view.actions = {
     ...paperActions(view), ...upkeepActions(view),
     back: () => view.go(vehiclesTab), edit: () => vehicleForm(view, v), fuel: () => fuelForm(view, null, id), trip: ({ id: trip }) => view.jump("trips", tripScreen, trip),
@@ -72,6 +74,7 @@ const holds = (d) => (d.balance > 0 ? html`Has ${money(d.balance)}` : d.balance 
 
 export async function driversTab(view) {
   const { drivers } = await view.get("/drivers");
+  arrive("drivers");
   const active = drivers.filter((d) => d.status === "active");
   const out = active.reduce((sum, d) => sum + Math.max(d.balance, 0), 0), owed = active.reduce((sum, d) => sum + Math.max(-d.balance, 0), 0);
   view.show(html`${figures([["Drivers", active.length, `${active.filter((d) => d.state === "on_road").length} on the road`], ["Advances with drivers", money(out)], ["You owe drivers", money(owed), "", owed > 0]])}
@@ -99,6 +102,7 @@ async function driverForm(view, d) {
 
 export async function driverScreen(view, id) {
   const d = await view.get(`/drivers/${id}`);
+  arrive(id);
   const active = d.status === "active", w = writes();
   const give = (kind, title, amount) => openForm({ title, fields: [{ name: "amount", label: "Amount (₹)", type: "number", required: true, value: amount }, { name: "via", label: "By", type: "select", required: true, options: VIA, value: "cash" }, { name: "happened_on", label: "Date", type: "date", required: true, value: today() }, { name: "note", label: "Note" }],
     onSubmit: (body) => view.post(`/drivers/${id}/money`, { ...body, kind }).then(view.reload) });
