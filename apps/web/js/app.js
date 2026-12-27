@@ -39,6 +39,8 @@ const CREATE = [
   ["Supplier", "factory", "#/procurement/suppliers?do=create", "procurement.write"],
 ];
 
+const DEMO = { email: "admin@msme-erp.local", password: "Admin@1234" };
+
 let nav = [];
 
 // ── Addresses: #/area/tab?do=action&q=search ────────────────────────────
@@ -151,17 +153,43 @@ $("theme-toggle").onclick = () => {
 };
 
 // ── Signing in and out ──────────────────────────────────────────────────
-/** Resolves once the form is closed, whether or not the password was changed. */
-const changePassword = (note = "") => new Promise((done) => {
-  openForm({
-    title: note ? "Choose your own password" : "Change your password", note, submit: "Change password",
-    fields: [{ name: "old_password", label: "Current password", type: "password", required: true, wide: true }, { name: "new_password", label: "New password", type: "password", required: true, wide: true, help: "At least 8 characters" }],
-    onSubmit: async (d) => {
-      await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify(d) });
-      toast("Password changed");
-    },
-  }).addEventListener("close", done);
+const changePassword = () => openForm({
+  title: "Change your password", submit: "Change password",
+  fields: [{ name: "old_password", label: "Current password", type: "password", required: true, wide: true }, { name: "new_password", label: "New password", type: "password", required: true, wide: true, help: "At least 8 characters" }],
+  onSubmit: async (d) => {
+    await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify(d) });
+    toast("Password changed");
+  },
 });
+
+/** The step after signing in with a starting password. The server refuses everything else until it is done. */
+function choosePassword(email, old) {
+  $("sign-in-card").classList.add("hidden");
+  $("password-card").classList.remove("hidden");
+  $("password-new").focus();
+  $("password-show").onchange = (e) => ["password-new", "password-again"].forEach((id) => { $(id).type = e.target.checked ? "text" : "password"; });
+  $("password-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = e.target.querySelector("[type=submit]");
+    const next = $("password-new").value;
+    submit.disabled = true;
+    try {
+      if (next !== $("password-again").value) throw new Error("The two passwords are not the same.");
+      if (next === old) throw new Error("Choose a password that is different from the starting one.");
+      await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify({ old_password: old, new_password: next }) });
+      if (email === DEMO.email) localStorage.setItem("erp_demo_used", "1");
+      e.target.reset();
+      await bootApp();
+      $("password-card").classList.add("hidden");
+      $("sign-in-card").classList.remove("hidden");
+    } catch (err) {
+      $("password-error").textContent = err.message;
+      $("password-error").classList.remove("hidden");
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
 
 async function bootApp() {
   try {
@@ -197,17 +225,19 @@ $("login-form").onsubmit = async (e) => {
     const tenantId = $("login-tenant").value.trim() || "default";
     const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email: $("login-email").value.trim(), password: $("login-password").value }) });
     setAuth(res.access_token, tenantId);
-    if (res.must_change_password) await changePassword("You signed in with a starting password. Set one that only you know, or cancel to do it later.");
-    await bootApp();
+    if (res.must_change_password) choosePassword($("login-email").value.trim(), $("login-password").value);
+    else await bootApp();
   } catch (err) {
     showLoginError(err.message === "Invalid credentials" ? "That email and password don't match." : err.message);
   } finally {
     submit.disabled = false;
   }
 };
+// The sample sign-in works until its password is changed.
+$("demo-note").classList.toggle("hidden", Boolean(localStorage.getItem("erp_demo_used")));
 $("demo-fill").onclick = () => {
-  $("login-email").value = "admin@msme-erp.local";
-  $("login-password").value = "Admin@1234";
+  $("login-email").value = DEMO.email;
+  $("login-password").value = DEMO.password;
   $("login-form").querySelector("[type=submit]").focus();
 };
 $("user-info").onclick = () => changePassword();
