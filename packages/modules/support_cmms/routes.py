@@ -10,7 +10,7 @@ BASE = "/api/v1/support"
 READ, TICKET, WORK, WRITE, APPROVE, INTAKE = (f"cmms.{p}" for p in ("read", "ticket", "work", "write", "approve", "intake"))
 
 # What the work costs the company, and what contracts are worth, is for those who manage the service.
-PRIVATE = {"unit_cost", "cost", "parts_cost", "labour_cost", "labour_cost_rate", "service_cost", "value", "billed", "margin", "account_code"}
+PRIVATE = {"unit_cost", "cost", "parts_cost", "labour_cost", "labour_cost_rate", "service_cost", "amount", "value", "billed", "margin", "account_code"}
 
 
 def without_costs(data: Any) -> Any:
