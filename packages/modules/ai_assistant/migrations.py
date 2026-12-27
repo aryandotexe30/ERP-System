@@ -65,5 +65,23 @@ AI_MIGRATIONS: List[Tuple[str, str]] = [
             UNIQUE (tenant_id, research_id, record_type, record_id)
         );
         """,
-    )
+    ),
+    (
+        "ai_002_questions",
+        """
+        CREATE TABLE IF NOT EXISTS ai_questions (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            question TEXT NOT NULL,
+            status TEXT NOT NULL,
+            error TEXT NOT NULL DEFAULT '',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_questions_person ON ai_questions (tenant_id, company_id, created_by, created_at);
+        """,
+    ),
 ]

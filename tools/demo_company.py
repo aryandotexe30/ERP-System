@@ -216,7 +216,7 @@ class Demo:
 
     def buy(self, key: str, bill_in: int = 2) -> None:
         lines = [{"item_id": self.items[s], "description": "", "qty": round(self.level[s] - self.free(s)), "unit_cost": round(self.cost[s] * self.rng.uniform(0.98, 1.03), 2), "tax_rate": 18} for s in self.buys[key] if self.free(s) < self.level[s] * 0.62
-                 and not (s.startswith("TR-") and dt.date.today() > self.last_day - dt.timedelta(days=24))]  # left to run low, so What to buy has work to do
+                 and not (s.startswith("TR-") and dt.date.today() > self.last_day - dt.timedelta(days=28))]  # left to run low, so What to buy has work to do
         if not lines:
             return
         for line in lines:
