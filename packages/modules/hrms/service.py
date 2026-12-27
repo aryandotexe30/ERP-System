@@ -44,6 +44,7 @@ class HRService(PeopleMixin, SelfServiceMixin):
             "shifts": [{"id": s["id"], "name": s["name"], "start_time": s["start_time"], "end_time": s["end_time"]} for s in self.list_shifts(tid, cid)],
             "sites": [{"id": s["id"], "name": s["name"]} for s in self.list_sites(tid, cid)],
             "leave_types": [{"id": t["id"], "code": t["code"], "name": t["name"]} for t in self.list_leave_types(tid, cid) if t["active"]],
+            "jobs": [{"id": j["id"], "name": j["title"]} for j in self._rows("hrms_jobs", tid, "title", company_id=cid, status="open")],
             "projects": open_projects, "states": STATES, "employment_types": EMPLOYMENT_TYPES,
         }
 
@@ -65,14 +66,11 @@ class HRService(PeopleMixin, SelfServiceMixin):
         dates = [
             {"employee_id": e["id"], "full_name": e["full_name"], "what": what, "date": e[key]}
             for e in people for key, what in (("probation_until", "Probation ends"), ("contract_until", "Contract ends"), ("exit_date", "Last working day")) if e[key] and today.isoformat() <= e[key] <= soon
-        ]
+        ] + self.expiring(tid, cid)
         approvals = self.waiting_approvals(tid, cid)
         return {
-            "date": today.isoformat(), "people": len(people), "joined_this_month": sum(1 for e in people if e["joined_on"][:7] == today.isoformat()[:7]), "today": states, "dates": sorted(dates, key=lambda d: d["date"]),
-            "waiting": {k: len(v) for k, v in approvals.items()}, "settings_confirmed": self.get_settings(tid, cid)["confirmed"],
+            "date": today.isoformat(), "people": sum(1 for e in people if e["joined_on"] <= today.isoformat()), "joined_this_month": sum(1 for e in people if e["joined_on"][:7] == today.isoformat()[:7]), "today": states, "dates": sorted(dates, key=lambda d: d["date"]),
+            "waiting": {k: len(v) for k, v in approvals.items()}, "tasks": self.open_tasks(tid, cid), "settings_confirmed": self.get_settings(tid, cid)["confirmed"],
             "holidays": [h for h in self.list_holidays(tid, cid) if today.isoformat() <= h["holiday_date"] <= soon],
             "without_login": sum(1 for e in people if not e["user_id"]),
         }
-
-    def more_sample_data(self, tid: str, cid: str, ids: Dict[str, str], actor: str) -> None:
-        """Hook for the areas added on top of the core."""

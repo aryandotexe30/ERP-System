@@ -130,6 +130,7 @@ class PeopleMixin(HRBase):
             employee_id, now = new_id("emp"), utc_now_iso()
             self._insert("hrms_employees", {"id": employee_id, "tenant_id": tid, "company_id": cid, "employee_no": no, **values, "created_by": actor, "created_at": now, "updated_at": now})
             self._log(tid, actor, "employee.created", "hrms_employee", employee_id, {"employee_no": no})
+            self._joined(tid, cid, employee_id, values["joined_on"], actor)
         return self.get_employee(tid, cid, employee_id)
 
     def update_employee(self, tid: str, cid: str, employee_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
@@ -170,6 +171,7 @@ class PeopleMixin(HRBase):
                 raise ValueError("No last working day is set")
             self._refuse_locked(tid, cid, employee_id, e["exit_date"])
             self._update("hrms_employees", tid, employee_id, {"exit_date": None, "exit_reason": "", "status": "active", "updated_at": utc_now_iso()})
+            self._exit_cancelled(tid, employee_id)
             self._log(tid, actor, "employee.exit_cancelled", "hrms_employee", employee_id)
         return self.get_employee(tid, cid, employee_id)
 
@@ -177,9 +179,6 @@ class PeopleMixin(HRBase):
         """Mark people as exited once their last working day has passed."""
         self.db.execute("UPDATE hrms_employees SET status = 'exited' WHERE tenant_id = ? AND company_id = ? AND status = 'active' AND exit_date < ?",
                         (tid, cid, self.today(tid, cid).isoformat()))
-
-    def _exit_started(self, tid: str, cid: str, employee_id: str, last: str, actor: str) -> None:
-        """Hook for the leaving checklist."""
 
     # ── Logins ─────────────────────────────────────────────────────────────
     def link_login(self, tid: str, cid: str, employee_id: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:

@@ -111,13 +111,14 @@ class SalariesMixin(LeaveMixin):
         return {"pf": pf, "esi": esi, "wage": wage}
 
     def preview_salary(self, tid: str, cid: str, employee_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self._preview(tid, cid, self._employee(tid, employee_id, cid), self._profile(tid, employee_id), data)
+
+    def _preview(self, tid: str, cid: str, e: Dict[str, Any], profile: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
         """Work out the monthly breakdown. From a yearly cost to company, the employer's PF and ESI come out first."""
         required(data, structure_id="Pay structure", amount="Amount")
         basis = choice(data.get("basis", "ctc"), "Amount is", ("ctc", "gross"))
         start = iso_date(data.get("effective_from") or self.today(tid, cid).replace(day=1), "From")
         amount = number(data["amount"], "Amount", 0, exclusive=True, maximum=10**9)
-        e = self._employee(tid, employee_id, cid)
-        profile = self._profile(tid, employee_id)
         structure = self._get("hrms_structures", tid, data["structure_id"], "Pay structure", cid)
         parts = json.loads(structure["components_json"])
         if basis == "gross":

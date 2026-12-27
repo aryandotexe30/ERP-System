@@ -1,5 +1,8 @@
-import { badge, button, card, confirmAction, date, facts, figures, html, money, openForm, qty, table, today } from "/js/ui.js";
-import { CATEGORIES, FILE_TYPES, chosenFile, dayBadge, decide, decisionButtons, editForm, nameOf, payslip, time } from "./shared.js";
+import { badge, button, card, confirmAction, date, dateTime, facts, figures, html, money, openForm, qty, table, today } from "/js/ui.js";
+import { CATEGORIES, FILE_TYPES, chosenFile, dayBadge, decide, decisionButtons, editForm, nameOf, openStored, payslip, time } from "./shared.js";
+import { addDocument, DOCUMENTS } from "./file.js";
+import { reviewBadge, reviewScreen } from "./growth.js";
+import { feedbackForm } from "./hiring.js";
 import { leaveForm } from "./time.js";
 import { loanForm } from "./payroll.js";
 import { taxForm } from "./people.js";
@@ -15,13 +18,15 @@ export async function homeTab(view, whole = false) {
   const punches = m.today.punches;
   const inside = punches.length % 2 === 1;
   const last = m.payslips[0];
+  const started = m.employee.joined_on <= m.today.date;
+  const days = m.attendance.filter((d) => d.state !== "out").reverse();
   view.show(html`
-    ${card(`Hello, ${m.employee.full_name.split(" ")[0]}`, html`<p>${punches.length ? `Checked in at ${time(punches[0])}${punches.length > 1 ? `, last time at ${time(punches[punches.length - 1])}` : ""}.` : "You have not checked in today."}</p>`,
-      { note: date(m.today.date), actions: button(inside ? "Check out" : "Check in", "check", {}, "primary") })}
+    ${card(`Hello, ${m.employee.full_name.split(" ")[0]}`, html`<p>${!started ? `You start on ${date(m.employee.joined_on)}.` : punches.length ? `Checked in at ${time(punches[0])}${punches.length > 1 ? `, last time at ${time(punches[punches.length - 1])}` : ""}.` : "You have not checked in today."}</p>`,
+      { note: date(m.today.date), actions: started && button(inside ? "Check out" : "Check in", "check", {}, "primary") })}
     ${figures([...m.leave.filter((b) => b.limited).map((b) => [b.name, `${qty(b.balance)} days`, b.pending ? `${qty(b.pending)} waiting` : "left"]), last && [`Net pay, ${last.month_name}`, money(last.net)]])}
     ${card("My attendance this month", table([["Date", (d) => date(d.date)], ["Status", (d) => dayBadge(d.state)], ["Time", (d) => html`${d.check_in && `${time(d.check_in)} to ${time(d.check_out) || "…"}`}${d.missing_punch && html`<div class="late small">No check-out</div>`}`], ["Late", (d) => (d.late_minutes ? `${d.late_minutes} min` : ""), "num"],
-      ["", (d) => !["holiday", "weekly_off", "out"].includes(d.state) && button("Correct", "correct", { day: d.date }), "do"]], [...m.attendance].reverse().slice(0, whole ? 31 : 7), "Nothing recorded yet."),
-      { actions: !whole && m.attendance.length > 7 && button("Whole month", "whole") })}
+      ["", (d) => !["holiday", "weekly_off", "out"].includes(d.state) && button("Correct", "correct", { day: d.date }), "do"]], days.slice(0, whole ? 31 : 7), "Nothing recorded yet."),
+      { actions: !whole && days.length > 7 && button("Whole month", "whole") })}
     ${m.corrections.length > 0 && card("My corrections", table([["Date", (c) => date(c.work_date)], ["Time", (c) => `${c.check_in} to ${c.check_out}`], ["Status", (c) => html`${badge(c.status)}<div class="sub">${c.decision_note}</div>`]], m.corrections))}
     <div class="grid-2">${card("Holidays", table([["Holiday", (h) => h.name], ["Date", (h) => date(h.holiday_date)]], m.holidays, "The holiday list is not entered yet."))}
     ${card("My details", facts([["Job title", m.employee.designation], ["Department", m.employee.department], ["Reports to", m.employee.manager_name], ["Phone", m.employee.personal_phone], ["Email", m.employee.personal_email], ["Address", m.employee.address], ["Emergency contact", [m.employee.emergency_name, m.employee.emergency_phone].filter(Boolean).join(", ")], ["Bank account", m.bank.account_no], ["PAN", m.bank.pan], ["UAN", m.bank.uan]]),
@@ -73,12 +78,33 @@ export async function payTab(view) {
 }
 
 export async function teamTab(view) {
-  const { team } = await view.get("/me");
-  if (!team.people.length) return view.show(card("My team", html`<p class="muted">Nobody reports to you.</p>`));
-  view.show(html`${card("My team today", table([["Name", (p) => p.full_name], ["Job title", (p) => p.designation], ["Today", (p) => dayBadge(p.state)]], team.people))}
+  const [{ team }, { interviews }, reviews] = await Promise.all([view.get("/me"), view.get("/me/interviews"), view.get("/me/reviews")]);
+  if (!team.people.length && !interviews.length && !reviews.team.length) return view.show(card("My team", html`<p class="muted">Nobody reports to you.</p>`));
+  const mark = (i) => (i.status === "planned" ? html`${i.has_file && button("Résumé", "resume", { id: i.candidate_id })}${button("Give feedback", "feedback", { id: i.id })}` : badge(i.status));
+  view.show(html`${interviews.length > 0 && card("Interviews", table([["Candidate", (i) => html`${i.candidate}<div class="sub">${i.job}</div>`], ["When", (i) => html`${dateTime(i.starts_at)}<div class="sub">${i.place}</div>`], ["", mark, "do"]], interviews))}
+    ${reviews.team.length > 0 && card("Reviews", table([["Name", (r) => button(r.full_name, "review", { id: r.id })], ["Round", (r) => r.cycle], ["Status", (r) => reviewBadge(r)]], reviews.team))}
+    ${card("My team today", table([["Name", (p) => p.full_name], ["Job title", (p) => p.designation], ["Today", (p) => dayBadge(p.state)]], team.people))}
     ${card("Leave to approve", table([["Name", (r) => html`${r.full_name}<div class="sub">${r.reason}</div>`], ["Leave", (r) => r.leave_type], ["Dates", range], ["Days", (r) => r.days, "num"], ["", (r) => decisionButtons(`leave/${r.id}`), "do"]], team.leave, "Nothing is waiting."))}
     ${team.corrections.length > 0 && card("Attendance corrections", table([["Name", (r) => html`${r.full_name}<div class="sub">${r.reason}</div>`], ["Date", (r) => date(r.work_date)], ["Time", (r) => `${r.check_in} to ${r.check_out}`], ["", (r) => decisionButtons(`corrections/${r.id}`), "do"]], team.corrections))}
     ${team.claims.length > 0 && card("Expense claims", table([["Name", (r) => html`${r.full_name}<div class="sub">${r.description}</div>`], ["Date", (r) => date(r.spent_on)], ["Amount", (r) => money(r.amount), "num"], ["", (r) => decisionButtons(`claims/${r.id}`), "do"]], team.claims))}`);
-  view.actions = decide(view, (id) => `/me/team/${id}/decide`);
+  view.actions = {
+    ...decide(view, (id) => `/me/team/${id}/decide`),
+    resume: ({ id }) => view.get(`/me/candidates/${id}/file`).then(openStored), feedback: ({ id }) => feedbackForm((d) => view.post(`/me/interviews/${id}/finish`, d).then(view.reload)),
+    review: ({ id }) => view.go(reviewScreen, { id, own: true, back: teamTab }),
+  };
   return undefined;
+}
+
+export async function goalsTab(view) {
+  const { mine } = await view.get("/me/reviews");
+  view.show(card("My goals and reviews", table([["Round", (r) => button(r.cycle, "open", { id: r.id })], ["Reviewed by", (r) => r.reviewer], ["Status", (r) => reviewBadge(r)], ["Result", (r) => (r.rating ? `${r.rating} of 5` : ""), "num"]], mine, "When a review round starts, you agree your goals here.")));
+  view.actions = { open: ({ id }) => view.go(reviewScreen, { id, own: true, back: goalsTab }) };
+}
+
+export async function fileTab(view) {
+  const f = await view.get("/me/file");
+  view.show(html`${card("My documents", table([["Document", (d) => html`${d.name}<div class="sub">${nameOf(DOCUMENTS, d.kind)}</div>`], ["Valid until", (d) => date(d.expires_on)], ["", (d) => d.has_file && button("Open", "file", { id: d.id }), "do"]], f.documents, "Add your ID, certificates and licences, so HR does not have to ask for them."), { actions: button("Add document", "add", {}, "primary") })}
+    ${card("Company things I have", table([["Item", (a) => a.name], ["Number", (a) => a.asset_no], ["Serial number", (a) => a.serial_no]], f.assets, "Nothing is given to you."))}
+    ${card("My training", table([["Training", (t) => t.title], ["Date", (t) => date(t.held_on)], ["Place", (t) => t.place], ["Status", (t) => badge(t.status === "invited" ? "planned" : t.status)], ["Valid until", (t) => date(t.expires_on)]], f.trainings, "No training is planned."))}`);
+  view.actions = { file: ({ id }) => view.get(`/me/documents/${id}/file`).then(openStored), add: () => addDocument((d) => view.post("/me/documents", d).then(view.reload), true) };
 }

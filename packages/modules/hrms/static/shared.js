@@ -9,6 +9,7 @@ export const CATEGORIES = [["travel", "Travel"], ["fuel", "Fuel"], ["food", "Foo
 export const DAYS = [["0", "Monday"], ["1", "Tuesday"], ["2", "Wednesday"], ["3", "Thursday"], ["4", "Friday"], ["5", "Saturday"], ["6", "Sunday"]];
 export const nameOf = (list, value) => Object.fromEntries(list)[value] || value || "";
 export const time = (stamp) => (stamp ? stamp.slice(11, 16) : "");
+export const headcount = (n) => `${n} ${n === 1 ? "person" : "people"}`;
 export const thisMonth = () => today().slice(0, 7);
 export const monthName = (period) => new Date(`${period}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 export const shiftMonth = (period, step) => {
@@ -26,7 +27,7 @@ export const dayBadge = (state) => badge(DAY_WORDS[state]?.[1] === "present" ? "
 /** A form that also sends the fields left empty, so that a value can be cleared. */
 export const editForm = (form) => openForm({ ...form, onSubmit: (data) => form.onSubmit({ ...Object.fromEntries(form.fields.filter((f) => !f.rows).map((f) => [f.name, ""])), ...data }) });
 
-export const FILE_TYPES = ".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx";
+export const FILE_TYPES = ".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx";
 
 /** A file from a form, as the API expects it. */
 export async function chosenFile(file) {
@@ -54,6 +55,10 @@ export function openStored({ filename, content_type: type, content }) {
   saveFile(filename, Uint8Array.from(atob(content), (c) => c.charCodeAt(0)), type);
 }
 
+/** One tick box for each person, and what was ticked. */
+export const pickPeople = (list, chosen = []) => [{ heading: "People" }, ...list.map(([id, label]) => ({ name: `person_${id}`, label, type: "checkbox", value: chosen.includes(id) }))];
+export const picked = (data) => Object.keys(data).filter((k) => k.startsWith("person_") && data[k]).map((k) => k.slice(7));
+
 /** Approve and Reject for one request. path(id) is where the decision goes. */
 export const decisionButtons = (id) => html`${button("Approve", "approve", { id }, "primary")}${button("Reject", "reject", { id })}`;
 export const decide = (view, path) => ({
@@ -69,7 +74,7 @@ export function payslip(s) {
   const e = d.employee;
   const detail = [["Employee", `${e.full_name} (${e.employee_no})`], ["Designation", e.designation], ["Department", e.department], ["Joined on", date(e.joined_on)], ["PAN", e.pan], ["UAN", e.uan], ["ESI number", Number(d.esi.wage) ? e.esi_no : ""],
     ["Bank account", e.account_no && `${e.bank_name} ••••${e.account_no.slice(-4)}`], ["Paid days", `${Number(d.days.paid)} of ${Number(d.days.month)}`], ["Unpaid days", Number(d.days.unpaid) || ""]].filter(([, v]) => v);
-  openSheet(html`<header><div><h2>${s.company}</h2><div>Payslip for ${s.month_name}</div></div><div style="text-align:right">${s.status === "draft" ? html`<b>DRAFT</b>` : s.paid_on ? `Paid on ${date(s.paid_on)}` : ""}</div></header>
+  openSheet(html`<header><div><h2>${s.company}</h2><div>${s.company_address}</div><div style="margin-top:4px"><b>Payslip for ${s.month_name}</b></div></div><div style="text-align:right">${s.status === "draft" ? html`<b>DRAFT</b>` : s.paid_on ? `Paid on ${date(s.paid_on)}` : ""}</div></header>
     <div class="parties" style="flex-wrap:wrap;justify-content:flex-start">${detail.map(([label, value]) => html`<div style="min-width:150px"><div style="font-size:.8em">${label}</div><b>${value}</b></div>`)}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:0 28px">
       ${table([["Earnings", (x) => x.name], ["Amount", (x) => money(x.amount), "num"]], [...d.earnings.filter((x) => Number(x.amount) || Number(x.full)), { name: html`<b>Gross pay</b>`, amount: s.gross }])}
