@@ -153,11 +153,17 @@ $("theme-toggle").onclick = () => {
 };
 
 // ── Signing in and out ──────────────────────────────────────────────────
+/** A new password ends every earlier sign-in, so carry on with the token that comes back. */
+async function sendPassword(old_password, new_password) {
+  const res = await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify({ old_password, new_password }) });
+  if (res.access_token) setAuth(res.access_token, state.tenantId);
+}
+
 const changePassword = () => openForm({
   title: "Change your password", submit: "Change password",
   fields: [{ name: "old_password", label: "Current password", type: "password", required: true, wide: true }, { name: "new_password", label: "New password", type: "password", required: true, wide: true, help: "At least 8 characters" }],
   onSubmit: async (d) => {
-    await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify(d) });
+    await sendPassword(d.old_password, d.new_password);
     toast("Password changed");
   },
 });
@@ -176,7 +182,7 @@ function choosePassword(email, old) {
     try {
       if (next !== $("password-again").value) throw new Error("The two passwords are not the same.");
       if (next === old) throw new Error("Choose a password that is different from the starting one.");
-      await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify({ old_password: old, new_password: next }) });
+      await sendPassword(old, next);
       if (email === DEMO.email) localStorage.setItem("erp_demo_used", "1");
       e.target.reset();
       await bootApp();

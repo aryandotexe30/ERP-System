@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import sqlite3
 from typing import Any, Dict, Optional
 
 from apps.control_plane.service import ControlPlaneService
@@ -21,6 +23,66 @@ from packages.core.queue import InProcessJobQueue, PersistentJobQueue
 from packages.core.storage import LocalStorageAdapter, S3StorageAdapter
 from packages.core.tenancy import TenancyService
 from packages.core.workflow import ApprovalService
+
+
+_UNIQUE_FIELD_LABELS = {
+    "code": "Code",
+    "sku": "SKU",
+    "email": "Email",
+    "asset_code": "Asset code",
+    "name": "Name",
+    "slug": "Slug",
+    "batch_no": "Batch number",
+    "serial_no": "Serial number",
+    "client_txn_id": "Transaction ID",
+    "journal_no": "Journal number",
+    "field_key": "Field key",
+}
+
+
+def _format_integrity_error(exc: Exception, body: Any) -> str:
+    """Turn a SQLite or PostgreSQL uniqueness/integrity error into a clear user-facing message."""
+    raw = str(exc)
+    col: Optional[str] = None
+    val: Optional[str] = None
+
+    # PostgreSQL DETAIL: Key (tenant_id, company_id, code)=(default, cmp_1, CUST-001) already exists.
+    pg_match = re.search(r"Key \(([^)]+)\)=\(([^)]+)\) already exists", raw, re.IGNORECASE)
+    if pg_match:
+        cols = [c.strip() for c in pg_match.group(1).split(",")]
+        vals = [v.strip() for v in pg_match.group(2).split(",")]
+        for c, v in reversed(list(zip(cols, vals))):
+            if c not in ("tenant_id", "company_id", "warehouse_id", "item_id"):
+                col, val = c, v
+                break
+        if col is None and cols:
+            col, val = cols[-1], vals[-1]
+    else:
+        # SQLite: UNIQUE constraint failed: sales_customers.tenant_id, sales_customers.company_id, sales_customers.code
+        sq_match = re.search(r"UNIQUE constraint failed:\s*(.+)", raw, re.IGNORECASE)
+        if sq_match:
+            parts = [p.strip().split(".")[-1] for p in sq_match.group(1).split(",")]
+            for c in reversed(parts):
+                if c not in ("tenant_id", "company_id", "warehouse_id", "item_id"):
+                    col = c
+                    break
+            if col is None and parts:
+                col = parts[-1]
+
+    if col and val is None and isinstance(body, dict) and col in body and body[col] is not None:
+        raw_val = str(body[col]).strip()
+        val = raw_val.upper() if col in ("code", "sku", "asset_code") else raw_val
+
+    if col:
+        label = _UNIQUE_FIELD_LABELS.get(col, col.replace("_", " ").capitalize())
+        if val:
+            return f"{label} {val} is already used"
+        return f"{label} is already used"
+    if "not null" in raw.lower() or getattr(exc, "pgcode", None) == "23502":
+        return "A required field is missing"
+    if "foreign key" in raw.lower() or getattr(exc, "pgcode", None) == "23503":
+        return "Referenced record does not exist"
+    return "A record with the same unique value already exists"
 
 
 class ERPApplication:
@@ -363,7 +425,11 @@ class ERPApplication:
             payload = self.auth.verify_jwt(auth_header[7:].strip())
             if payload:
                 jwt_tenant = payload.get("tenant_id")
-                user = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
+                cand = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
+                if cand and int(payload.get("tv", 0)) == int(cand.get("token_version") or 0):
+                    user = cand
+                else:
+                    jwt_tenant = None
         elif api_key:
             user = self.auth.authenticate_api_key(api_key)
             if user:
@@ -387,6 +453,12 @@ class ERPApplication:
 
         if route.require_auth and not user:
             return json_response({"error": "Authentication required"}, 401)
+        if user and route.require_auth and int(user.get("must_change_password") or 0) == 1:
+            if path != "/api/v1/auth/change-password":
+                return json_response(
+                    {"error": "Password change required before accessing this resource", "must_change_password": True},
+                    403,
+                )
         if route.module_id:
             tenant = self.tenancy.get_tenant(tenant_id)
             t_mods = tenant.get("enabled_modules") if tenant else None
@@ -422,5 +494,11 @@ class ERPApplication:
             return json_response({"error": str(exc)}, 403)
         except ValueError as exc:
             return json_response({"error": str(exc)}, 400)
+        except sqlite3.IntegrityError as exc:
+            return json_response({"error": _format_integrity_error(exc, body)}, 400)
         except Exception as exc:
+            pgcode = getattr(exc, "pgcode", None)
+            msg_lower = str(exc).lower()
+            if pgcode in ("23505", "23503", "23502", "23514") or "unique constraint" in msg_lower or "duplicate key" in msg_lower:
+                return json_response({"error": _format_integrity_error(exc, body)}, 400)
             return json_response({"error": f"Internal server error: {exc}"}, 500)

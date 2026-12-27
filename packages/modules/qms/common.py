@@ -179,7 +179,8 @@ class QualityBase:
 
     # ── Stock and ledger postings ──────────────────────────────────────────
     def _batch_ledger(self, tid: str, cid: str, item_id: str, batch_no: str) -> List[Dict[str, Any]]:
-        return [e for e in self.inventory.list_ledger(tid, cid, item_id, limit=1_000_000) if e["batch_no"] == batch_no]
+        """Every movement of a batch, oldest first. The ledger lists the newest first."""
+        return [e for e in reversed(self.inventory.list_ledger(tid, cid, item_id, limit=1_000_000)) if e["batch_no"] == batch_no]
 
     def _on_hand(self, tid: str, cid: str, item_id: str, warehouse_id: str, batch_no: Optional[str]) -> Decimal:
         total = to_decimal(self.inventory.get_stock_balance(tid, cid, item_id, warehouse_id, include_quarantine=True)["on_hand"])

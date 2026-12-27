@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 
 from apps.api.app import ERPApplication
@@ -53,6 +54,22 @@ class TestEndToEndHTTP(unittest.TestCase):
 
         login = self._req("POST", "/api/v1/auth/login", {"email": "admin@msme-erp.local", "password": "Admin@1234"})
         token = login["access_token"]
+        self.assertTrue(login.get("must_change_password"))
+
+        # Protected routes are blocked until default password is changed
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("GET", "/api/v1/core/bootstrap", token=token)
+        self.assertEqual(ctx.exception.code, 403)
+
+        changed = self._req(
+            "POST",
+            "/api/v1/auth/change-password",
+            {"old_password": "Admin@1234", "new_password": "NewAdmin@2026"},
+            token=token,
+        )
+        self.assertFalse(changed["must_change_password"])
+        self.assertTrue(changed.get("access_token"))
+        token = changed["access_token"]
 
         boot = self._req("GET", "/api/v1/core/bootstrap", token=token)
         mod_ids = {m["id"] for m in boot["modules"]}

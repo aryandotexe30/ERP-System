@@ -235,7 +235,10 @@ tbody tr:hover td { background: var(--surface-2); }
 th.num, td.num { text-align: right; }
 td.num { white-space: nowrap; }
 td.do { text-align: right; white-space: nowrap; }
+td.do .btn { vertical-align: middle; }
 td.do .btn + .btn { margin-left: 6px; }
+td a:not(.btn) { font-weight: 600; text-decoration: none; }
+td a:not(.btn):hover { text-decoration: underline; text-underline-offset: 3px; }
 td:first-child > .btn:only-child { min-height: 0; padding: 2px 0; border: 0; background: none; color: var(--accent); font-size: 1rem; }
 td:first-child > .btn:only-child:hover { text-decoration: underline; text-underline-offset: 3px; }
 .sub { display: block; color: var(--muted); font-size: 0.89rem; }
@@ -346,7 +349,7 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
 .btn.big { width: 100%; min-height: 54px; font-size: 1.15rem; }
 
 /* ── Sales pipeline ─────────────────────────────────────────────────── */
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(196px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(158px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
 .board section { background: var(--surface-2); border-radius: 9px; padding: 11px; min-height: 130px; }
 .board h4 { display: flex; justify-content: space-between; font-size: 0.97rem; margin-bottom: 9px; }
 .board h4 span { color: var(--muted); font-weight: 500; }
@@ -444,6 +447,8 @@ dialog.finder { margin-top: 11vh; width: min(620px, 94vw); }
   .stack td:first-child::before, .stack td.do::before { content: none; }
   .stack td.do { text-align: left; padding-top: 8px; }
   .stack td:empty { display: none; }
+  .stack.qms-readings td { overflow: visible; }
+  .stack.qms-readings td :is(input, select) { width: 58%; margin-left: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
