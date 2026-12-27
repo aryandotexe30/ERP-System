@@ -109,7 +109,7 @@ class Demo:
         roles = {row["name"] for row in app.auth.list_roles(self.tid)}
         self.user = {key: app.auth.create_user(self.tid, email, name, PASSWORD, roles=[role], department=team)["id"] for key, email, name, role, team, _ in PEOPLE if role in roles}
         app.services["documents"].update_profile(*k, {
-            "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Sample Industrial Estate", "line2": "Bhosari",
+            "name": "Navrang Pumps (Demo)", "legal_name": "Navrang Pumps (Demo Company)", "gstin": gstin("27", "NP", 1), "line1": "Plot 00, Navrang Industrial Estate", "line2": "Bhosari",
             "city": "Pune", "pincode": "411026", "phone": "00000 00000", "email": "accounts@navrang.example", "pan": "ZZZNP0001Z", "udyam_no": "UDYAM-MH-00-0000000",
             "bank_name": "Sample Bank", "bank_account_name": "Navrang Pumps (Demo Company)", "bank_account_no": "000000000000", "bank_ifsc": "SMPL0000000", "bank_branch": "Bhosari", "upi_id": "navrangpumps.demo@example",  # not a real bank handle, so it pays no one
             "signatory_name": "Anand Rane", "invoice_terms": "Goods once sold are taken back within 15 days in original packing.\nInterest at 18% a year is charged on late payment.",
@@ -150,17 +150,17 @@ class Demo:
             *self.k, f"C-{i:03d}", name, phone="", email=f"{name.split()[0].lower()}@customer.example", gstin=gstin(state, "CU", i) if taxed else "", state_code=state,
             credit_limit=limit, billing_address=address, payment_terms_days=days) | {"delay": delay, "weight": weight}
             for i, (name, state, taxed, limit, address, days, delay, weight) in enumerate([
-                ("Example Agro Traders", "27", True, 2200000, "Market Yard, Pune", 30, 4, 5),
-                ("Sample Irrigation Stores", "27", True, 1700000, "Station Road, Satara", 30, 12, 4),
-                ("Placeholder Builders", "27", True, 1500000, "Baner, Pune", 45, 35, 3),
-                ("Specimen Farm Supplies", "29", True, 1500000, "Hubballi, Karnataka", 30, 8, 3),
-                ("Imaginary Hydro Systems", "24", True, 2000000, "Vatva, Ahmedabad", 45, -5, 3),
-                ("Fictional Housing Society", "27", False, 0, "Kothrud, Pune", 7, 2, 1)], 1)]
+                ("Ekvani Agro Traders", "27", True, 2200000, "Market Yard, Pune", 30, 4, 5),
+                ("Suvarnika Irrigation Stores", "27", True, 1700000, "Station Road, Satara", 30, 12, 4),
+                ("Pelvani Builders", "27", True, 1500000, "Baner, Pune", 45, 35, 3),
+                ("Sharvika Farm Supplies", "29", True, 1500000, "Hubballi, Karnataka", 30, 8, 3),
+                ("Indravali Hydro Systems", "24", True, 2000000, "Vatva, Ahmedabad", 45, -5, 3),
+                ("Falgun Vihar Housing Society", "27", False, 0, "Kothrud, Pune", 7, 2, 1)], 1)]
         self.vendors = {key: self.proc.create_vendor(
             *self.k, f"S-{i:03d}", name, email=f"{key}@supplier.example", gstin_tax_id=gstin(state, "SU", i), msme_reg_no=msme, payment_terms_days=days, address=address, state_code=state)
             for i, (key, name, state, msme, days, address) in enumerate([
-                ("steel", "Example Steel Centre", "27", "", 30, "Chakan, Pune"), ("motor", "Sample Motors and Drives", "33", "", 45, "Coimbatore, Tamil Nadu"),
-                ("valve", "Placeholder Valve Works", "24", "UDYAM-GJ-00-0000000", 30, "Rajkot, Gujarat"), ("coat", "Specimen Powder Coaters", "27", "UDYAM-MH-00-0000001", 15, "Bhosari, Pune")], 1)}
+                ("steel", "Ekdara Steel Centre", "27", "", 30, "Chakan, Pune"), ("motor", "Sarvani Motors and Drives", "33", "", 45, "Coimbatore, Tamil Nadu"),
+                ("valve", "Palvika Valve Works", "24", "UDYAM-GJ-00-0000000", 30, "Rajkot, Gujarat"), ("coat", "Sparvi Powder Coaters", "27", "UDYAM-MH-00-0000001", 15, "Bhosari, Pune")], 1)}
         self.buys = {"steel": ("RM-SHEET", "RM-ROD", "BO-BOLT"), "motor": ("BO-MOTOR1", "BO-MOTOR2"), "valve": ("TR-GATE25", "TR-BALL50", "TR-FOOT", "BO-SEAL")}
         self.level = {"RM-SHEET": 5200, "RM-ROD": 260, "BO-BOLT": 12000, "BO-MOTOR1": 240, "BO-MOTOR2": 100, "BO-SEAL": 600, "TR-GATE25": 520, "TR-BALL50": 260, "TR-FOOT": 360}
         self.cost = {r[0]: r[5] for r in rows}
@@ -198,7 +198,7 @@ class Demo:
         today = dt.date.today()
         for code, name, reach, months in (("PG-01", "Pressure Gauge", "0 to 16 bar", 9), ("CM-01", "Clamp Meter", "0 to 40 A", 10), ("MIC-01", "Outside Micrometer", "0 to 25 mm", 12)):
             gauge = self.qms.create_equipment(t, c, {"code": code, "name": name, "measuring_range": reach, "location": "Test bench", "interval_days": round(months * 30.4)}, who)["id"]
-            self.qms.record_calibration(t, c, gauge, {"calibrated_on": today.isoformat(), "result": "passed", "agency": "Sample Calibration Laboratory"}, who)
+            self.qms.record_calibration(t, c, gauge, {"calibrated_on": today.isoformat(), "result": "passed", "agency": "Sutavi Calibration Laboratory"}, who)
 
     # ── Things that happen ────────────────────────────────────────────────
     def inspect(self, limit: int = 99) -> None:
@@ -271,7 +271,7 @@ class Demo:
         self.on(dt.date.today() + dt.timedelta(days=self.rng.randint(1, 3)), lambda: self.deliver(order, cust))
 
     def deliver(self, order: Dict[str, Any], cust: Dict[str, Any]) -> None:
-        inv = self.sales.deliver_and_invoice(*self.k, order["id"], self.main, "Sample Roadlines", f"LR-{self.rng.randint(10000, 99999)}", actor_id=self.user["stores"])["invoice"]
+        inv = self.sales.deliver_and_invoice(*self.k, order["id"], self.main, "Sindoori Roadlines", f"LR-{self.rng.randint(10000, 99999)}", actor_id=self.user["stores"])["invoice"]
         due = dt.date.today() + dt.timedelta(days=max(1, int(cust["payment_terms_days"]) + cust["delay"] + self.rng.randint(-3, 6)))
         total = float(inv["grand_total"])
         parts = [total] if self.rng.random() > 0.15 else [round(total * 0.6), total - round(total * 0.6)]
@@ -453,7 +453,7 @@ class Demo:
         k, i = self.k, self.items
         t, c = k
         agro, irrigation, builders, _, hydro, _ = self.customers
-        for name, firm, value in (("Demo Contact One", "Sample Resort", 285000), ("Demo Contact Two", "Example School Trust", 96000), ("Demo Contact Three", "Placeholder Nurseries", 142000)):
+        for name, firm, value in (("R. Kadam", "Sagvani Resort", 285000), ("S. Iyer", "Ekdara School Trust", 96000), ("M. Thakur", "Phoolmati Nurseries", 142000)):
             lead = self.sales.create_lead(*k, name, firm, source="referral", estimated_value=value)
             if value > 100000:
                 self.sales.convert_lead_to_opportunity(*k, lead["id"], stage="proposal" if value > 200000 else "qualification")
