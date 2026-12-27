@@ -235,6 +235,12 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         """,
     ),
     (
+        "sales_002_promised_date",
+        """
+        ALTER TABLE sales_order_lines ADD COLUMN promised_date TEXT;
+        """,
+    ),
+    (
         "sales_100_addresses_and_quotes",
         """
         ALTER TABLE sales_customers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;

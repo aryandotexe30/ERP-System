@@ -166,16 +166,17 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
         """,
     ),
     (
+        "proc_002_requisition_and_grn_links",
+        """
+        ALTER TABLE proc_po_lines ADD COLUMN requisition_id TEXT;
+        ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
+        """,
+    ),
+    (
         "proc_100_vendor_address",
         """
         ALTER TABLE proc_vendors ADD COLUMN address TEXT NOT NULL DEFAULT '';
         ALTER TABLE proc_vendors ADD COLUMN state_code TEXT NOT NULL DEFAULT '';
-        """,
-    ),
-    (
-        "proc_101_receipt_order_line",
-        """
-        ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
         """,
     ),
     (

@@ -68,6 +68,18 @@ class TestPurchases(FlowCase):
         own = self.proc.create_po(*self.k, self.vendor, [{"item_id": self.item, "qty": 1000, "unit_cost": 100}], actor_id=owner)
         self.assertEqual(own["status"], "approved")
 
+    def test_goods_sent_back_reverse_stock_gst_and_debt(self) -> None:
+        _, grn = self.buy(10, 100)
+        self.proc.create_3way_matched_bill(*self.k, grn["id"], "R-1")
+        back = {"warehouse_id": self.wh, "vendor_id": self.vendor, "item_id": self.item, "grn_id": grn["id"], "reason": "Bent"}
+        self.assertEqual((self.balance("1300"), self.balance("2000")), (50, 1050))
+        self.proc.create_purchase_return(*self.k, qty=2, **back)
+        self.assertEqual((self.balance("1200"), self.balance("1300"), self.balance("2000")), (800, 40, 840))
+        with self.assertRaisesRegex(ValueError, "Only 8 PCS of Gear Wheel"):
+            self.proc.create_purchase_return(*self.k, qty=9, **back)
+        listed = self.proc.list_purchase_returns(*self.k)[0]
+        self.assertEqual((listed["vendor_name"], listed["item_name"], listed["grand_total"]), ("Vendor", "Gear Wheel", "210.00"))
+
     def test_part_receipts_and_bills(self) -> None:
         po = self.proc.create_po(*self.k, self.vendor, [{"item_id": self.item, "qty": 10, "unit_cost": 100, "tax_rate": 5}])
         line = {"item_id": self.item, "qty_received": 6}
