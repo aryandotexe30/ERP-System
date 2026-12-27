@@ -285,15 +285,18 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         expected_cr = round(bs["current_assets"] / bs["current_liabilities"], 2) if bs["current_liabilities"] > 0 else 0.0
         self.assertEqual(stmts["ratios"]["current_ratio"], expected_cr)
 
-        # C18: Duplicate customer code via HTTP API returns 400 (not 500)
+        # C18: Duplicate customer code via HTTP API returns 400 with clear wording (no raw SQL constraint text)
         admin = self.app.auth.create_user(self.tid, "adm@x.test", "Admin", "Secret@1234", roles=["Admin"])
         tok = self.app.auth.issue_jwt(admin)
-        status, _, _ = self.app.handle_api(
+        status, _, payload = self.app.handle_api(
             "POST", "/api/v1/sales/customers", {},
             {"Authorization": "Bearer " + tok},
             {"code": "CUST-LIM", "name": "Duplicate Customer"},
         )
         self.assertEqual(status, 400)
+        err_text = payload.decode("utf-8")
+        self.assertIn("Code CUST-LIM is already used", err_text)
+        self.assertNotIn("UNIQUE constraint", err_text)
 
         # Policy defaults on HTTP routes ignore caller overrides
         so_status, _, _ = self.app.handle_api(
