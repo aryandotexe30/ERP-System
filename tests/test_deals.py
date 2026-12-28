@@ -48,15 +48,30 @@ class TestDeals(ManufacturingCase):
     def test_a_po_that_comes_in_another_way_closes_the_only_matching_deal(self) -> None:
         cust = self.sales.create_customer(*self.ctx, "C1", "Known")["id"]
         first = self.deal(customer_id=cust, item_id=self.fg)
-        order = lambda **more: self.sales.create_sales_order(*self.ctx, cust, [{"item_id": self.fg, "qty": 1, "unit_price": 5}], reserve_stock=False, **more)  # noqa: E731
+        order = lambda qty=500, **more: self.sales.create_sales_order(*self.ctx, cust, [{"item_id": self.fg, "qty": qty, "unit_price": 5}, {"item_id": self.raw, "qty": 1, "unit_price": 9}], reserve_stock=False, **more)  # noqa: E731
         order()  # no PO number, so it is an ordinary order
         self.assertEqual(self.stage(first), "prospecting")
         second = self.deal(customer_id=cust, item_id=self.fg)
         order(customer_po_no="A")
         self.assertEqual((self.stage(first), self.stage(second)), ("prospecting", "prospecting"))  # which one? a person decides
         self.sales.update_opportunity(*self.ctx, second["id"], {"stage": "lost", "lost_reason": "Price"})
-        order(customer_po_no="B")
-        self.assertEqual(self.stage(first), "won")
+        order(qty=299, customer_po_no="B")
+        order(qty=1201, customer_po_no="C")
+        self.assertEqual(self.stage(first), "prospecting")  # the deal is for 600, so these are other orders
+        order(customer_po_no="D")
+        won = self.sales.get_deal(*self.ctx, first["id"])
+        self.assertEqual((won["stage"], float(won["value"])), ("won", 2500))  # the other product on the order isn't part of the deal
+        self.sales.update_opportunity(*self.ctx, first["id"], {"stage": "negotiation"})
+        self.assertIsNone(self.sales.get_deal(*self.ctx, first["id"])["order"])
+
+    def test_the_order_for_one_deal_never_closes_another(self) -> None:
+        cust = self.sales.create_customer(*self.ctx, "C1", "Known")["id"]
+        first = self.deal(customer_id=cust, item_id=self.fg)
+        quote = self.sales.quote_deal(*self.ctx, first["id"], {}, self.maker)
+        self.sales.update_opportunity(*self.ctx, first["id"], {"stage": "lost", "lost_reason": "No answer"})
+        second = self.deal(customer_id=cust, item_id=self.fg)
+        self.sales.convert_quotation(*self.ctx, quote["id"], reserve_stock=False, customer_po_no="A")
+        self.assertEqual((self.stage(first), self.stage(second)), ("won", "prospecting"))
 
     def test_nothing_is_left_behind_when_the_order_fails(self) -> None:
         deal = self.deal(target_price=0)

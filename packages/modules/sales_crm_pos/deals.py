@@ -88,6 +88,8 @@ class DealsMixin:
             row: Dict[str, Any] = update_record(self.db, self.audit, "sales_opportunities", "Deal", tenant_id, company_id, opportunity_id, changes, fields, actor_id)
             if stage:
                 self.db.execute("UPDATE sales_opportunities SET closed_at = ? WHERE tenant_id = ? AND id = ?", (utc_now_iso() if stage in CLOSED else "", tenant_id, opportunity_id))
+                if stage not in CLOSED:  # opened again: it has no order any more
+                    self.db.execute("UPDATE sales_opportunities SET order_id = NULL WHERE tenant_id = ? AND id = ?", (tenant_id, opportunity_id))
         return row
 
     def _own(self, table: str, label: str, tid: str, cid: str, row_id: Any) -> Dict[str, Any]:
@@ -207,23 +209,32 @@ class DealsMixin:
                 order: Dict[str, Any] = self.convert_quotation(tid, cid, quote["id"], None, False, actor, **terms)  # type: ignore[attr-defined]
             else:
                 deal = self._set_up(tid, cid, deal, data, actor)
-                order = self.create_sales_order(tid, cid, deal["customer_id"], [self._line(deal, data)], reserve_stock=False, actor_id=actor, **terms)  # type: ignore[attr-defined]
+                order = self.create_sales_order(tid, cid, deal["customer_id"], [self._line(deal, data)], reserve_stock=False, actor_id=actor, deal_id=deal_id, **terms)  # type: ignore[attr-defined]
                 self._won(tid, cid, deal_id, order, actor)
         return order
 
-    def _won(self, tid: str, cid: str, deal_id: str, order: Dict[str, Any], actor: str) -> None:
+    def _won(self, tid: str, cid: str, deal_id: str, order: Dict[str, Any], actor: str, value: Any = None) -> None:
         deal = self._own("sales_opportunities", "Deal", tid, cid, deal_id)
         if deal["stage"] == "won":
             return
-        self.update_opportunity(tid, cid, deal_id, {"stage": "won", "value": order["subtotal"], "lost_reason": ""}, actor)
+        self.update_opportunity(tid, cid, deal_id, {"stage": "won", "value": order["subtotal"] if value is None else value, "lost_reason": ""}, actor)
         self.db.execute("UPDATE sales_opportunities SET order_id = ?, customer_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], order["customer_id"], tid, deal_id))
 
     def _close_matching_deal(self, tid: str, cid: str, order: Dict[str, Any], actor: str) -> None:
-        """An order with a customer's PO number closes their deal for the same product, wherever it was entered. With two such deals a person decides."""
-        items = {ln["item_id"] for ln in order["lines"]}
-        found: List[Dict[str, Any]] = [d for d in self.db.fetchall("SELECT id, item_id FROM sales_opportunities WHERE tenant_id = ? AND company_id = ? AND customer_id = ? AND stage NOT IN ('won', 'lost')", (tid, cid, order["customer_id"])) if d["item_id"] in items]
-        if order["customer_po_no"] and len(found) == 1:
-            self._won(tid, cid, found[0]["id"], order, actor)
+        """An order with a customer's PO number closes their deal for the same product, wherever it was entered.
+        A person decides when there are two such deals, or when the quantity is under half or over double what the deal is for: that is more likely one of their usual orders."""
+        if not order["customer_po_no"]:
+            return
+        ordered: Dict[str, List[Dict[str, Any]]] = {}
+        for ln in order["lines"]:
+            ordered.setdefault(ln["item_id"], []).append(ln)
+        found: List[Dict[str, Any]] = [d for d in self.db.fetchall("SELECT id, item_id, qty FROM sales_opportunities WHERE tenant_id = ? AND company_id = ? AND customer_id = ? AND stage NOT IN ('won', 'lost')", (tid, cid, order["customer_id"])) if d["item_id"] in ordered]
+        if len(found) != 1:
+            return
+        lines, wanted = ordered[found[0]["item_id"]], to_decimal(found[0]["qty"] or 0)
+        qty = sum((to_decimal(ln["qty"]) for ln in lines), to_decimal(0))
+        if wanted > 0 and wanted <= qty * 2 and qty <= wanted * 2:
+            self._won(tid, cid, found[0]["id"], order, actor, sum((to_decimal(ln["qty"]) * to_decimal(ln["unit_price"]) for ln in lines), to_decimal(0)))
 
     def deal_summary(self, tid: str, cid: str) -> Dict[str, Any]:
         """How many were won, what they were lost for, and which samples are waiting for an answer."""

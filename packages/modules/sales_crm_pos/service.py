@@ -286,7 +286,7 @@ class SalesCRMPOSService(DealsMixin):
             keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
             lines = [{**ln, "unit_price": qty_float(to_decimal(ln["unit_price"]) * keep)} for ln in quote["lines"]]
             order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id,
-                                            customer_po_no=customer_po_no, customer_po_date=customer_po_date, deliver_by=deliver_by, non_cancellable=non_cancellable)
+                                            customer_po_no=customer_po_no, customer_po_date=customer_po_date, deliver_by=deliver_by, non_cancellable=non_cancellable, deal_id=quote["opportunity_id"] or "")
             self.db.execute("UPDATE sales_quotations SET status = 'converted', order_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], tenant_id, quotation_id))
             if quote["opportunity_id"]:
                 self._won(tenant_id, company_id, quote["opportunity_id"], order, actor_id)
@@ -310,8 +310,9 @@ class SalesCRMPOSService(DealsMixin):
         customer_po_date: str = "",
         deliver_by: str = "",
         non_cancellable: bool = False,
+        deal_id: str = "",
     ) -> Dict[str, Any]:
-        """`deliver_by` is the promised day for lines that carry none of their own."""
+        """`deliver_by` is the promised day for lines that carry none of their own. With `deal_id` the caller closes that deal, and no other is looked for."""
         cust = self._active_customer(tenant_id, customer_id)
         deliver_by = self._promised(deliver_by)
         lines = [{**ln, "promised_date": self._promised(ln.get("promised_date")) or deliver_by} for ln in lines]
@@ -358,7 +359,8 @@ class SalesCRMPOSService(DealsMixin):
                 )
 
             so = self.get_sales_order(tenant_id, oid)
-            self._close_matching_deal(tenant_id, company_id, so, actor_id)
+            if not deal_id:
+                self._close_matching_deal(tenant_id, company_id, so, actor_id)
 
         self.events.publish(events_schema.SALES_ORDER_CONFIRMED, so, tenant_id=tenant_id)
         return so
