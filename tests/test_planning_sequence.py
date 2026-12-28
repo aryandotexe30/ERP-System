@@ -82,6 +82,19 @@ class TestSequence(unittest.TestCase):
         self.assertEqual(sorted(shop.only_for("ask")), ["ask", "x", "y"])
         self.assertEqual(shop.fit_in({"c": ["a", "b"]}, shop.only_for("ask"))["c"], ["y", "a", "b", "x"])  # 60 minutes fit before a on the first day, 300 would make it late
 
+    def test_stock_does_not_interrupt_a_late_order_unless_it_runs_out(self) -> None:
+        def shop(empty, ready=0.0, rate=10.0):
+            late = [job(f"late{n}", "Brown", 400, 0, ready=ready if n else 0.0) for n in range(4)]
+            return Shop([*late, job("tape", "Clear", 5, None, promised=0.0), Job("shelf", "shelf", after=("tape",), due=1, at_risk=5000.0, empty=empty, delivery=True)], coating(9, rate=rate, last=("brown", "Brown")))
+        calm = shop(8)  # the minimum is touched on day 1, but the shelf is not empty before day 8
+        self.assertEqual(calm.best()["c"][-1], "tape")
+        self.assertEqual(calm.goes_first(calm.best()), {})
+        bare = shop(1)
+        self.assertLess(bare.best()["c"].index("tape"), 4)
+        self.assertEqual(bare.goes_first(bare.best()), {"tape": "shelf"})
+        gap = shop(8, ready=3.0)  # the rest of the late order has no material for days, so nothing is interrupted
+        self.assertEqual(gap.goes_first(gap.best()), {"tape": "waiting"})
+
     def test_closed_days_two_machines_and_work_done_elsewhere(self) -> None:
         shop = Shop([job("a", "Clear", 600, 2)], coating(minutes=[480.0, 0.0, 480.0]))
         self.assertAlmostEqual(shop.run(shop.by_date())["a"][1], 2.25)  # the day off is jumped over
@@ -191,6 +204,15 @@ class TestProduction(PlanningCase):
         runs = self.plan.production(*self.ctx)["machines"][0]["runs"]
         self.assertEqual([r["name"] for r in runs], ["FG"])
         self.assertGreater(runs[0]["qty"], 28)
+
+    def test_a_late_order_is_finished_before_stock_that_can_wait(self) -> None:
+        self.year(qty=30)
+        self.fill(self.fg, 100)  # weeks of sales: enough to sell from, less than the minimum and the coming weeks ask for
+        order = self.wants(self.slow, 1500, 1)
+        found = self.plan.production(*self.ctx)
+        self.assertGreater(found["orders"][0]["rest"], 0)
+        self.assertEqual([r["for"] for r in found["machines"][0]["runs"]][0], [order])
+        self.assertEqual({r["first"] for r in found["machines"][0]["runs"]}, {""})
 
     def test_nothing_to_make_and_a_machine_without_hours(self) -> None:
         self.assertEqual(self.plan.production(*self.ctx)["plans"], [])
