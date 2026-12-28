@@ -26,7 +26,8 @@ class DemoTapes(unittest.TestCase):
         clock = Clock()
         with clock:
             clock.go(TODAY)
-            cls.plan = cls.app.services["planning"].plan("default", company)
+            planner = cls.app.services["planning"]
+            cls.plan, cls.look, cls.record = planner.plan("default", company), planner.outlook("default", company), planner.record("default", company)
         cls.items = {r["sku"]: r for r in cls.plan["products"] + cls.plan["materials"]}
 
     @classmethod
@@ -78,6 +79,22 @@ class DemoTapes(unittest.TestCase):
         self.assertEqual(self.items["PK-CORE"]["supply"]["deliveries"]["every"], 7)
         self.assertGreaterEqual(self.items["RM-BOPP"]["supply"]["receipts"], 5)
         self.assertAlmostEqual(self.items["RM-BOPP"]["supply"]["days"], 18, delta=2.5)
+
+    def test_the_risks_that_were_planted_are_found(self) -> None:
+        risks = {r["key"]: r for r in self.look["risks"]}
+        late = next(b for b in self.look["buyers"] if b["name"] == "Omkalpa Online Retail")
+        self.assertAlmostEqual(late["terms"] + late["late"], 90, delta=6)  # agrees 30 days and pays in 90
+        self.assertEqual(late["very_late"], 1.0)
+        self.assertTrue(any(k.startswith("machine:") and r["chance"] > 0.9 for k, r in risks.items()))  # 50,000 rolls in ten days
+        self.assertTrue(any(k.startswith("cancel:") for k in risks))
+        self.assertTrue(0.05 < self.look["below"] < 0.95)
+        leaving = max(self.look["switches"], key=lambda s: s["chance"])
+        self.assertEqual((leaving["id"], leaving["now"]), (self.items[ANSWERS["leaving_stock"]]["id"], "stock"))
+
+    def test_old_predictions_hold_up(self) -> None:
+        self.assertLess(self.record["demand"]["miss"], self.record["demand"]["plain"])
+        for part in ("collections", "deliveries"):
+            self.assertGreaterEqual(self.record[part]["inside"] / self.record[part]["tests"], 0.65)
 
     def test_it_never_writes_over_a_database(self) -> None:
         with self.assertRaises(SystemExit):

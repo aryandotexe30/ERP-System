@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 HORIZON = 12            # months forecast ahead
 MIN_MONTHS = 4          # of history before a forecast is given
 TEST_MONTHS = 6         # months on which the ways to forecast are compared
-SEASON_MONTHS = 24      # of history before a season is believed
+SEASON_MONTHS = 24      # of history before a season is believed without a clear second one
 BETTER = 0.9            # growth or season must beat a plain average by this much, or the average is used
 Z_SERVICE = 1.645       # stock lasts through 95% of lead times
 DAYS_IN_MONTH = 365.25 / 12
@@ -28,10 +28,19 @@ def habit(months: Sequence[float]) -> str:
         year, before = ({i for i, q in enumerate(part) if q > 0} for part in (months[-12:], months[-24:-12]))
         if 2 <= len(year) <= 8 and len(year & before) / len(year | before) >= 0.7:
             return SEASONAL
+    elif len(months) >= 14 and _second_season(months):
+        return SEASONAL
     last = months[-12:]
     if len(last) >= 6 and not any(last[-3:]) and sum(1 for q in last[:-3] if q > 0) / len(last[:-3]) >= 0.75:
         return STOPPED
     return REGULAR if sum(1 for q in last if q > 0) / len(last) >= 0.75 else OCCASIONAL
+
+
+def _second_season(months: Sequence[float]) -> bool:
+    """Before two full years: one unbroken run of 2 to 6 months in the last 12, and every month there are two years of agrees with it."""
+    year = [q > 0 for q in months[-12:]]
+    runs = sum(1 for i in range(12) if year[i] and not year[i - 1])  # December is followed by January
+    return 2 <= sum(year) <= 6 and runs == 1 and all((months[i] > 0) == (months[i + 12] > 0) for i in range(len(months) - 12))
 
 
 def direction(months: Sequence[float]) -> Dict[str, Any]:
@@ -105,7 +114,7 @@ def forecast(months: Sequence[float], horizon: int = HORIZON, seasonal: bool = F
     """
     if len(months) < MIN_MONTHS or not any(months):
         return {"ok": False, "months": len(months), "next": [statistics.fmean(months) if months else 0.0] * horizon, "misses": [], "method": "average so far", "spread": 0.0, "miss": None, "trust": "rough"}
-    usable = [m for m in METHODS if len(months) >= m.history and (not seasonal or not m.plain)]
+    usable = [m for m in METHODS if (seasonal and m.run is _season and len(months) >= 14) or (len(months) >= m.history and (not seasonal or not m.plain))]
     usable = usable or list(METHODS[:3])
     window = 12 if any(m.run is _season for m in usable) else TEST_MONTHS  # a season has to prove itself over a whole year
     first = max(max(m.needs for m in usable), 3, len(months) - window)

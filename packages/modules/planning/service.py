@@ -12,14 +12,16 @@ from packages.core.utils import round_qty, to_decimal, utc_now_iso
 from packages.modules.ai_assistant.engines import delivery_time
 from packages.modules.manufacturing.planning import add_days, monday
 from packages.modules.planning import engines, history
+from packages.modules.planning.explain import ExplainMixin
 from packages.modules.planning.history import Order, by_month, month_after
+from packages.modules.planning.outlook import OutlookMixin
 
-DEFAULTS = {"months_needed": 10, "new_customer_pct": 10}
+DEFAULTS = {"months_needed": 10, "new_customer_pct": 10, "cash_floor": 0}
 WEEKS = 13
 COUNTER = "Counter sales"
 
 
-class PlanningService:
+class PlanningService(OutlookMixin, ExplainMixin):
     """What to keep in stock, how much and why. It proposes levels and changes nothing until a person applies them."""
 
     def __init__(self, services: Dict[str, Any]) -> None:
@@ -35,7 +37,8 @@ class PlanningService:
     def save_settings(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
         old = self.settings(tid, cid)
         new = {"months_needed": int(self._number(data.get("months_needed", old["months_needed"]), "Months", 1, 12)),
-               "new_customer_pct": self._number(data.get("new_customer_pct", old["new_customer_pct"]), "The share for new customers", 0, 100)}
+               "new_customer_pct": self._number(data.get("new_customer_pct", old["new_customer_pct"]), "The share for new customers", 0, 100),
+               "cash_floor": self._number(data.get("cash_floor", old["cash_floor"]), "The least cash you want", 0, 1e12)}
         with self.db.transaction(tid):
             self.db.execute("DELETE FROM plan_settings WHERE tenant_id = ? AND company_id = ?", (tid, cid))
             self.db.execute("INSERT INTO plan_settings (tenant_id, company_id, values_json, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)", (tid, cid, json.dumps(new), actor, utc_now_iso()))

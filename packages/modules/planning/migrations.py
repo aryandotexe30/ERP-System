@@ -39,4 +39,29 @@ MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "plan_002_days",
+        """
+        CREATE TABLE IF NOT EXISTS plan_days (
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            day TEXT NOT NULL,
+            values_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id, day)
+        );
+
+        CREATE TABLE IF NOT EXISTS plan_answers (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            question TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            error TEXT NOT NULL DEFAULT '',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        """,
+    ),
 ]

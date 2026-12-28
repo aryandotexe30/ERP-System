@@ -1,5 +1,6 @@
 import { can } from "/js/api.js";
 import { badge, button, card, columnChart, confirmAction, date, empty, facts, figures, html, openForm, qty, screens, table } from "/js/ui.js";
+import { recordTab, risksTab, whatIfTab } from "./risks.js";
 
 const BASE = "/api/v1/planning";
 const month = (key) => new Date(`${key}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
@@ -152,4 +153,7 @@ async function itemScreen(view, id) {
   };
 }
 
-export const render = screens({ base: BASE, tabs: [["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["customers", "Customers", customersTab]] });
+const money = (rows) => (can("finance.read") ? rows : []);
+const tabs = () => [...money([["risks", "Risks and cash", risksTab]]), ["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["customers", "Customers", customersTab], ...money([["whatif", "What if", whatIfTab], ["record", "How often right", recordTab]])];
+
+export const render = (container, ctx) => screens({ base: BASE, tabs: tabs() })(container, ctx);

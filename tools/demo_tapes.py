@@ -29,6 +29,7 @@ ANSWERS = {
     "stopped": "Devanti Traders",               # nothing for four months after buying every month
     "seasonal": "Rangsutra Paint Stores",       # August to November, before Diwali
     "growing": "Vastrika Packaging Mart",
+    "leaving_stock": "FG-CLR72",                # sold in 10 of 12 months, but missed two of the last three
     "says_too_much": ("Kirtavan Cartons", 0.8),  # buys 80% of its own forecast
 }
 
@@ -69,7 +70,7 @@ def wanted(rng: Any, n: int, month: int, left: int) -> List[Tuple[str, str, int]
         ("mart", "FG-CLR48", about(8000 + 260 * n, 0.04)), ("carton", "FG-CLR48", about(7200)), ("carton", "FG-BRN48", 4800), ("shops", "FG-CLR48", about(4200 - 90 * n)),
         ("online", "FG-BRN48", about(12000, 0.1)), ("auto", "FG-MSK24", about(2600)), ("auto", "FG-DST24", 60), ("shops", "FG-DST24", 40),
     ]
-    if left % 7 != 5:
+    if left not in (0, 2, 12, 19):  # bought less and less often, so it is close to leaving the stocked products
         rows.append(("mart", "FG-CLR72", about(1300, 0.12)))
     if month in (8, 9, 10, 11):
         rows.append(("paint", "FG-MSK24", about({8: 4200, 9: 8200, 10: 9000, 11: 3300}[month], 0.05)))
@@ -295,6 +296,9 @@ class Tapes(Demo):
             month = (today.replace(day=1) - dt.timedelta(days=30 * back - 14)).strftime("%Y-%m")
             planner.save_customer_forecast(*k, {"customer_id": self.buyers["carton"]["id"], "item_id": self.items["FG-BRN48"], "month": month, "qty": 6000}, who)
         planner.save_customer_forecast(*k, {"customer_id": self.buyers["carton"]["id"], "item_id": self.items["FG-BRN48"], "month": today.strftime("%Y-%m"), "months": 3, "qty": 7500}, who)
+        self.fin.post_journal_entry(*k, [{"account_code": "1400", "debit": 11400000, "credit": 0}, {"account_code": "1010", "debit": 0, "credit": 11400000}], description="Second coating line, paid in full", ref_type="asset", actor_id=who)  # cash is tight from here
+        fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, who))]
+        self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({', '.join('?' for _ in fresh) or 'NULL'})", (self.tid, *fresh))
         for name, firm, value, stage in (("R. Kadam", "Sagvani Logistics", 480000, "proposal"), ("S. Iyer", "Phoolmati Gift Boxes", 90000, "qualification"), ("M. Thakur", "Ekdara Solar Panels", 650000, "negotiation")):
             lead = self.sales.create_lead(*k, name, firm, source="referral", estimated_value=value)
             self.sales.convert_lead_to_opportunity(*k, lead["id"], stage=stage)

@@ -126,12 +126,12 @@ class TestPlan(PlanningCase):
         plan = self.plan.plan(*self.ctx)
         self.assertEqual((plan["products"], plan["materials"], plan["months"]), ([], [], []))
         self.plan.save_settings(*self.ctx, {"months_needed": 9, "new_customer_pct": 0}, self.maker)
-        self.assertEqual(self.plan.settings(*self.ctx), {"months_needed": 9, "new_customer_pct": 0})
+        self.assertEqual(self.plan.settings(*self.ctx), {"months_needed": 9, "new_customer_pct": 0, "cash_floor": 0})
         with self.assertRaises(ValueError):
             self.plan.save_settings(*self.ctx, {"months_needed": 13}, self.maker)
 
 
-del ManufacturingCase, PlanningCase
+del ManufacturingCase
 
 if __name__ == "__main__":
     unittest.main()
