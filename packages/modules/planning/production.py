@@ -98,7 +98,10 @@ class ProductionMixin:
         except sequence.NoTime as exc:
             return {**out, "problem": str(exc)}
         best = shop.best()
-        plans = [("Suggested", shop.describe(best)), ("In order of date", shop.describe(shop.by_date())), ("Each family once", shop.describe(shop.campaigns()))]
+        plans = [("Suggested", shop.describe(best)), ("In order of date", shop.describe(shop.by_date()))]
+        once = shop.campaigns()
+        if shop.run(once) is not None:  # impossible when a part is made on the same machine after the product that needs it
+            plans.append(("Each family once", shop.describe(once)))
         times = plans[0][1]["times"]
         orders = found.orders(shop, times, centres, usage)
         def wait(p: Dict[str, Any]) -> Dict[str, float]:

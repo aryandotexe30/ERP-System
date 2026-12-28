@@ -214,6 +214,18 @@ class TestProduction(PlanningCase):
         self.assertEqual([r["for"] for r in found["machines"][0]["runs"]][0], [order])
         self.assertEqual({r["first"] for r in found["machines"][0]["runs"]}, {""})
 
+    def test_a_part_made_on_the_same_machine_as_its_product(self) -> None:
+        part, top = self.item("PART"), self.item("TOP")
+        self.bom(part, [{"item_id": self.raw, "qty": 1}])
+        self.bom(top, [{"item_id": part, "qty": 1}])
+        self.app.db.execute("UPDATE mfg_boms SET routing_id = (SELECT id FROM mfg_routings WHERE code = 'R') WHERE item_id IN (?, ?)", (part, top))
+        for item, family in ((top, "A"), (part, "B")):
+            self.svc.set_family(*self.ctx, {"item_id": item, "family": family}, self.maker)
+        self.wants(top, 10, 5)
+        found = self.plan.production(*self.ctx)
+        self.assertEqual([r["name"] for r in found["machines"][0]["runs"]], ["PART", "TOP"])
+        self.assertEqual([p["name"] for p in found["plans"]], ["Suggested", "In order of date"])  # one run of each family, A first, can't be done
+
     def test_nothing_to_make_and_a_machine_without_hours(self) -> None:
         self.assertEqual(self.plan.production(*self.ctx)["plans"], [])
         self.wants(self.fg, 5, 3)
