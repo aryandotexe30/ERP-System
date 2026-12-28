@@ -92,8 +92,9 @@ class AdviceMixin(DmsBase):
                         found[line["item_id"]]["on_order"] += left
                         found[line["item_id"]]["waiting"].append(req["req_no"])
         receipts = self.db.fetchall("SELECT g.po_id, g.receipt_date, l.item_id FROM proc_grns g JOIN proc_grn_lines l ON l.grn_id = g.id AND l.tenant_id = g.tenant_id WHERE g.tenant_id = ? AND g.company_id = ? ORDER BY g.receipt_date, g.created_at", (tid, cid))
+        split = {r["po_id"] for r in self.db.fetchall("SELECT DISTINCT po_id FROM proc_po_calls WHERE tenant_id = ?", (tid,))}
         for r in receipts:
-            if r["po_id"] in orders:
+            if r["po_id"] in orders and r["po_id"] not in split:  # deliveries planned for later say nothing about how long buying takes
                 days = (dt.date.fromisoformat(r["receipt_date"][:10]) - dt.date.fromisoformat(orders[r["po_id"]]["order_date"][:10])).days
                 found[r["item_id"]]["took"].append(max(0, days))
         return found
