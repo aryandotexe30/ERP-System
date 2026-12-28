@@ -283,7 +283,10 @@ $("login-form").onsubmit = async (e) => {
   submit.disabled = true;
   try {
     const tenantId = $("login-tenant").value.trim() || "default";
-    const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email: $("login-email").value.trim(), password: $("login-password").value }) });
+    const email = $("login-email").value.trim();
+    const known = `erp_device:${tenantId}:${email.toLowerCase()}`; // so other people's wrong tries never make this browser wait
+    const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email, password: $("login-password").value, device: localStorage.getItem(known) || "" }) });
+    localStorage.setItem(known, res.device);
     setAuth(res.access_token, tenantId);
     if (res.must_change_password) choosePassword($("login-password").value);
     else await bootApp();

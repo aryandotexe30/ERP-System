@@ -21,6 +21,7 @@ from packages.core.http_router import HTTPError, Request, Router
 from packages.core.licensing import LicenseService
 from packages.core.module_registry import ModuleRegistry
 from packages.core.queue import InProcessJobQueue, PersistentJobQueue
+from packages.core.sign_in_pace import SignInPace
 from packages.core.storage import LocalStorageAdapter, S3StorageAdapter
 from packages.core.tenancy import TenancyService
 from packages.core.workflow import ApprovalService
@@ -101,6 +102,7 @@ class ERPApplication:
         self.tenancy = TenancyService(self.db, self.config, self.events)
         self.audit = AuditService(self.db)
         self.auth = AuthService(self.db, self.config, self.events)
+        self.sign_in_pace = SignInPace(self.config.jwt_secret)
         self.approvals = ApprovalService(self.db, self.events, self.audit)
         self.licensing = LicenseService(self.db, self.config)
         self.custom_fields = CustomFieldService(self.db)
@@ -164,12 +166,18 @@ class ERPApplication:
         def login(req: Request) -> Any:
             d = req.json_dict()
             tid = self.tenancy.resolve_tenant_id(header_tenant=d.get("tenant_id") or req.headers.get("x-tenant-id"))
+            email, device = str(d["email"]), str(d.get("device") or "")
+            wait = self.sign_in_pace.begin(tid, email, req.ip_address, device)
+            if wait:
+                raise HTTPError(429, f"Too many wrong tries. Try again in {wait} second{'' if wait == 1 else 's'}.")
             try:
-                res = self.auth.authenticate(tid, d["email"], d["password"], d.get("totp_code"))
+                res = self.auth.authenticate(tid, email, str(d["password"]), d.get("totp_code"))
             except PermissionError as exc:
                 raise HTTPError(401, str(exc))
             if not res:
                 raise HTTPError(401, "Invalid credentials")
+            self.sign_in_pace.succeeded(tid, email, req.ip_address, device)
+            res["device"] = self.sign_in_pace.new_device(tid, email)
             res["must_change_password"] = bool(res["user"].get("must_change_password"))
             return res
 

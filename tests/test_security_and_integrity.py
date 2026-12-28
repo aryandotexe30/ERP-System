@@ -41,6 +41,72 @@ def _forge_jwt(secret: str, sub: str, tenant_id: str, email: str) -> str:
     return f"{msg}.{sig}"
 
 
+class TestSignInPace(unittest.TestCase):
+    def setUp(self) -> None:
+        self.app = ERPApplication(AppConfig.from_env(db_path=":memory:"))
+        self.addCleanup(self.app.db.close)
+        tid = self.app.tenancy.ensure_default_tenant()["id"]
+        for name in ("owner", "other"):
+            self.app.auth.create_user(tid, f"{name}@t.t", name, "Right@1234", roles=["Admin"])
+        self.time = 1000.0
+        self.app.sign_in_pace._now = lambda: self.time
+
+    def sign_in(self, password: str, email: str = "owner@t.t", ip: str = "10.0.0.1", device: str = "") -> tuple:
+        status, _, body = self.app.handle_api("POST", "/api/v1/auth/login", {}, {}, {"email": email, "password": password, "device": device}, ip)
+        return status, json.loads(body)
+
+    def test_wrong_tries_wait_longer_but_nobody_is_locked_out(self) -> None:
+        self.assertEqual([self.sign_in("no")[0] for _ in range(7)], [401] * 5 + [429] * 2)
+        self.assertEqual(self.sign_in("Right@1234", email=" OWNER@t.t ")[0], 429)
+        self.assertEqual(self.sign_in("Right@1234", email="other@t.t")[0], 200)
+        self.assertEqual(self.sign_in("Right@1234", ip="10.0.0.2")[0], 200)
+        waits = []
+        for _ in range(6):
+            wait = self.app.sign_in_pace.begin("default", "owner@t.t", "10.0.0.1")
+            waits.append(wait)
+            self.time += wait - 0.5
+            self.assertEqual(self.sign_in("no")[0], 429)
+            self.time += 0.5
+            self.assertEqual(self.sign_in("no")[0], 401)
+        self.assertEqual(waits, [5, 10, 20, 40, 60, 60])
+        self.time += 60
+        self.assertEqual(self.sign_in("Right@1234")[0], 200)
+        self.assertEqual([self.sign_in("no")[0] for _ in range(6)], [401] * 5 + [429])
+        self.time += 15 * 60 + 1
+        self.assertEqual([self.sign_in("no")[0] for _ in range(6)], [401] * 5 + [429])
+
+    def test_a_browser_that_signed_in_before_is_counted_on_its_own(self) -> None:
+        device = self.sign_in("Right@1234")[1]["device"]
+        for _ in range(8):
+            self.sign_in("no")
+        self.assertEqual(self.sign_in("Right@1234")[0], 429)
+        self.assertEqual(self.sign_in("Right@1234", device=device)[0], 200)
+        self.assertEqual([self.sign_in("no", device=device)[0] for _ in range(6)], [401] * 5 + [429])
+        for made_up in ("x", "x.y", device[:-1], device + "é"):
+            self.assertEqual(self.sign_in("no", device=made_up)[0], 429)
+        for _ in range(5):
+            self.sign_in("no", email="other@t.t")
+        self.assertEqual(self.sign_in("no", email="other@t.t", device=device)[0], 429)  # the mark is for one email only
+
+    def test_many_places_and_many_at_once(self) -> None:
+        self.assertEqual([self.sign_in("no", ip=f"10.1.0.{n}")[0] for n in range(51)], [401] * 50 + [429])
+        answers: List[int] = []
+        threads = [threading.Thread(target=lambda: answers.append(self.app.sign_in_pace.begin("default", "other@t.t", "10.0.0.9"))) for _ in range(20)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(answers.count(0), 5)
+
+    def test_made_up_emails_do_not_wipe_a_count(self) -> None:
+        for _ in range(5):
+            self.sign_in("no")
+        for n in range(6000):
+            self.app.sign_in_pace.begin("default", f"{n}@x.x", "10.0.0.1")
+        self.assertLessEqual(len(self.app.sign_in_pace._wrong), 10_000)
+        self.assertEqual(self.sign_in("no")[0], 429)
+
+
 class TestSecurityAndIntegrity(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
