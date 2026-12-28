@@ -3,14 +3,15 @@
 Every job has a day it is needed and minutes of work, and a machine stands still when it changes from one product family to another.
 Running one family after another saves that time, but it makes goods early and can make others late. A plan is judged on two things,
 in this turn: how late customers' orders are (value x days), then rupees: machine time lost, interest on goods made early, and sales at risk
-when stock is filled up late. Nothing here reads a database, and the same jobs always give the same plan.
+when stock is filled up late. An order that is late in every plan is then finished before stock is made, unless that stock would run out.
+Nothing here reads a database, and the same jobs always give the same plan.
 """
 from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from itertools import accumulate
-from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 INTEREST = 0.12  # a year, as in the Profit Doctor
 TRIES = 2500     # plans looked at after the ready-made ones
@@ -31,6 +32,7 @@ class Job(NamedTuple):
     due: Optional[int] = None     # must be finished on this day, 0 is today
     promised: float = 0.0         # value of the customer's order it is for
     at_risk: float = 0.0          # rupees a day when stock is filled up late
+    empty: Optional[int] = None   # day the shelf is really empty; from `due` until then only the minimum is touched, at half the risk
     worth: float = 0.0            # rupees tied up once it is finished
     delivery: bool = False        # goods that leave the store on `due`, not work
 
@@ -74,6 +76,7 @@ class Shop:
                 self.users[before].append(j.id)
         self.rank = self._ranks()
         self._first: Dict[str, float] = {}
+        self._promises: Dict[str, FrozenSet[str]] = {}
 
     def _ranks(self) -> Dict[str, Tuple[int, int]]:
         """For each job: the first day anything needs it, and how many steps follow it."""
@@ -149,6 +152,10 @@ class Shop:
         """Whole days after the day it was needed. Finished during that day is in time."""
         return 0 if job.due is None else max(0, int(finish - EPS) - job.due)
 
+    def without(self, job: Job, finish: float) -> int:
+        """Whole days that the shelf is empty before this comes."""
+        return self.late(job, finish) if job.empty is None else max(0, int(finish - EPS) - max(job.empty, job.due or 0))
+
     def needed(self, key: str, times: Mapping[str, Tuple[float, float, float, int]]) -> float:
         job = self.jobs[key]
         # A delivery is a job without work: the goods wait in the store until its day.
@@ -165,7 +172,7 @@ class Shop:
             job = self.jobs[key]
             days = self.late(job, finish)
             waits += job.promised * days
-            rupees += job.at_risk * days + (lost * self.centres[job.centre].rate if lost else 0.0)
+            rupees += job.at_risk * (days + self.without(job, finish)) / 2 + (lost * self.centres[job.centre].rate if lost else 0.0)
             if job.worth:
                 early = self.needed(key, times) - finish
                 if early > 0:
@@ -214,7 +221,55 @@ class Shop:
         if not judged:
             return starts[0]
         found = [self._improve(starts[n], cost, TRIES // 3) for cost, n in sorted(judged)[:3]]
-        return min(found, key=lambda f: f[1])[0]
+        return self._late_first(min(found, key=lambda f: f[1])[0])
+
+    # ── An order that is late already ──────────────────────────────────────
+    def _late_first(self, order: Order) -> Order:
+        """Work for stock doesn't interrupt an order that is late already, unless that stock would run out."""
+        for centre in sorted(c for c in order if c):
+            for key in reversed(order[centre]):
+                moved, _ = self._after_late(order, centre, key)
+                order = moved or order
+        return order
+
+    def goes_first(self, order: Order) -> Dict[str, str]:
+        """Why work for stock is still done before an order that is late: "customer", "waiting", or the delivery to stock that would come too late."""
+        return {key: why for centre, keys in order.items() if centre for key in keys for why in [self._after_late(order, centre, key)[1]] if why}
+
+    def _after_late(self, order: Order, centre: str, key: str) -> Tuple[Optional[Order], str]:
+        """The plan with a job for stock moved behind the late order it stands in front of, or the reason to leave it there."""
+        times = self.run(order)
+        if times is None or self._for_customers(key):
+            return None, ""
+        keys = order[centre]
+        behind = [k for k in keys[keys.index(key) + 1:] if any(self.late(self.jobs[u], times[u][1]) for u in self._for_customers(k))]
+        if not behind:
+            return None, ""
+        rest = [k for k in keys if k != key]
+        to = rest.index(behind[-1]) + 1
+        trial = {**order, centre: rest[:to] + [key] + rest[to:]}
+        now, then, after = self.judge(order), self.judge(trial), self.run(trial)
+        if now is None or then is None or after is None:
+            return None, ""
+        if not any(after[k][1] < times[k][1] - EPS for k in behind):
+            return None, "waiting"  # the late order can't use the time, its material is not there
+        if then[0] > now[0]:
+            return None, "customer"
+        empty = [k for k, j in self.jobs.items() if j.delivery and not j.promised and self.without(j, after[k][1]) > self.without(j, times[k][1])]
+        if empty:
+            return None, min(empty, key=lambda k: (key not in self._made_from(k), self.jobs[k].empty or 0, k))
+        return trial, ""
+
+    def _made_from(self, key: str) -> Set[str]:
+        """Every job that has to be done before this one."""
+        return set(self.jobs[key].after).union(*(self._made_from(b) for b in self.jobs[key].after))
+
+    def _for_customers(self, key: str) -> FrozenSet[str]:
+        """The promised deliveries a job is needed for, itself included."""
+        if key not in self._promises:
+            own = [key] if self.jobs[key].promised else []
+            self._promises[key] = frozenset(own).union(*(self._for_customers(u) for u in self.users[key]))
+        return self._promises[key]
 
     def _improve(self, order: Order, cost: Tuple[float, float], tries: int) -> Tuple[Order, Tuple[float, float]]:
         """Move runs and single jobs, and swap jobs, for as long as that makes the plan better."""

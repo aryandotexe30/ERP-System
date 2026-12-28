@@ -16,7 +16,7 @@ const machine = (m, may) => card(m.name, table([
   ["When", (r) => html`${span(r)}${m.machines > 1 && html`<span class="sub">Machine ${r.machine}</span>`}`],
   ["Make", (r) => html`<b>${r.name}</b><span class="sub">${[r.step, r.family, r.number].filter(Boolean).join(", ")}</span>`],
   ["Quantity to start", (r) => `${whole(r.qty)} ${r.uom}`, "num"], ["Changeover before", (r) => (r.change ? time(r.change) : "None"), "num"], ["Work", (r) => time(r.minutes), "num"],
-  ["For", (r) => several(r.for)], ["Needed", (r) => html`${r.needed ? date(r.needed) : "–"}${r.waits && html`<span class="sub">Waits for ${r.waits}</span>`}`],
+  ["For", (r) => several(r.for)], ["Needed", (r) => html`${r.needed ? date(r.needed) : "–"}${r.waits && html`<span class="sub">Waits for ${r.waits}</span>`}${r.first && html`<span class="sub">${r.first}</span>`}`],
   ["", (r, i) => may && !r.number && button("Create work order", "make", { centre: m.id, i: m.runs.indexOf(r) }), "do"],
 ], m.runs, { export: `${m.name} order of work` }), { note: `${changes(m.changeovers)}, ${time(m.minutes)}. Work fills ${Math.round(m.full * 100)}% of the next four weeks` });
 

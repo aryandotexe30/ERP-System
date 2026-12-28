@@ -105,8 +105,9 @@ class ProductionMixin:
             late = sum(shop.jobs[k].promised for k, t in p["times"].items() if shop.late(shop.jobs[k], t[1]))
             return {"late_value": late, "late_days": p["waits"] / late if late else 0.0}
         out["plans"] = [{**wait(p), "name": name, "changeovers": sum(p["changes"].values()), "minutes": sum(p["lost"].values()), "minutes_cost": p["lost_cost"], "early": p["early"], "cost": p["cost"], "late": len({shop.jobs[k].item for k, t in p["times"].items() if shop.jobs[k].promised and shop.late(shop.jobs[k], t[1])})} for name, p in plans]
+        first = shop.goes_first(best)
         out["machines"] = [{"id": c, "name": centres[c].name, "machines": centres[c].units, "changeovers": plans[0][1]["changes"].get(c, 0), "minutes": plans[0][1]["lost"].get(c, 0.0),
-                            "full": self._full(shop, c, keys), "runs": found.runs(shop, times, c, keys)} for c, keys in sorted(best.items(), key=lambda p: centres[p[0]].name if p[0] else "") if c]
+                            "full": self._full(shop, c, keys), "runs": found.runs(shop, times, c, keys, first)} for c, keys in sorted(best.items(), key=lambda p: centres[p[0]].name if p[0] else "") if c]
         return {**out, "orders": orders, "buy": found.buying()}
 
     def promise(self, tid: str, cid: str, item_id: str, qty: float, needed_by: str = "") -> Dict[str, Any]:
@@ -204,6 +205,7 @@ class _Builder:
         self.info: Dict[str, Dict[str, Any]] = {}
         self.users: Dict[str, Set[str]] = defaultdict(set)  # batch: what it is for
         self.bought: Dict[str, float] = defaultdict(float)
+        self.ahead: Dict[str, float] = defaultdict(float)  # made for those earlier in line
         self.count = 0
         self.ask = ask
 
@@ -355,7 +357,23 @@ class _Builder:
             self._hand_over(b.id, n, take)
         return left
 
+    def _empty(self, item: str) -> int:
+        """The day the shelf is really empty: the store, minimum included, and all that is made for those earlier in line are used up."""
+        left = float(self.items[item]["on_hand"]) + self.ahead[item]
+        use: Dict[int, float] = defaultdict(float)
+        for n in self.needs[item]:
+            for day in range(7) if n.rank == 2 else (0,) if n.rank < 2 else ():
+                use[n.day + day] += n.qty / (7 if n.rank == 2 else 1)
+        usual = sum(n.qty for n in self.needs[item] if n.rank == 2) / DAYS
+        for day in range(CALENDAR):
+            left -= use[day] if day < DAYS else usual
+            if left < -SMALL:
+                return day
+        return CALENDAR
+
     def _hand_over(self, batch: str, n: Need, qty: float) -> None:
+        empty = self._empty(self.info[batch]["item"]) if n.rank in (2, 3) else None
+        self.ahead[self.info[batch]["item"]] += qty
         if n.user in self.info:  # a job that uses it
             self.after[n.user].add(batch)
             self.info[n.user]["for"].add(batch)
@@ -371,8 +389,8 @@ class _Builder:
             job = job._replace(due=self.lines[n.user]["due"])
             value = qty * price
             job = job._replace(promised=value) if self.lines[n.user]["dated"] else job._replace(at_risk=value * sequence.INTEREST / 365)
-        else:  # sales of a day are at risk, and half as often when only the minimum is not there yet
-            job = job._replace(at_risk=margin * min(qty, a_day) * (1.0 if n.rank == 2 else 0.5) if self.price.get(item) else 0.0)
+        else:  # sales of a day are at risk once the shelf is empty, and half as often when only the minimum is touched
+            job = job._replace(at_risk=margin * min(qty, a_day) if self.price.get(item) else 0.0, empty=empty)
         self.after[key].add(batch)
         self.info[key] = {"item": item, "qty": qty, "for": set(), "name": "", "batch": batch}
         self.jobs.append(job)
@@ -456,7 +474,7 @@ class _Builder:
                 return key
             key = later
 
-    def runs(self, shop: Shop, times: Dict[str, Any], centre: str, keys: List[str]) -> List[Dict[str, Any]]:
+    def runs(self, shop: Shop, times: Dict[str, Any], centre: str, keys: List[str], first: Dict[str, str]) -> List[Dict[str, Any]]:
         """The jobs of one work centre by start time. The same item straight after itself is one run."""
         out: List[Dict[str, Any]] = []
         last: Dict[int, Dict[str, Any]] = {}
@@ -470,15 +488,27 @@ class _Builder:
             if before and before["item"] == info["item"] and before["number"] == info["number"] and before["step"] == info["name"] and self.finish_day(start) <= self.iso(before["_end"] + 1):
                 before.update(qty=before["qty"] + info["qty"], minutes=before["minutes"] + job.minutes, end=self.finish_day(end), _end=end, needed=min(before["needed"] or "9999", self.iso(needed)))
                 before["for"] = sorted({*before["for"], *whom})
+                before["first"] = before["first"] or self._goes_first(shop, first.get(key, ""))
                 continue
             run = {"item": info["item"], "name": f["name"], "uom": f["uom"], "family": job.family, "step": info["name"], "number": info["number"], "qty": info["qty"], "minutes": job.minutes, "change": lost, "machine": machine + 1, "start": self.iso(start), "end": self.finish_day(end), "_end": end,
-                   "needed": self.iso(needed) if needed < CALENDAR else "", "for": sorted(whom), "waits": self.items[self.waits[key]]["name"] if key in self.waits and self.ready[key] >= 1 and start >= self.ready[key] - 0.01 else ""}
+                   "needed": self.iso(needed) if needed < CALENDAR else "", "for": sorted(whom), "first": self._goes_first(shop, first.get(key, "")), "waits": self.items[self.waits[key]]["name"] if key in self.waits and self.ready[key] >= 1 and start >= self.ready[key] - 0.01 else ""}
             last[machine] = run
             out.append(run)
         for r in out:
             del r["_end"]
             r["qty"] = round(r["qty"], 3)
         return out
+
+    def _goes_first(self, shop: Shop, why: str) -> str:
+        """Why work for stock is done before an order that is late."""
+        if why == "waiting":
+            return "Fills the time while a late order waits for its material"
+        if why == "customer":
+            return "Done now so that no other order gets later"
+        job = shop.jobs.get(why)
+        if not job or job.empty is None:
+            return ""
+        return f"Before a late order, as {self.items[self.info[why]['item']]['name']} runs out on {long_date(self.iso(job.empty))}"
 
     def orders(self, shop: Shop, times: Dict[str, Any], centres: Dict[str, Centre], usage: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Each open order: what is ready on its day, when the rest is, and what to leave out when the customer will not wait."""
