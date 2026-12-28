@@ -72,8 +72,9 @@ async function materialsTab(view) {
   const { materials } = await view.get("/plan");
   view.show(card("Materials and semi-finished goods", table([
     ["Item", name], ["Time to get it", wait], ["Used a month", (r) => (r.stocked ? `${amount(r.per_month)} ${r.uom}` : "–"), "num"], ["In store", (r) => amount(r.in_store), "num"], ["On the way", (r) => (r.on_way ? amount(r.on_way) : "–"), "num"],
-    ["Minimum", (r) => (r.stocked ? pieces(r, r.minimum) : "–"), "num"], ["Get more at", (r) => (r.stocked ? pieces(r, r.order_at) : "–"), "num"], ["Now", state],
-  ], materials, { search: "Find a material", export: "Material plan", empty: "Add bills of materials and the planner shows what each product needs." }), { note: "What your stocked products use, from their bills of materials" }));
+    ["Open orders need", (r) => (r.waiting + r.for_orders > 0 ? html`${amount(r.waiting + r.for_orders)}${r.free < 0 && html`<span class="sub late">${amount(-r.free)} short</span>`}` : "–"), "num"],
+    ["Get more at", (r) => (r.stocked ? html`${pieces(r, r.order_at)}<span class="sub">Minimum ${pieces(r, r.minimum)}</span>` : "–"), "num"], ["Now", state],
+  ], materials, { search: "Find a material", export: "Material plan", empty: "Add bills of materials and the planner shows what each product needs." }), { note: "From the bills of materials. All open orders count, however far away or large, after the goods you already have" }));
   view.actions = { open: ({ id }) => view.go(itemScreen, id) };
 }
 
@@ -124,7 +125,7 @@ async function itemScreen(view, id) {
   const large = product ? r.large.filter((o) => o.months !== null) : [];
   const free = r.free < 0 ? `${amount(-r.free)} short of what is ordered` : `${amount(r.free)} free after open orders`;
   view.show(html`
-    ${figures([["In store", `${amount(r.in_store)} ${r.uom}`, r.on_way > 0 ? `${amount(r.on_way)} on the way` : free, r.free < 0], ["Ordered by customers", amount(r.waiting), r.on_way > 0 && free, r.on_way > 0 && r.free < 0],
+    ${figures([["In store", `${amount(r.in_store)} ${r.uom}`, r.on_way > 0 ? `${amount(r.on_way)} on the way` : free, r.free < 0], [r.for_orders > 0 ? "Needed for open orders" : "Ordered by customers", amount(r.waiting + r.for_orders), r.on_way > 0 && free, r.on_way > 0 && r.free < 0],
       r.stocked ? ["Minimum stock", pieces(r, r.minimum), `Get more at ${pieces(r, r.order_at)}`] : ["Time from order to ready", days(r.lead_full.days)], r.more > 0 && [r.how === "buy" ? "Buy now" : "Make now", `${whole(r.more)} ${r.uom}`, "Covers open orders and a month's sales", true]])}
     ${card(`${r.name}: ${r.stocked ? "keep in stock" : r.how === "buy" ? "buy to order" : "make to order"}`, html`
       ${product ? html`<p>${r.why}. ${r.stocked && html`Forecast: ${trust(r.trust)}`}</p>` : r.used_in.length > 0 && table([["Used in", (u) => u.name], [`${r.uom} for one`, (u) => qty(Math.round(u.usage * 1e4) / 1e4), "num"], ["Expected a month", (u) => amount(u.per_month), "num"]], r.used_in, "")}

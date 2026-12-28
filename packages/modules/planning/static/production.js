@@ -48,7 +48,7 @@ export async function productionTab(view) {
       ${card("Plans compared", table([["Plan", (p) => html`<b>${p.name}</b>`], ["Changeovers", (p) => html`${p.changeovers}<span class="sub">${time(p.minutes)}, ${rupees(p.minutes_cost)}</span>`, "num"], ["Late for customers", lateness, "num"], ["Made early, at most", (p) => rupees(p.early), "num"], ["Total cost", (p) => rupees(p.cost), "num"]], r.plans, ""), {
         actions: button("Changeover times", "setup"), note: "Kept promises come first, then the lowest cost: machine time, interest at 12% a year on goods made early, and sales at risk while stock is low",
       })}
-      ${r.buy.length > 0 && card("Material to order today for this plan", table([["Material", (m) => m.name], ["Quantity", (m) => `${amount(m.qty)} ${m.uom}`, "num"]], r.buy, "", { export: "Material to order" }), { note: "Not in the store and not on the way. The plan counts on it coming in its usual time" })}
+      ${r.buy.length > 0 && card("Material to order today for this plan", table([["Material", (m) => m.name], ["Quantity", (m) => `${amount(m.qty)} ${m.uom}`, "num"]], r.buy, "", { export: "Material to order" }), { note: "What the next four weeks still lack, if it comes in its usual time. Materials also counts later orders and a month's sales" })}
       ${waste}`);
   }
   view.actions = {

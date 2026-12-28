@@ -59,6 +59,16 @@ class DemoTapes(unittest.TestCase):
         self.assertEqual((order["qty"], order["others"], order["months"], order["firm"]), (answer["qty"], answer["others"], answer["months"], False))
         self.assertEqual(tape["sales_next"][1], answer["others"])
 
+    def test_the_three_screens_agree_on_what_runs_short(self) -> None:
+        pigment = self.items["RM-PIG"]
+        self.assertEqual((pigment["state"], pigment["free"] < 0), ("short", True))  # the order for 50,000 brown rolls needs more than there is
+        rows = {r["id"]: r for r in self.items.values()}
+        self.assertIn(pigment["id"], [m["id"] for m in self.work["buy"]])
+        self.assertEqual({rows[m["id"]]["state"] for m in self.work["buy"]}, {"short"})
+        likely = [r["key"].split(":", 1)[1] for r in self.look["risks"] if r["kind"] == "material" and r["chance"] >= 0.5]
+        self.assertIn(pigment["id"], likely)
+        self.assertEqual({rows[i]["state"] for i in likely}, {"short"})
+
     def test_customers_that_stopped_grew_or_buy_in_a_season(self) -> None:
         stopped = self.customer("FG-CLR48", ANSWERS["stopped"])
         self.assertEqual((stopped["kind"], stopped["counted"]), ("stopped", False))

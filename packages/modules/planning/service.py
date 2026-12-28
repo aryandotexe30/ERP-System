@@ -126,7 +126,8 @@ class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
         products = {item: self._product(item, who, months, coming, settings, rules, names, said) for item, who in sold.items()}
 
         facts = self.manufacturing.planning_facts(tid, cid, sorted(products), weeks=1)
-        usage = self._usage(facts, self.losses(tid, cid))
+        losses = self.losses(tid, cid)
+        usage, for_orders = self._usage(facts, losses), self._for_orders(facts, losses)
         stocked = {i for i, p in products.items() if p["policy"] == "stock"}
         parts: Dict[str, List[Dict[str, Any]]] = {}
         for item in sorted(stocked):
@@ -153,14 +154,14 @@ class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
             varies = 0.0 if source["deliveries"] else source["varies"]
             keep = engines.minimum(demand["next"], demand["spread"], now["days"], varies, share)
             waiting, on_way = float(sum(q for _, q, _ in f["demand"])), float(sum(q for _, q, _ in f["supply"]))
-            free = float(f["on_hand"]) + on_way - waiting
+            free = float(f["on_hand"]) + on_way - waiting - for_orders[item]
             is_held = item in held
-            short = is_held and free < keep["order_at"]
+            short = free < keep["order_at"] if is_held else item not in products and free < -1e-6  # a material that is only bought to order, for an order that is there
             more = float(f["lot"](round_qty(keep["order_at"] + keep["per_month"] - free))) if short else 0.0
             return {
-                "id": item, "sku": f["sku"], "name": f["name"], "uom": f["uom"], "how": f["supply_type"], "stocked": is_held, "in_store": float(f["on_hand"]), "on_way": on_way, "waiting": waiting, "free": free, **keep,
+                "id": item, "sku": f["sku"], "name": f["name"], "uom": f["uom"], "how": f["supply_type"], "stocked": is_held, "in_store": float(f["on_hand"]), "on_way": on_way, "waiting": waiting, "for_orders": for_orders[item], "free": free, **keep,
                 "lead": now, "lead_full": engines.lead_time(full, item, use_stock=False), "supply": source, "more": math.ceil(more - 1e-9) if f["uom"] in ("PCS", "NOS", "ROLL", "BOX") else round(more, 3),
-                "state": "order" if not is_held else "none" if not keep["per_month"] else "out" if float(f["on_hand"]) <= 0 else "short" if short else "enough", "next": [round(q, 3) for q in demand["next"]], "spread": demand["spread"], "tested": demand["tested"],
+                "state": "order" if not is_held and not short else "none" if not keep["per_month"] and not short else "out" if float(f["on_hand"]) <= 0 else "short" if short else "enough", "next": [round(q, 3) for q in demand["next"]], "spread": demand["spread"], "tested": demand["tested"],
                 "now_minimum": float(stock[item]["safety_stock"] or 0), "now_reorder": float(stock[item]["reorder_level"] or 0),
             }
 
@@ -243,6 +244,30 @@ class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
                         needs[below] = needs.get(below, 0.0) + each * more
                 done[item] = needs
             return done[item]
+
+        for item in facts["items"]:
+            visit(item)
+        return done
+
+    @staticmethod
+    def _for_orders(facts: Dict[str, Any], losses: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
+        """How much of each part the open orders for other items still need, after the goods and half-finished goods that are there or on the way."""
+        done: Dict[str, float] = {}
+        makes: Dict[str, List[str]] = {}
+        for item in facts["items"]:
+            for part, _ in facts["materials"](item, Decimal(1000)):
+                makes.setdefault(part, []).append(item)
+
+        def visit(part: str) -> float:
+            if part not in done:
+                needs = 0.0
+                for item in makes.get(part, []):
+                    f, real = facts["items"][item], losses.get(item, NO_LOSS)
+                    missing = float(sum(q for _, q, _ in f["demand"])) + visit(item) - float(f["on_hand"]) - float(sum(q for _, q, _ in f["supply"]))
+                    if missing > 1e-6:
+                        needs += sum(float(q) for p, q in facts["materials"](item, Decimal(1000)) if p == part) / 1000 * real["material"] / (1 - real["rate"]) * missing
+                done[part] = needs
+            return done[part]
 
         for item in facts["items"]:
             visit(item)

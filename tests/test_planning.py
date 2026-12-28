@@ -67,6 +67,26 @@ class TestPlan(PlanningCase):
         self.plan.set_rule(*self.ctx, {"item_id": self.fg, "customer_id": self.irregular, "policy": "stock"}, self.maker)
         self.assertGreater(self.found()["FG"]["per_month"], 500)
 
+    def test_open_orders_count_for_the_materials_behind_them(self) -> None:
+        self.year(qty=10)
+        f = self.found()
+        self.assertEqual((f["RAW"]["state"], f["RAW"]["for_orders"], f["RAW"]["free"]), ("enough", 0, 1000))
+        self.inv.record_stock_movement(*self.ctx, self.fg, self.main, 40, unit_cost=1, movement_type="opening")
+        self.inv.record_stock_movement(*self.ctx, self.sub, self.main, 30, unit_cost=1, movement_type="opening")
+        self.ordered(self.irregular, self.fg, 340, 0, deliver=False)
+        f = self.found()
+        # 340 less 40 in the store is 300 to make: 900 of SUB, less 30, is 870 to make: 1,740 of RAW, and 1,000 is there.
+        self.assertEqual((f["FG"]["free"], f["SUB"]["for_orders"], f["SUB"]["free"], f["RAW"]["for_orders"], f["RAW"]["free"]), (-300, 900, -870, 1740, -740))
+        self.assertEqual((f["RAW"]["state"], f["RAW"]["per_month"]), ("short", 60))  # get more now, but the forecast is as before
+        self.assertAlmostEqual(f["RAW"]["more"], f["RAW"]["order_at"] + 60 + 740, delta=1)
+
+    def test_material_only_bought_to_order_is_asked_for_when_an_order_needs_it(self) -> None:
+        self.ordered(self.irregular, self.slow, 100, 0, deliver=False)
+        self.assertEqual((self.found()["RAW"]["state"], self.found()["RAW"]["more"]), ("order", 0))  # 600 needed, 1,000 there
+        self.ordered(self.irregular, self.slow, 100, 0, deliver=False)
+        f = self.found()
+        self.assertEqual((f["SLOW"]["state"], f["RAW"]["stocked"], f["RAW"]["state"], f["RAW"]["more"]), ("order", False, "short", 200))
+
     def test_a_customer_who_stopped_is_not_planned_for(self) -> None:
         self.year()
         for back in range(12, 3, -1):
