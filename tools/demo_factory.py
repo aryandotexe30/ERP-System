@@ -184,5 +184,5 @@ class FactoryStory:
         place = next(c for c in m.list_work_centers(*k) if c["code"] == centre)
         unit = next((x["id"] for x in m.kiosk_options(*k)["machines"] if x["code"] == machine), None)
         stop = m.start_downtime(*k, {"work_center_id": place["id"], "machine_id": unit, "category": kind, "reason": reason}, who)
-        self.demo.clock.now += dt.timedelta(minutes=minutes)
+        self.demo.clock.wait(minutes * 60)
         m.end_downtime(*k, stop["id"], who)

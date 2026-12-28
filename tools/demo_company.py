@@ -47,17 +47,19 @@ class Clock:
     def __init__(self) -> None:
         self.real_date, self.real_datetime = dt.date, dt.datetime
         self.now = dt.datetime.now(dt.timezone.utc)
+        self.day = self.real_date.today()
+        self.limit: Any = None  # nothing may be recorded later than this
         clock = self
 
         class Date(self.real_date):
             @classmethod
             def today(cls) -> Any:
-                return cls(clock.now.year, clock.now.month, clock.now.day)
+                return cls(clock.day.year, clock.day.month, clock.day.day)
 
         class DateTime(self.real_datetime):
             @classmethod
             def now(cls, tz: Any = None) -> Any:
-                clock.now += dt.timedelta(seconds=7)
+                clock.wait(7)
                 return clock.now.astimezone(tz) if tz else clock.now.replace(tzinfo=None)
 
         self.fakes = Date, DateTime
@@ -70,7 +72,17 @@ class Clock:
         dt.date, dt.datetime = self.real_date, self.real_datetime  # type: ignore[misc]
 
     def go(self, day: Any, hour: int = 4) -> None:
+        self.day = day
         self.now = self.real_datetime(day.year, day.month, day.day, hour, 30, tzinfo=dt.timezone.utc)
+        if self.limit and self.now > self.limit - dt.timedelta(hours=1):  # built early in the morning
+            self.now = self.limit - dt.timedelta(hours=1)
+
+    def wait(self, seconds: float) -> None:
+        """Move on. Close to the limit the steps get shorter, so the order of events stays right without passing it."""
+        if self.limit:
+            left = (self.limit - self.now).total_seconds()
+            seconds = min(seconds, left * min(0.5, seconds / 10000))
+        self.now += dt.timedelta(seconds=seconds)
 
 
 def gstin(state: str, letters: str, number: int) -> str:
@@ -490,6 +502,8 @@ def build(db_path: str, days: int = DAYS, today: Any = None) -> Dict[str, Any]:
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     clock = Clock()
     today = today or clock.real_date.today()
+    if today <= clock.real_date.today():
+        clock.limit = clock.now
     try:
         with clock:
             clock.go(today - dt.timedelta(days=days))

@@ -9,8 +9,6 @@ import unittest
 
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
-from apps.api.app import ERPApplication
-from packages.core.config import AppConfig
 from tools.demo_company import Clock, build
 
 
@@ -50,6 +48,10 @@ class TestDemoCompany(unittest.TestCase):
             self.assertEqual((found_as.count("missing"), found_as.count("amount"), [b["their_no"] for b in got["waiting"] if not b["late"] and b["kind"] == "invoice"]), (1, 1, [made["gstr2b"]["left_out"]]))
             app.db.close()
             db = sqlite3.connect(path)
+            now = dt.datetime.now(dt.timezone.utc).isoformat()
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                for column in [c[1] for c in db.execute(f"PRAGMA table_info({table})") if c[1] in ("created_at", "updated_at", "ended_at", "decided_at", "read_at", "sent_at")]:
+                    self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} > ? AND {column} LIKE '____-__-__T%'", (now,)).fetchone()[0], 0, f"{table}.{column} is in the future")
             rows = [(no.rpartition("-"), day) for no, day in db.execute("SELECT invoice_no, issue_date FROM fin_ar_invoices ORDER BY invoice_no")]
             db.close()
             for (one, day), (two, later) in zip(rows, rows[1:]):
