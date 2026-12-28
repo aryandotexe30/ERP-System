@@ -309,9 +309,25 @@ class Tapes(Demo):
         self.fin.post_journal_entry(*k, [{"account_code": "1400", "debit": 11200000, "credit": 0}, {"account_code": "1010", "debit": 0, "credit": 11200000}], description="Second coating line, paid in full", ref_type="asset", actor_id=who)  # cash is tight from here
         fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, who))]
         self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({', '.join('?' for _ in fresh) or 'NULL'})", (self.tid, *fresh))
-        for name, firm, value, stage in (("R. Kadam", "Sagvani Logistics", 480000, "proposal"), ("S. Iyer", "Phoolmati Gift Boxes", 90000, "qualification"), ("M. Thakur", "Ekdara Solar Panels", 650000, "negotiation")):
-            lead = self.sales.create_lead(*k, name, firm, source="referral", estimated_value=value)
-            self.sales.convert_lead_to_opportunity(*k, lead["id"], stage=stage)
+        self.deals(soon)
+
+    def deals(self, soon: Any) -> None:
+        """One deal at every stage. The last one still needs its customer and product, which its purchase order sets up."""
+        k, who, sell = self.k, self.user["owner"], self.sales
+        new = sell.create_deal(*k, {"company_name": "Phoolmati Gift Boxes", "name": "S. Iyer", "phone": "0000000001", "source": "web", "application": "Closing gift boxes without a visible edge", "qty": 3000}, who)
+        sell.update_opportunity(*k, new["id"], {"value": 84000}, who)
+        found = sell.create_deal(*k, {"company_name": "Sagvani Logistics", "name": "R. Kadam", "phone": "0000000002", "source": "referral", "application": "Sealing 5-ply cartons that travel for ten days", "item_id": self.items["FG-CLR72"], "qty": 8000, "target_price": 57, "needed_by": soon(45)}, who)
+        sell.update_opportunity(*k, found["id"], {"stage": "qualification"}, who)
+        trial = sell.create_deal(*k, {"company_name": "Ekdara Solar Panels", "name": "M. Thakur", "phone": "0000000003", "source": "campaign", "application": "Holding cells in place at 150 degrees while the panel is laminated", "item_id": self.items["FG-HTP25"], "qty": 1200, "target_price": 160, "needed_by": soon(90)}, who)
+        for kind, what, qty, back, ask in (("data_sheet", "Data sheet, High-temperature Tape 25mm", "", 20, ""), ("sample", "High-temperature Tape 25mm x 33m", "6 rolls", 12, soon(-2))):
+            sell.save_trial(*k, trial["id"], {"kind": kind, "description": what, "qty": qty, "sent_on": soon(-back), "follow_up_on": ask}, who)
+        ready = sell.create_deal(*k, {"company_name": "Gulmohar Bakers", "name": "T. Joshi", "phone": "0000000004", "source": "referral", "application": "Closing bread bags, must not smell", "product_name": "Bag Closing Tape 12mm x 65m", "qty": 6000, "uom": "ROLL", "target_price": 11, "needed_by": soon(30)}, who)
+        sent = sell.save_trial(*k, ready["id"], {"kind": "sample", "description": "Slit from the clear jumbo roll, 12mm", "qty": "20 rolls", "sent_on": soon(-15)}, who)
+        sell.save_trial(*k, ready["id"], {"result": "passed", "remarks": "No smell, holds in the freezer too"}, who, sent["trials"][0]["id"])
+        sell.update_opportunity(*k, ready["id"], {"stage": "negotiation", "probability_pct": 80}, who)
+        for name, why, value in (("Varnika Garments", "Price", 120000), ("Tejvani Movers", "Delivery too late", 260000)):
+            gone = sell.create_deal(*k, {"company_name": name, "source": "campaign", "application": "Carton sealing", "value": value}, who)
+            sell.update_opportunity(*k, gone["id"], {"stage": "lost", "lost_reason": why}, who)
 
 
 def build(db_path: str, today: Any = None, months: int = MONTHS) -> Dict[str, Any]:

@@ -1,5 +1,6 @@
 import { can, state } from "./api.js";
 import { GSTIN, STATES, stateName, whatsApp } from "./india.js";
+import { dealScreens } from "./views_deals.js";
 import { belowCost, inUse, itemLines, lineTotals, nextCode, priceList, sellingPrices, stockByStore, storeField, toLines } from "./order_lines.js";
 import { badge, button, card, changed, date, facts, figures, html, icon, money, notesLink, openForm, printLink, qty, rupees, screens, sentence, table, today } from "./ui.js";
 
@@ -264,32 +265,4 @@ async function customerScreen(view, id) {
   view.actions = { back: () => view.go(customersTab), edit: () => customerForm(view, customers, c), order: ({ id: order }) => view.jump("orders", orderScreen, order) };
 }
 
-// ── Enquiries and deals ─────────────────────────────────────────────────
-async function leadsTab(view) {
-  const [{ leads }, { pipeline }] = await Promise.all([view.get("/crm/leads"), view.get("/crm/pipeline")]);
-  const stages = Object.entries(pipeline);
-  const open = stages.filter(([s]) => !["won", "lost"].includes(s)).flatMap(([, deals]) => deals);
-  view.show(html`
-    ${card("Deals", html`<div class="board">${stages.map(([stage, deals]) => html`<section><h4>${sentence(stage)}<span>${deals.length}</span></h4>${deals.map((d) => html`<article ${write() && html`role="button" tabindex="0" data-act="deal" data-args="${JSON.stringify({ id: d.id })}"`}><b>${d.title.replace(/^Deal - /, "")}</b><span class="sub">${rupees(d.value)}, ${d.probability_pct}% likely${d.expected_close_date && html`<br>By ${date(d.expected_close_date)}`}</span></article>`)}</section>`)}</div>`,
-      { note: open.length ? `${rupees(open.reduce((s, d) => s + Number(d.value), 0))} in play` : "Turn an enquiry into a deal to see it here" })}
-    ${card("Enquiries", table([
-      ["Name", (l) => html`<b>${l.name}</b><span class="sub">${l.company_name}</span>`], ["Contact", (l) => html`${l.phone && html`<a href="tel:${l.phone}">${l.phone}</a>`}<span class="sub">${l.email}</span>`], ["Came from", (l) => sentence(l.source)],
-      ["Worth about", (l) => rupees(l.estimated_value), "num"], ["Status", (l) => badge(l.status, l.status === "converted" ? "Now a deal" : l.status)], ["", (l) => write() && l.status !== "converted" && button("Make it a deal", "convert", { id: l.id }), "do"],
-    ], leads, { search: "Find an enquiry", export: "Enquiries", empty: "No enquiries yet. Note down everyone who asks for a price." }), { actions: write() && button("New enquiry", "create", {}, "primary") })}`);
-  view.actions = {
-    deal: ({ id }) => {
-      const deal = stages.flatMap(([, deals]) => deals).find((d) => d.id === id);
-      const fields = [{ name: "stage", label: "Stage", type: "select", required: true, options: stages.map(([s]) => [s, sentence(s)]) }, { name: "value", label: "Worth ₹", type: "number" }, { name: "probability_pct", label: "Chance of winning, %", type: "number" }, { name: "expected_close_date", label: "Expected by", type: "date" }];
-      openForm({ title: deal.title.replace(/^Deal - /, ""), note: "Move it along as you talk to them.", fields, values: { ...deal, value: Number(deal.value) }, onSubmit: (d) => view.patch(`/crm/opportunities/${id}`, changed(fields, deal, d)).then(view.reload) });
-    },
-    convert: ({ id }) => view.post(`/crm/leads/${id}/convert`).then(view.reload),
-    create: () => openForm({
-      title: "New enquiry", submit: "Save enquiry",
-      fields: [{ name: "name", label: "Who asked?", required: true }, { name: "company_name", label: "Business" }, { name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" }, { name: "estimated_value", label: "Worth about ₹", type: "number" },
-        { name: "source", label: "Came from", type: "select", required: true, value: "referral", options: [["referral", "Someone referred them"], ["web", "Website"], ["email", "Email"], ["campaign", "Advert or fair"], ["manual", "Walked in or called"]] }],
-      onSubmit: (d) => view.post("/crm/leads", d).then(view.reload),
-    }),
-  };
-}
-
-export const renderSales = screens({ base: "/api/v1", tabs: [["orders", "Orders", ordersTab], ["quotes", "Quotes", quotesTab], ["deliveries", "Deliveries", deliveriesTab], ["returns", "Returns", returnsTab], ["customers", "Customers", customersTab], ["enquiries", "Enquiries and deals", leadsTab]] });
+export const renderSales = screens({ base: "/api/v1", tabs: [["orders", "Orders", ordersTab], ["quotes", "Quotes", quotesTab], ["deliveries", "Deliveries", deliveriesTab], ["returns", "Returns", returnsTab], ["customers", "Customers", customersTab], ["enquiries", "Enquiries and deals", dealScreens({ order: orderScreen, quote: quoteScreen })]] });

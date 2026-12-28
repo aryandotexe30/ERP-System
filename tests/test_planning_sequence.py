@@ -72,6 +72,16 @@ class TestSequence(unittest.TestCase):
         self.assertEqual([round(v, 3) for v in times["tape"][:2]], [1.5, 2.5])
         self.assertEqual(shop.judge(shop.best())[0], 100)  # one day late
 
+    def test_work_that_waits_for_material_does_not_hold_up_the_machine(self) -> None:
+        shop = Shop([job("a", "Clear", 400, 0, ready=3.0), job("b", "Clear", 400, 1)], coating())
+        self.assertEqual(shop.best(), {"c": ["b", "a"]})
+
+    def test_a_new_enquiry_goes_where_it_holds_up_nobody(self) -> None:
+        jobs = [job("a", "Clear", 400, 0), job("b", "Clear", 400, 1), Job("x", "clear", "c", 300, 30, "Clear"), Job("y", "clear", "c", 60, 30, "Clear"), Job("ask", "ask", after=("x", "y"), due=0, delivery=True)]
+        shop = Shop(jobs, coating())
+        self.assertEqual(sorted(shop.only_for("ask")), ["ask", "x", "y"])
+        self.assertEqual(shop.fit_in({"c": ["a", "b"]}, shop.only_for("ask"))["c"], ["y", "a", "b", "x"])  # 60 minutes fit before a on the first day, 300 would make it late
+
     def test_closed_days_two_machines_and_work_done_elsewhere(self) -> None:
         shop = Shop([job("a", "Clear", 600, 2)], coating(minutes=[480.0, 0.0, 480.0]))
         self.assertAlmostEqual(shop.run(shop.by_date())["a"][1], 2.25)  # the day off is jumped over
@@ -161,6 +171,26 @@ class TestProduction(PlanningCase):
         self.assertEqual([r["qty"] for r in runs if r["name"] == "SLOW"], [8])
         found = self.plan.production(*self.ctx)["waste"][0]
         self.assertEqual((found["name"], found["rejected"], found["start"]), ("FG", 6, 1250))
+
+    def test_a_date_for_a_quote_comes_after_the_promises_already_made(self) -> None:
+        day = lambda n: (dt.date.today() + dt.timedelta(days=n)).isoformat()  # noqa: E731
+        pack = self.app.services["po_automation"].settings(*self.ctx)["pack_days"]
+        free = self.plan.promise(*self.ctx, self.slow, 400)
+        self.assertEqual((free["ready"], free["from_stock"]), (day(0 + pack), 0))
+        self.wants(self.fg, 1400, 2)  # fills the line until the end of the third day
+        busy = self.plan.promise(*self.ctx, self.slow, 400, day(2))
+        self.assertEqual((busy["ready"], busy["in_time"]), (day(3 + pack), False))
+        self.assertIn("Line has 24 hours of other work first", busy["held_up"])
+        self.fill(self.slow, 500)
+        self.assertEqual(self.plan.promise(*self.ctx, self.slow, 400)["ready"], day(pack))
+        self.assertEqual(self.plan.promise(*self.ctx, self.raw, 1100)["ready"], day(30 + pack))  # sold as it is bought: 1,000 in the store, the rest in 30 days
+        self.assertEqual(self.plan.production(*self.ctx)["orders"][0]["rest"], 0)  # asking changes nothing
+
+    def test_small_runs_for_stock_are_put_together(self) -> None:
+        self.year(qty=30)  # 7 a week, a minute each, and a changeover of 30 minutes
+        runs = self.plan.production(*self.ctx)["machines"][0]["runs"]
+        self.assertEqual([r["name"] for r in runs], ["FG"])
+        self.assertGreater(runs[0]["qty"], 28)
 
     def test_nothing_to_make_and_a_machine_without_hours(self) -> None:
         self.assertEqual(self.plan.production(*self.ctx)["plans"], [])

@@ -50,7 +50,31 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     @router.get("/api/v1/crm/pipeline", permission="sales.read", tags=["CRM"])
     def pipeline(req: Request) -> Any:
-        return {"pipeline": svc.pipeline_kanban(req.tenant_id, _cid(req))}
+        return {"pipeline": svc.pipeline_kanban(req.tenant_id, _cid(req)), "summary": svc.deal_summary(req.tenant_id, _cid(req))}
+
+    @router.post("/api/v1/crm/opportunities", permission="sales.write", tags=["CRM"])
+    def create_deal(req: Request) -> Any:
+        return svc.create_deal(req.tenant_id, _cid(req), req.json_dict(), req.require_user()["id"])
+
+    @router.get("/api/v1/crm/opportunities/{opportunity_id}", permission="sales.read", tags=["CRM"])
+    def get_deal(req: Request) -> Any:
+        return {**svc.get_deal(req.tenant_id, _cid(req), req.path_params["opportunity_id"]), "promise": svc.deal_promise(req.tenant_id, _cid(req), req.path_params["opportunity_id"])}
+
+    @router.post("/api/v1/crm/opportunities/{opportunity_id}/trials", permission="sales.write", tags=["CRM"])
+    def add_trial(req: Request) -> Any:
+        return svc.save_trial(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
+
+    @router.post("/api/v1/crm/opportunities/{opportunity_id}/trials/{trial_id}", permission="sales.write", tags=["CRM"])
+    def trial_result(req: Request) -> Any:
+        return svc.save_trial(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"], req.path_params["trial_id"])
+
+    @router.post("/api/v1/crm/opportunities/{opportunity_id}/quote", permission="sales.write", tags=["CRM"])
+    def quote_deal(req: Request) -> Any:
+        return svc.quote_deal(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
+
+    @router.post("/api/v1/crm/opportunities/{opportunity_id}/po", permission="sales.write", tags=["CRM"])
+    def deal_po(req: Request) -> Any:
+        return svc.receive_deal_po(req.tenant_id, _cid(req), req.path_params["opportunity_id"], req.json_dict(), req.require_user()["id"])
 
     @router.patch("/api/v1/crm/opportunities/{opportunity_id}", permission="sales.write", tags=["CRM"])
     def update_opportunity(req: Request) -> Any:

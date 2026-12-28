@@ -73,6 +73,7 @@ class Shop:
             for before in j.after:
                 self.users[before].append(j.id)
         self.rank = self._ranks()
+        self._first: Dict[str, float] = {}
 
     def _ranks(self) -> Dict[str, Tuple[int, int]]:
         """For each job: the first day anything needs it, and how many steps follow it."""
@@ -176,30 +177,39 @@ class Shop:
         """What needs to be ready first is made first. The usual way, and the one others are compared with."""
         return self._grouped(1)
 
-    def _grouped(self, window: int) -> Order:
-        """Jobs needed in the same few days are run family by family. A window of one day is plain date order."""
+    def _grouped(self, window: int, waits: bool = False) -> Order:
+        """Jobs needed in the same few days are run family by family. A window of one day is plain date order.
+
+        With `waits`, a job counts from the day its material is there, so that it doesn't hold up the machine until then."""
+        day = {k: max(self.rank[k][0], int(self._earliest(k))) if waits else self.rank[k][0] for k in self.jobs}
         order: Order = defaultdict(list)
         for key in self.jobs:
             order[self.jobs[key].centre].append(key)
         for centre, keys in order.items():
             first: Dict[Tuple[int, str], int] = {}
             place = {k: n for n, k in enumerate(keys)}
-            group = {k: (self.rank[k][0] // window, self.jobs[k].family or self.jobs[k].item) for k in keys}
+            group = {k: (day[k] // window, self.jobs[k].family or self.jobs[k].item) for k in keys}
             for k in keys:
-                first[group[k]] = min(first.get(group[k], 9999), self.rank[k][0])
+                first[group[k]] = min(first.get(group[k], 9999), day[k])
             if window == 1:
-                keys.sort(key=lambda k: (self.rank[k][0], -self.rank[k][1], place[k]))
+                keys.sort(key=lambda k: (day[k], -self.rank[k][1], place[k]))
             else:
                 set_for = self.centres[centre].last[1] if centre else ""  # on equal days the family the machine is set for goes first
-                keys.sort(key=lambda k: (group[k][0], first[group[k]], group[k][1] != set_for, group[k][1], self.rank[k][0], -self.rank[k][1], place[k]))
+                keys.sort(key=lambda k: (group[k][0], first[group[k]], group[k][1] != set_for, group[k][1], day[k], -self.rank[k][1], place[k]))
         return dict(order)
+
+    def _earliest(self, key: str) -> float:
+        """The first day the material for a job, and for what it is made from, can be there."""
+        if key not in self._first:
+            self._first[key] = max([self.jobs[key].ready, *(self._earliest(b) for b in self.jobs[key].after)])
+        return self._first[key]
 
     def campaigns(self) -> Order:
         """Every family once, in one go: the fewest changeovers there can be."""
         return self._grouped(10000)
 
     def best(self) -> Order:
-        starts = [self.by_date(), *(self._grouped(w) for w in WINDOWS), self.campaigns()]
+        starts = [self._grouped(w, waits) for waits in (False, True) for w in (1, *WINDOWS, 10000)]
         judged = [(found, n) for n, o in enumerate(starts) for found in [self.judge(o)] if found is not None]
         if not judged:
             return starts[0]
@@ -250,6 +260,36 @@ class Shop:
 
     def _kind(self, key: str) -> str:
         return self.jobs[key].family or self.jobs[key].item
+
+    def only_for(self, item: str) -> List[str]:
+        """The jobs that nothing but the deliveries of this item needs, in the order they have to be done."""
+        found: Dict[str, bool] = {}
+
+        def visit(key: str) -> bool:
+            if key not in found:
+                found[key] = self.jobs[key].item == item if self.jobs[key].delivery else bool(self.users[key]) and all([visit(u) for u in self.users[key]])
+            return found[key]
+        return sorted((k for k in self.jobs if visit(k)), key=lambda k: -self.rank[k][1])
+
+    def fit_in(self, order: Order, extra: Sequence[str]) -> Order:
+        """Add jobs to a plan at the first place each of them can take without making any customer in it wait longer."""
+        out = {c: list(keys) for c, keys in order.items()}
+        for key in extra:
+            out.setdefault(self.jobs[key].centre, []).append(key)
+        base = self.judge(out)
+        for key in extra:
+            centre = self.jobs[key].centre
+            times = self.run(out)
+            if not centre or base is None or times is None:
+                continue
+            best, rest = times[key][1], [k for k in out[centre] if k != key]
+            for to in range(len(rest)):
+                trial = {**out, centre: rest[:to] + [key] + rest[to:]}
+                found, when = self.judge(trial), self.run(trial)
+                if found is not None and when is not None and found[0] <= base[0] and when[key][1] < best - EPS:
+                    out, best = trial, when[key][1]
+                    break
+        return out
 
     # ── What a plan means ──────────────────────────────────────────────────
     def describe(self, order: Order) -> Dict[str, Any]:

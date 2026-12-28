@@ -283,4 +283,38 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE sales_orders ADD COLUMN non_cancellable INTEGER NOT NULL DEFAULT 0;
         """,
     ),
+    (
+        "sales_106_deals",
+        """
+        ALTER TABLE sales_opportunities ADD COLUMN application TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_opportunities ADD COLUMN item_id TEXT;
+        ALTER TABLE sales_opportunities ADD COLUMN product_name TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_opportunities ADD COLUMN qty TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE sales_opportunities ADD COLUMN uom TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_opportunities ADD COLUMN target_price TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE sales_opportunities ADD COLUMN needed_by TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_opportunities ADD COLUMN lost_reason TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_opportunities ADD COLUMN order_id TEXT;
+        ALTER TABLE sales_opportunities ADD COLUMN closed_at TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sales_quotations ADD COLUMN opportunity_id TEXT;
+
+        CREATE TABLE IF NOT EXISTS sales_deal_trials (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            opportunity_id TEXT NOT NULL,
+            kind TEXT NOT NULL, -- sample|data_sheet|trial
+            description TEXT NOT NULL,
+            qty TEXT NOT NULL DEFAULT '',
+            sent_on TEXT NOT NULL,
+            follow_up_on TEXT NOT NULL DEFAULT '',
+            result TEXT NOT NULL DEFAULT 'waiting', -- waiting|passed|failed
+            remarks TEXT NOT NULL DEFAULT '',
+            result_on TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sales_deal_trials_opportunity ON sales_deal_trials (tenant_id, opportunity_id);
+        """,
+    ),
 ]

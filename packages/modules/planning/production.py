@@ -8,11 +8,14 @@ from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from packages.core.utils import round_qty, to_decimal
 from packages.modules.planning import chance, sequence
+from packages.modules.po_automation.planner import long_date
 from packages.modules.planning.sequence import Centre, Job, Shop
 
 DAYS = 28            # orders and expected sales this far ahead are planned
 CALENDAR = 400       # the last job may finish long after that
+WORTH_IT = 4         # a run for stock takes in the coming weeks until it lasts this many times its changeover
 OPEN = ("draft", "released", "in_progress")
+ASKED = "order:asked"
 WHOLE = ("PCS", "NOS", "ROLL", "BOX")
 SMALL = 1e-6
 NO_LOSS: Dict[str, Any] = {"rate": 0.0, "material": 1.0, "runs": 0}
@@ -106,6 +109,52 @@ class ProductionMixin:
                             "full": self._full(shop, c, keys), "runs": found.runs(shop, times, c, keys)} for c, keys in sorted(best.items(), key=lambda p: centres[p[0]].name if p[0] else "") if c]
         return {**out, "orders": orders, "buy": found.buying()}
 
+    def promise(self, tid: str, cid: str, item_id: str, qty: float, needed_by: str = "") -> Dict[str, Any]:
+        """The first honest date for something a customer asks about: after the promises you already made, with the machine time, stock and material they leave."""
+        plan = self.plan(tid, cid)
+        today = dt.date.fromisoformat(plan["today"])
+        rows = {r["id"]: r for r in [*plan["products"], *plan["materials"]]}
+        works = [w for w in self.manufacturing.list_work_orders(tid, cid) if w["status"] in OPEN]
+        facts = self.manufacturing.planning_facts(tid, cid, sorted({item_id, *(r["id"] for r in plan["products"]), *(w["item_id"] for w in works)}), weeks=1)
+        item = facts["items"][item_id]
+        if not item["has_recipe"]:
+            if item["supply_type"] != "buy":
+                return {"ok": False, "why": f"{item['name']} is made by you, but has no recipe yet. Add one under Manufacturing, and the date and cost are worked out here"}
+        losses = self.losses(tid, cid)
+        usage = self._usage(facts, losses)
+        found = _Builder(self, tid, cid, today, rows, facts, losses, usage, works, (item_id, qty)).build()
+        centres = self._centres(tid, cid, facts, today)
+        try:
+            shop = Shop(found.jobs, centres)
+            # The plan for the promises you already made comes first. What is asked about goes where it holds up nobody.
+            extra = shop.only_for(ASKED)
+            order = Shop([j for j in found.jobs if j.id not in extra], centres).best()
+        except sequence.NoTime as exc:
+            return {"ok": False, "why": str(exc)}
+        times = shop.run(shop.fit_in(order, extra)) or {}
+        parts = [j for j in shop.jobs.values() if j.delivery and j.item == ASKED]
+        ends = {j.id: times[j.id][1] for j in parts}
+        last = max(parts, key=lambda j: ends[j.id], default=None)
+        stock = found.lines[ASKED].get("stock", 0.0)
+        ready = 0 if not last else int(ends[last.id]) if not item["has_recipe"] else max(0, int(ends[last.id] - sequence.EPS))  # goods that are bought come in the morning
+        orders = self.services.get("po_automation")
+        ready += int(orders.settings(tid, cid)["pack_days"]) if orders else 0
+        while not facts["is_working"](found.iso(ready)) and ready < CALENDAR:
+            ready += 1
+        why = []
+        if last:
+            batch = found.info[last.id]["batch"]
+            material = found.material_wait(batch, times)
+            if material:
+                why.append(f"It waits for {material}")
+            centre = shop.jobs[batch].centre
+            ahead = sum(shop.jobs[k].minutes + t[2] for k, t in times.items() if shop.jobs[k].centre == centre and t[1] <= times[batch][0] + sequence.EPS and ASKED not in found.users[k]) if centre else 0.0
+            if ahead >= 60 and not material:
+                why.append(f"{centres[centre].name} has {round(ahead / 60)} hours of other work first")
+            why.append(f"The last of it is made by {long_date(found.finish_day(ends[last.id]))}")
+        day = found.iso(ready)
+        return {"ok": True, "ready": day, "from_stock": stock, "in_time": day <= needed_by if needed_by else None, "held_up": why, "unit_cost": float(item["standard_cost"])}
+
     @staticmethod
     def _full(shop: Shop, centre: str, keys: List[str]) -> float:
         """Work for the coming four weeks against the working hours in them."""
@@ -140,7 +189,7 @@ class ProductionMixin:
 class _Builder:
     """Walks down the recipes and hands out stock, open work orders and goods on the way to whoever needs them first. What is short becomes jobs."""
 
-    def __init__(self, svc: Any, tid: str, cid: str, today: dt.date, rows: Dict[str, Any], facts: Dict[str, Any], losses: Dict[str, Any], usage: Dict[str, Any], works: List[Dict[str, Any]]) -> None:
+    def __init__(self, svc: Any, tid: str, cid: str, today: dt.date, rows: Dict[str, Any], facts: Dict[str, Any], losses: Dict[str, Any], usage: Dict[str, Any], works: List[Dict[str, Any]], ask: Optional[Tuple[str, float]] = None) -> None:
         self.svc, self.tid, self.cid, self.today = svc, tid, cid, today
         self.rows, self.facts, self.items, self.losses, self.usage, self.works = rows, facts, facts["items"], losses, usage, works
         self.family = {f["item_id"]: f["family"] for f in svc.manufacturing.list_changeovers(tid, cid)["families"]}
@@ -156,6 +205,7 @@ class _Builder:
         self.users: Dict[str, Set[str]] = defaultdict(set)  # batch: what it is for
         self.bought: Dict[str, float] = defaultdict(float)
         self.count = 0
+        self.ask = ask
 
     def day(self, iso: str) -> int:
         return max(0, (dt.date.fromisoformat(iso[:10]) - self.today).days)
@@ -163,6 +213,10 @@ class _Builder:
     def build(self) -> "_Builder":
         self._work_in_hand()
         self._customers()
+        if self.ask:  # the last in line for stock and material
+            item, qty = self.ask
+            self.lines[ASKED] = {"order": "", "customer": "", "item": item, "qty": qty, "price": 0.0, "due": 0, "dated": True, "overdue": False, "firm": False}
+            self.needs[item].append(Need(DAYS, 4, qty, ASKED))
         for item in self._top_down():
             self._share_out(item)
         self.jobs = [j._replace(after=tuple(sorted(self.after[j.id])), ready=self.ready[j.id]) for j in self.jobs]
@@ -249,8 +303,8 @@ class _Builder:
             if left > SMALL:
                 short.append(n._replace(qty=left))
         while short:
-            size, group, room = 0.0, [], self._a_day(item)
-            while short and (not group or short[0].day == group[0].day) and size < room - SMALL:
+            size, group, room, least = 0.0, [], self._a_day(item), self._worth_it(item)
+            while short and (not group or short[0].day == group[0].day or (short[0].rank >= 2 and size < least)) and size < room - SMALL:
                 n = short.pop(0)
                 part = min(n.qty, room - size)
                 group.append(n._replace(qty=part))
@@ -274,6 +328,10 @@ class _Builder:
                 if left > SMALL:
                     rest.append(n._replace(qty=left))
             short = rest
+
+    def _worth_it(self, item: str) -> float:
+        """The least to make for stock in one run, so that the changeover doesn't take more time than it is worth."""
+        return max((WORTH_IT * float(s["setup_minutes"]) / float(s["run_minutes"]) for s in self.items[item]["steps"] if s["work_center_id"] and float(s["run_minutes"]) > 0), default=0.0)
 
     def _a_day(self, item: str) -> float:
         """The most that is made in one batch: a day's work on its slowest step."""
@@ -309,7 +367,8 @@ class _Builder:
         margin = max(0.0, price - self._material_cost(item))
         a_day = max((sum(x.qty for x in self.needs[item] if x.rank == 2) / DAYS), SMALL)
         job = Job(key, n.user, due=n.day, delivery=True)
-        if n.rank == 0:
+        if n.user in self.lines:
+            job = job._replace(due=self.lines[n.user]["due"])
             value = qty * price
             job = job._replace(promised=value) if self.lines[n.user]["dated"] else job._replace(at_risk=value * sequence.INTEREST / 365)
         else:  # sales of a day are at risk, and half as often when only the minimum is not there yet
@@ -348,7 +407,11 @@ class _Builder:
         row = self.rows.get(item)
         lead = math.ceil(row["supply"]["days"] if row else self.items[item]["lead_time_days"])
         for n in needs:
-            if n.user not in self.info:
+            if n.user == ASKED:  # goods that are bought and sold as they are
+                self.info[ASKED] = {"item": item, "qty": n.qty, "batch": ASKED, "for": set()}
+                self.jobs.append(Job(ASKED, ASKED, due=0, delivery=True))
+                self.lines[ASKED]["stock"] = min(max(stock, 0.0), n.qty)
+            elif n.user not in self.info:
                 continue
             left = n.qty - min(max(stock, 0.0), n.qty)
             stock = max(0.0, stock - n.qty)
@@ -436,7 +499,7 @@ class _Builder:
             busiest = max(minutes[item], key=lambda c: minutes[item][c], default="")
             per_unit = minutes[item].get(busiest, 0.0)
             margin = ln["price"] - self._material_cost(item)
-            waits = next((w for j in late for w in [self._material_wait(self.info[j.id]["batch"], times)] if w), "")
+            waits = next((w for j in late for w in [self.material_wait(self.info[j.id]["batch"], times)] if w), "")
             out.append({
                 "order": ln["order"], "customer": ln["customer"], "item": item, "product": f["name"], "uom": f["uom"], "qty": ln["qty"], "stock": ln.get("stock", 0.0), "due": self.iso(ln["due"]) if ln["dated"] else "", "overdue": ln["overdue"], "firm": ln["firm"],
                 "in_time": max(0.0, ln["qty"] - rest), "rest": rest, "ready": self.finish_day(max(ends)) if ends else self.today.isoformat(), "rest_value": rest * ln["price"], "per_hour": margin / per_unit * 60 if per_unit else None,
@@ -453,7 +516,7 @@ class _Builder:
             return 0.0
         return min(1.0, (shop.minute(job.centre, day + 1) - shop.minute(job.centre, start)) / job.minutes)
 
-    def _material_wait(self, batch: str, times: Dict[str, Any]) -> str:
+    def material_wait(self, batch: str, times: Dict[str, Any]) -> str:
         """The bought material that held up a batch or anything it is made from, if one did."""
         by_id = {j.id: j for j in self.jobs}
         key: Optional[str] = batch

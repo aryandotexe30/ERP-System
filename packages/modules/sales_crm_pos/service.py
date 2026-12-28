@@ -15,12 +15,10 @@ from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
 from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import money_float, new_id, qty_float, round_cost, round_money, round_qty, to_decimal, today_iso, utc_now_iso
+from packages.modules.sales_crm_pos.deals import DEAL_STAGES, DealsMixin
 
 
-DEAL_STAGES = ("prospecting", "qualification", "proposal", "negotiation", "won", "lost")
-
-
-class SalesCRMPOSService:
+class SalesCRMPOSService(DealsMixin):
     """CRM pipeline, Pricing, Quotations, Sales Orders, Deliveries, RMAs & Offline-First POS."""
 
     def __init__(
@@ -156,24 +154,6 @@ class SalesCRMPOSService:
         assert row is not None
         return row
 
-    def update_opportunity(self, tenant_id: str, company_id: str, opportunity_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
-        def stage(value: Any) -> str:
-            if value not in DEAL_STAGES:
-                raise ValueError(f"Unknown stage '{value}'. Use one of: {', '.join(DEAL_STAGES)}")
-            return str(value)
-
-        def chance(value: Any) -> int:
-            pct = int(value)
-            if not 0 <= pct <= 100:
-                raise ValueError("Chance of winning should be between 0 and 100")
-            return pct
-
-        changes = dict(changes)
-        if changes.get("stage") in ("won", "lost") and "probability_pct" not in changes:
-            changes["probability_pct"] = 100 if changes["stage"] == "won" else 0
-        fields = {"title": required_text("Title"), "stage": stage, "probability_pct": chance, "value": lambda v: str(round_money(v)), "expected_close_date": lambda v: text(v) or None}
-        return update_record(self.db, self.audit, "sales_opportunities", "Deal", tenant_id, company_id, opportunity_id, changes, fields, actor_id)
-
     def pipeline_kanban(self, tenant_id: str, company_id: str) -> Dict[str, List[Dict[str, Any]]]:
         board: Dict[str, List[Dict[str, Any]]] = {s: [] for s in DEAL_STAGES}
         rows = self.db.fetchall("SELECT * FROM sales_opportunities WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
@@ -308,6 +288,8 @@ class SalesCRMPOSService:
             order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id,
                                             customer_po_no=customer_po_no, customer_po_date=customer_po_date, deliver_by=deliver_by, non_cancellable=non_cancellable)
             self.db.execute("UPDATE sales_quotations SET status = 'converted', order_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], tenant_id, quotation_id))
+            if quote["opportunity_id"]:
+                self._won(tenant_id, company_id, quote["opportunity_id"], order, actor_id)
         return order
 
     # ── Sales Orders, Deliveries & RMAs ────────────────────────────────────
@@ -375,7 +357,9 @@ class SalesCRMPOSService:
                     (new_id("sol"), tenant_id, oid, p["item_id"], p["description"], str(round_qty(p["qty"])), str(p["unit_price"]), str(p["tax_rate"]), str(p["line_total"]), res_id, p["promised_date"]),
                 )
 
-        so = self.get_sales_order(tenant_id, oid)
+            so = self.get_sales_order(tenant_id, oid)
+            self._close_matching_deal(tenant_id, company_id, so, actor_id)
+
         self.events.publish(events_schema.SALES_ORDER_CONFIRMED, so, tenant_id=tenant_id)
         return so
 
