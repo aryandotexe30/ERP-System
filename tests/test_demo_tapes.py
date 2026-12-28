@@ -1,0 +1,88 @@
+"""The tape maker holds the cases a planner gets wrong. The right answers were worked out by hand and are in tools/demo_tapes.py."""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import tempfile
+import unittest
+
+from apps.api.app import ERPApplication
+from packages.core.config import AppConfig
+from tools.demo_tapes import ANSWERS, build
+
+TODAY = dt.date(2026, 12, 28)
+
+
+class DemoTapes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.path = os.path.join(cls.folder.name, "tapes.db")
+        cls.built = build(cls.path, TODAY)
+        cls.app = ERPApplication(AppConfig.from_env(db_path=cls.path))
+        company = cls.app.tenancy.ensure_default_company("default")["id"]
+        # The planner reads the clock, so it must be the day the company was built for.
+        from tools.demo_company import Clock
+        clock = Clock()
+        with clock:
+            clock.go(TODAY)
+            cls.plan = cls.app.services["planning"].plan("default", company)
+        cls.items = {r["sku"]: r for r in cls.plan["products"] + cls.plan["materials"]}
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.app.db.close()
+        cls.folder.cleanup()
+
+    def customer(self, sku, name):
+        return next(c for c in self.items[sku]["customers"] if c["name"] == name)
+
+    def test_books_and_store_agree(self) -> None:
+        self.assertTrue(self.built["balanced"])
+        self.assertAlmostEqual(float(self.built["stock_account"]), float(self.built["stock_value"]), places=2)
+        self.assertGreater(self.built["statements"]["profit_and_loss"]["net_profit"], 0)
+
+    def test_what_to_stock_and_what_to_make_to_order(self) -> None:
+        got = {True: [], False: []}
+        for r in self.plan["products"]:
+            got[r["policy"] == "stock"].append(r["sku"])
+        self.assertEqual((sorted(got[True]), got[False]), (sorted(ANSWERS["stock"]), ANSWERS["order"]))
+
+    def test_the_whole_lead_time_starts_with_the_imported_film(self) -> None:
+        self.assertEqual(self.items["FG-HTP25"]["lead_full"]["days"], ANSWERS["film_days"])
+
+    def test_a_very_large_order_stays_out_of_the_forecast(self) -> None:
+        tape, answer = self.items["FG-DST24"], ANSWERS["large_order"]
+        order = next(o for o in tape["large"] if o["left"])
+        self.assertEqual((order["qty"], order["others"], order["months"], order["firm"]), (answer["qty"], answer["others"], answer["months"], False))
+        self.assertEqual(tape["sales_next"][1], answer["others"])
+
+    def test_customers_that_stopped_grew_or_buy_in_a_season(self) -> None:
+        stopped = self.customer("FG-CLR48", ANSWERS["stopped"])
+        self.assertEqual((stopped["kind"], stopped["counted"]), ("stopped", False))
+        growing = self.customer("FG-CLR48", ANSWERS["growing"])
+        self.assertEqual(growing["direction"]["way"], "growing")
+        self.assertAlmostEqual(growing["direction"]["per_month"], 260, delta=60)  # planted: 260 rolls more every month
+        paint = self.customer("FG-MSK24", ANSWERS["seasonal"])
+        self.assertEqual(paint["kind"], "seasonal")
+        by_month = dict(zip(self.plan["coming"], paint["next"]))
+        self.assertEqual({m[-2:] for m, q in by_month.items() if q > 0}, {"08", "09", "10", "11"})
+
+    def test_a_customer_who_says_too_much_is_corrected(self) -> None:
+        name, share = ANSWERS["says_too_much"]
+        found = self.customer("FG-BRN48", name)
+        self.assertAlmostEqual(found["said_rate"]["share"], share, places=6)
+        self.assertAlmostEqual(found["next"][1], 7500 * share, places=2)
+
+    def test_agreed_weekly_deliveries_and_real_delivery_times(self) -> None:
+        self.assertEqual(self.items["PK-CORE"]["supply"]["deliveries"]["every"], 7)
+        self.assertGreaterEqual(self.items["RM-BOPP"]["supply"]["receipts"], 5)
+        self.assertAlmostEqual(self.items["RM-BOPP"]["supply"]["days"], 18, delta=2.5)
+
+    def test_it_never_writes_over_a_database(self) -> None:
+        with self.assertRaises(SystemExit):
+            build(self.path, TODAY)
+
+
+if __name__ == "__main__":
+    unittest.main()
