@@ -15,13 +15,14 @@ from packages.modules.planning import engines, history
 from packages.modules.planning.explain import ExplainMixin
 from packages.modules.planning.history import Order, by_month, month_after
 from packages.modules.planning.outlook import OutlookMixin
+from packages.modules.planning.production import NO_LOSS, ProductionMixin
 
 DEFAULTS = {"months_needed": 10, "new_customer_pct": 10, "cash_floor": 0}
 WEEKS = 13
 COUNTER = "Counter sales"
 
 
-class PlanningService(OutlookMixin, ExplainMixin):
+class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
     """What to keep in stock, how much and why. It proposes levels and changes nothing until a person applies them."""
 
     def __init__(self, services: Dict[str, Any]) -> None:
@@ -125,7 +126,7 @@ class PlanningService(OutlookMixin, ExplainMixin):
         products = {item: self._product(item, who, months, coming, settings, rules, names, said) for item, who in sold.items()}
 
         facts = self.manufacturing.planning_facts(tid, cid, sorted(products), weeks=1)
-        usage = self._usage(facts)
+        usage = self._usage(facts, self.losses(tid, cid))
         stocked = {i for i, p in products.items() if p["policy"] == "stock"}
         parts: Dict[str, List[Dict[str, Any]]] = {}
         for item in sorted(stocked):
@@ -227,15 +228,16 @@ class PlanningService(OutlookMixin, ExplainMixin):
                 "direction": engines.direction(total), "customers": customers, "pooled": statistics.fmean(small[-12:]) if small else 0.0, "large": large, "trust": trust, "demand": demand}
 
     @staticmethod
-    def _usage(facts: Dict[str, Any]) -> Dict[str, Dict[str, float]]:
-        """For each made item: how much of everything below it one unit needs. Worked out for 1,000, so that rounding does not show."""
+    def _usage(facts: Dict[str, Any], losses: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+        """For each made item: how much of everything below it one good unit needs, with what is really rejected and wasted. Worked out for 1,000, so that rounding does not show."""
         done: Dict[str, Dict[str, float]] = {}
 
         def visit(item: str) -> Dict[str, float]:
             if item not in done:
                 needs: Dict[str, float] = {}
+                real = losses.get(item, NO_LOSS)
                 for part, qty in facts["materials"](item, Decimal(1000)):
-                    each = float(qty) / 1000
+                    each = float(qty) / 1000 * real["material"] / (1 - real["rate"])
                     needs[part] = needs.get(part, 0.0) + each
                     for below, more in visit(part).items():
                         needs[below] = needs.get(below, 0.0) + each * more

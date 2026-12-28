@@ -1,5 +1,6 @@
 import { can } from "/js/api.js";
 import { badge, button, card, columnChart, confirmAction, date, empty, facts, figures, html, openForm, qty, screens, table } from "/js/ui.js";
+import { productionTab } from "./production.js";
 import { recordTab, risksTab, whatIfTab } from "./risks.js";
 
 const BASE = "/api/v1/planning";
@@ -154,6 +155,6 @@ async function itemScreen(view, id) {
 }
 
 const money = (rows) => (can("finance.read") ? rows : []);
-const tabs = () => [...money([["risks", "Risks and cash", risksTab]]), ["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["customers", "Customers", customersTab], ...money([["whatif", "What if", whatIfTab], ["record", "How often right", recordTab]])];
+const tabs = () => [...money([["risks", "Risks and cash", risksTab]]), ["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["production", "Production order", productionTab], ["customers", "Customers", customersTab], ...money([["whatif", "What if", whatIfTab], ["record", "How often right", recordTab]])];
 
 export const render = (container, ctx) => screens({ base: BASE, tabs: tabs() })(container, ctx);

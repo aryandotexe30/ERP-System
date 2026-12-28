@@ -1,0 +1,277 @@
+"""The best order to run jobs on the machines.
+
+Every job has a day it is needed and minutes of work, and a machine stands still when it changes from one product family to another.
+Running one family after another saves that time, but it makes goods early and can make others late. A plan is judged on two things,
+in this turn: how late customers' orders are (value x days), then rupees: machine time lost, interest on goods made early, and sales at risk
+when stock is filled up late. Nothing here reads a database, and the same jobs always give the same plan.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from itertools import accumulate
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+INTEREST = 0.12  # a year, as in the Profit Doctor
+TRIES = 2500     # plans looked at after the ready-made ones
+WINDOWS = (2, 3, 5, 7, 14)
+EPS = 1e-7
+
+
+class Job(NamedTuple):
+    id: str
+    item: str
+    centre: str = ""              # empty for work done elsewhere
+    minutes: float = 0.0
+    setup: float = 0.0            # when no changeover time is known
+    family: str = ""
+    after: Tuple[str, ...] = ()   # jobs that must be finished first
+    ready: float = 0.0            # day its bought material is there
+    wait: float = 0.0             # days it takes when done elsewhere
+    due: Optional[int] = None     # must be finished on this day, 0 is today
+    promised: float = 0.0         # value of the customer's order it is for
+    at_risk: float = 0.0          # rupees a day when stock is filled up late
+    worth: float = 0.0            # rupees tied up once it is finished
+    delivery: bool = False        # goods that leave the store on `due`, not work
+
+
+class Centre(NamedTuple):
+    name: str
+    units: int
+    minutes: Sequence[float]      # free minutes of one machine, day by day
+    rate: float = 0.0             # rupees a minute
+    last: Tuple[str, str] = ("", "")  # item and family that ran last
+    changes: Mapping[Tuple[str, str], float] = {}
+
+
+Order = Dict[str, List[str]]
+
+
+class NoTime(Exception):
+    """A machine has work but no working hours."""
+
+
+def change(centre: Centre, before: Tuple[str, str], job: Job) -> float:
+    """Minutes between two jobs: none for the same item or family, the entered time between families, else the usual setup."""
+    item, family = before
+    if item == job.item or (family and family == job.family):
+        return 0.0
+    return centre.changes.get((family, job.family), job.setup) if family and job.family else job.setup
+
+
+class Shop:
+    def __init__(self, jobs: Sequence[Job], centres: Mapping[str, Centre]) -> None:
+        self.jobs = {j.id: j for j in jobs}
+        self.centres = centres
+        self.sums = {}
+        for key in {j.centre for j in jobs if j.centre}:
+            self.sums[key] = [0.0, *accumulate(centres[key].minutes)]
+            if self.sums[key][-1] <= 0:
+                raise NoTime(f"{centres[key].name} has work to do but no working hours. Set its shifts under Manufacturing")
+        self.users: Dict[str, List[str]] = defaultdict(list)
+        for j in jobs:
+            for before in j.after:
+                self.users[before].append(j.id)
+        self.rank = self._ranks()
+
+    def _ranks(self) -> Dict[str, Tuple[int, int]]:
+        """For each job: the first day anything needs it, and how many steps follow it."""
+        done: Dict[str, Tuple[int, int]] = {}
+
+        def visit(key: str) -> Tuple[int, int]:
+            if key not in done:
+                later = [visit(u) for u in self.users[key]]
+                own = self.jobs[key].due
+                done[key] = (min([d for d, _ in later] + ([own] if own is not None else [])) if later or own is not None else 9999, 1 + max((n for _, n in later), default=-1))
+            return done[key]
+        for key in self.jobs:
+            visit(key)
+        return done
+
+    # ── The clock ──────────────────────────────────────────────────────────
+    def minute(self, centre: str, moment: float) -> float:
+        """Working minutes of one machine that have gone at this moment. 2.25 is a quarter through the third day."""
+        sums = self.sums[centre]
+        day = int(moment)
+        return sums[-1] if day >= len(sums) - 1 else sums[day] + (moment - day) * (sums[day + 1] - sums[day])
+
+    def _moment(self, centre: str, minute: float) -> float:
+        sums = self.sums[centre]
+        if minute >= sums[-1] - EPS:
+            return float(len(sums) - 1)
+        day = max(0, bisect_left(sums, minute - EPS) - 1)
+        free = sums[day + 1] - sums[day]
+        return day + min(1.0, max(0.0, (minute - sums[day]) / free if free else 0.0))
+
+    # ── One plan ───────────────────────────────────────────────────────────
+    def run(self, order: Order) -> Optional[Dict[str, Tuple[float, float, float, int]]]:
+        """Start, finish, changeover minutes and machine of every job. None when the order would have a job wait for one that comes after it."""
+        done: Dict[str, Tuple[float, float, float, int]] = {}
+        machines = {c: [(0.0, self.centres[c].last)] * max(1, self.centres[c].units) for c in order if c}
+        at = {c: 0 for c in order}
+        jobs, moved = self.jobs, True
+        while moved:
+            moved = False
+            for c, keys in order.items():
+                i = at[c]
+                while i < len(keys):
+                    job = jobs[keys[i]]
+                    ready = job.ready
+                    for before in job.after:
+                        if before not in done:
+                            ready = -1.0
+                            break
+                        ready = max(ready, done[before][1])
+                    if ready < 0:
+                        break
+                    if c:
+                        centre, lines = self.centres[c], machines[c]
+                        from_ = self.minute(c, ready)
+                        best = None
+                        for m, (free, last) in enumerate(lines):
+                            lost = change(centre, last, job)
+                            start = max(free + lost, from_)
+                            if best is None or start < best[0]:
+                                best = (start, lost, m)
+                        start, lost, m = best  # type: ignore[misc]
+                        end = start + job.minutes
+                        lines[m] = (end, (job.item, job.family))
+                        done[job.id] = (self._moment(c, start), self._moment(c, end), lost, m)
+                    else:
+                        done[job.id] = (ready, ready + job.wait, 0.0, 0)
+                    i += 1
+                    moved = True
+                at[c] = i
+        return done if len(done) == len(jobs) else None
+
+    def late(self, job: Job, finish: float) -> int:
+        """Whole days after the day it was needed. Finished during that day is in time."""
+        return 0 if job.due is None else max(0, int(finish - EPS) - job.due)
+
+    def needed(self, key: str, times: Mapping[str, Tuple[float, float, float, int]]) -> float:
+        job = self.jobs[key]
+        # A delivery is a job without work: the goods wait in the store until its day.
+        when = [max(times[u][0], float(self.jobs[u].due or 0)) if self.jobs[u].delivery else times[u][0] for u in self.users[key]] + ([float(job.due)] if job.due is not None else [])
+        return min(when) if when else times[key][1]
+
+    def judge(self, order: Order) -> Optional[Tuple[float, float]]:
+        """Rupee-days that customers wait too long, and what the plan costs in rupees."""
+        times = self.run(order)
+        if times is None:
+            return None
+        waits = rupees = 0.0
+        for key, (_, finish, lost, _) in times.items():
+            job = self.jobs[key]
+            days = self.late(job, finish)
+            waits += job.promised * days
+            rupees += job.at_risk * days + (lost * self.centres[job.centre].rate if lost else 0.0)
+            if job.worth:
+                early = self.needed(key, times) - finish
+                if early > 0:
+                    rupees += job.worth * early * INTEREST / 365
+        return round(waits, 2), round(rupees, 2)
+
+    # ── Looking for the best plan ──────────────────────────────────────────
+    def by_date(self) -> Order:
+        """What needs to be ready first is made first. The usual way, and the one others are compared with."""
+        return self._grouped(1)
+
+    def _grouped(self, window: int) -> Order:
+        """Jobs needed in the same few days are run family by family. A window of one day is plain date order."""
+        order: Order = defaultdict(list)
+        for key in self.jobs:
+            order[self.jobs[key].centre].append(key)
+        for centre, keys in order.items():
+            first: Dict[Tuple[int, str], int] = {}
+            place = {k: n for n, k in enumerate(keys)}
+            group = {k: (self.rank[k][0] // window, self.jobs[k].family or self.jobs[k].item) for k in keys}
+            for k in keys:
+                first[group[k]] = min(first.get(group[k], 9999), self.rank[k][0])
+            if window == 1:
+                keys.sort(key=lambda k: (self.rank[k][0], -self.rank[k][1], place[k]))
+            else:
+                set_for = self.centres[centre].last[1] if centre else ""  # on equal days the family the machine is set for goes first
+                keys.sort(key=lambda k: (group[k][0], first[group[k]], group[k][1] != set_for, group[k][1], self.rank[k][0], -self.rank[k][1], place[k]))
+        return dict(order)
+
+    def campaigns(self) -> Order:
+        """Every family once, in one go: the fewest changeovers there can be."""
+        return self._grouped(10000)
+
+    def best(self) -> Order:
+        starts = [self.by_date(), *(self._grouped(w) for w in WINDOWS), self.campaigns()]
+        judged = [(found, n) for n, o in enumerate(starts) for found in [self.judge(o)] if found is not None]
+        if not judged:
+            return starts[0]
+        found = [self._improve(starts[n], cost, TRIES // 3) for cost, n in sorted(judged)[:3]]
+        return min(found, key=lambda f: f[1])[0]
+
+    def _improve(self, order: Order, cost: Tuple[float, float], tries: int) -> Tuple[Order, Tuple[float, float]]:
+        """Move runs and single jobs, and swap jobs, for as long as that makes the plan better."""
+        better = True
+        while better and tries > 0:
+            better = False
+            for centre in sorted(c for c in order if c):
+                for step in range(len(self._pieces(order[centre])) + len(order[centre])):
+                    for keys in self._neighbours(order[centre], step):
+                        if tries <= 0:
+                            return order, cost
+                        tries -= 1
+                        trial = {**order, centre: keys}
+                        found = self.judge(trial)
+                        if found is not None and found < cost:
+                            order, cost, better = trial, found, True
+                            break
+        return order, cost
+
+    def _neighbours(self, keys: List[str], step: int) -> Iterator[List[str]]:
+        pieces = self._pieces(keys)
+        if step < len(pieces):
+            size, i = pieces[step]
+            piece, rest = keys[i:i + size], keys[:i] + keys[i + size:]
+            for to in range(len(rest) + 1):
+                if to != i:
+                    yield rest[:to] + piece + rest[to:]
+            return
+        i = step - len(pieces)
+        for k in range(i + 2, len(keys)):
+            yield [*keys[:i], keys[k], *keys[i + 1:k], keys[i], *keys[k + 1:]]
+
+    def _pieces(self, keys: List[str]) -> List[Tuple[int, int]]:
+        """What to try to move: whole runs of one family first, then single jobs."""
+        runs: List[Tuple[int, int]] = []
+        start = 0
+        for i in range(1, len(keys) + 1):
+            if i == len(keys) or self._kind(keys[i]) != self._kind(keys[start]):
+                if i - start > 1:
+                    runs.append((i - start, start))
+                start = i
+        return [*runs, *((1, i) for i in range(len(keys)))]
+
+    def _kind(self, key: str) -> str:
+        return self.jobs[key].family or self.jobs[key].item
+
+    # ── What a plan means ──────────────────────────────────────────────────
+    def describe(self, order: Order) -> Dict[str, Any]:
+        times = self.run(order)
+        cost = self.judge(order)
+        if times is None or cost is None:
+            raise ValueError("These jobs wait for each other")
+        changes: Counter = Counter()
+        lost: Dict[str, float] = defaultdict(float)
+        stock: Dict[int, float] = defaultdict(float)
+        for key, (_, finish, minutes, _) in times.items():
+            job = self.jobs[key]
+            if minutes:
+                changes[job.centre] += 1
+                lost[job.centre] += minutes
+            for day in range(int(finish - EPS), int(self.needed(key, times))):  # in the store at the end of the day and not needed yet
+                stock[day] += job.worth
+        return {"times": times, "waits": cost[0], "cost": cost[1], "changes": dict(changes), "lost": dict(lost), "early": max(stock.values(), default=0.0),
+                "lost_cost": sum(m * self.centres[c].rate for c, m in lost.items())}
+
+
+def reject_rate(good: float, rejected: float, runs: int) -> float:
+    """The share that is thrown away, from at least three runs. Never more than half, so one bad entry can't double a plan."""
+    made = good + rejected
+    return min(0.5, rejected / made) if runs >= 3 and made > 0 else 0.0

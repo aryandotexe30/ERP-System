@@ -22,8 +22,10 @@ MONTHS = 26
 FILM_DAYS = 180
 
 ANSWERS = {
-    "stock": ["FG-CLR48", "FG-BRN48", "FG-CLR72", "FG-MSK24", "FG-DST24"],
-    "order": ["FG-HTP25"],                      # bought in 3 of the last 12 months
+    "stock": ["FG-CLR48", "FG-BRN48", "FG-CLR72", "FG-MSK24", "FG-DST24", "FG-CLR24"],
+    "order": ["FG-HTP25", "FG-BRN72"],          # bought in 3 and in 6 of the last 12 months
+    "became_stock": "FG-CLR24",                 # every third month at first, every month for the last 14
+    "became_order": "FG-BRN72",                 # every month for the first year, then every second month
     "film_days": FILM_DAYS + 4 + 3,             # imported film, coating, slitting
     "large_order": {"qty": 2000, "others": 100, "months": 20},  # everyone else buys 100 a month
     "stopped": "Devanti Traders",               # nothing for four months after buying every month
@@ -49,12 +51,14 @@ ITEMS = [  # code, name, group, unit, HSN, cost, price, sold
     ("JR-DST", "Jumbo Roll, Double-sided", "Jumbo rolls", "SQM", "4811", 0, 0), ("JR-HTP", "Jumbo Roll, High-temperature", "Jumbo rolls", "SQM", "3919", 0, 0),
     ("FG-CLR48", "Clear Packing Tape 48mm x 65m", "Tapes", "ROLL", "3919", 0, 38), ("FG-BRN48", "Brown Packing Tape 48mm x 65m", "Tapes", "ROLL", "3919", 0, 40), ("FG-CLR72", "Clear Packing Tape 72mm x 65m", "Tapes", "ROLL", "3919", 0, 58),
     ("FG-MSK24", "Masking Tape 24mm x 20m", "Tapes", "ROLL", "4811", 0, 15), ("FG-DST24", "Double-sided Tape 24mm x 25m", "Tapes", "ROLL", "4811", 0, 28), ("FG-HTP25", "High-temperature Tape 25mm x 33m", "Tapes", "ROLL", "3919", 0, 165),
+    ("FG-CLR24", "Clear Tape 24mm x 65m", "Tapes", "ROLL", "3919", 0, 21), ("FG-BRN72", "Brown Packing Tape 72mm x 65m", "Tapes", "ROLL", "3919", 0, 61),
 ]
 COATING = {  # jumbo: family, and kilograms for a square metre
     "JR-CLR": ("Clear", {"RM-BOPP": 0.021, "RM-ACR": 0.04}), "JR-BRN": ("Brown", {"RM-BOPP": 0.021, "RM-ACR": 0.04, "RM-PIG": 0.001}), "JR-MSK": ("Masking", {"RM-CREPE": 0.035, "RM-RUB": 0.03}),
     "JR-DST": ("Double-sided", {"RM-TISSUE": 0.06, "RM-ACR": 0.08}), "JR-HTP": ("High-temperature", {"RM-PET": 0.035, "RM-SIL": 0.03}),
 }
-SLITTING = {"FG-CLR48": ("JR-CLR", 3.12), "FG-BRN48": ("JR-BRN", 3.12), "FG-CLR72": ("JR-CLR", 4.68), "FG-MSK24": ("JR-MSK", 0.48), "FG-DST24": ("JR-DST", 0.6), "FG-HTP25": ("JR-HTP", 0.825)}
+SLITTING = {"FG-CLR48": ("JR-CLR", 3.12), "FG-BRN48": ("JR-BRN", 3.12), "FG-CLR72": ("JR-CLR", 4.68), "FG-MSK24": ("JR-MSK", 0.48), "FG-DST24": ("JR-DST", 0.6), "FG-HTP25": ("JR-HTP", 0.825),
+            "FG-CLR24": ("JR-CLR", 1.56), "FG-BRN72": ("JR-BRN", 4.68)}
 SUPPLIERS = {  # key: name, state, town, days to pay, advance %, days to come, what they sell
     "film": ("Filmora Polyfilms", "24", "Halol, Gujarat", 30, 0, 18, ("RM-BOPP",)), "glue": ("Chipkavan Adhesives", "27", "Tarapur, Palghar", 30, 0, 9, ("RM-ACR", "RM-RUB", "RM-PIG")),
     "paper": ("Kagazvan Speciality Papers", "33", "Erode, Tamil Nadu", 45, 0, 40, ("RM-CREPE", "RM-TISSUE")), "import": ("Polyestar Imports", "27", "Nhava Sheva", 0, 50, FILM_DAYS, ("RM-PET",)),
@@ -78,6 +82,10 @@ def wanted(rng: Any, n: int, month: int, left: int) -> List[Tuple[str, str, int]
         rows.append(("gone", "FG-CLR48", about(2100)))
     if left < 2:
         rows.append(("new", "FG-CLR48", about(600)))
+    if left < 14 or left % 3 == 0:
+        rows.append(("shops", "FG-CLR24", 480))
+    if left >= 14 or left % 2 == 0:
+        rows.append(("carton", "FG-BRN72", 360))
     if left in (10, 6, 1, 14, 19):
         rows.append(("circuit", "FG-HTP25", about(40, 0.3)))
     if left == 15:
@@ -289,6 +297,8 @@ class Tapes(Demo):
         self.order("circuit", "FG-HTP25", 250, deliver_by=soon(200), customer_po_no="CE-5518", non_cancellable=True)  # agreed before the film is ordered
         self.order("mart", "FG-CLR48", 7000, deliver_by=soon(6))
         self.order("carton", "FG-CLR48", 3600, deliver_by=soon(9))
+        for days, buyer, sku, qty in ((2, "carton", "FG-BRN72", 400), (3, "mart", "FG-CLR72", 700), (3, "auto", "FG-MSK24", 2600), (4, "carton", "FG-BRN72", 350), (5, "mart", "FG-CLR72", 600), (7, "carton", "FG-BRN72", 400), (8, "mart", "FG-CLR72", 500)):
+            self.order(buyer, sku, qty, deliver_by=soon(days))  # small ones that make the coating line go to and fro when they are made by date
         cores = self.proc.create_po(*k, self.vendors["core"]["id"], [{"item_id": self.items["PK-CORE"], "description": "Paper Core 3 inch", "qty": 110000, "unit_cost": 1.55, "tax_rate": 18}], actor_id=who)
         self.proc.plan_deliveries(*k, cores["id"], {"first_date": soon(4), "every": "week", "times": 10}, who)
         planner = self.app.services["planning"]
@@ -296,7 +306,7 @@ class Tapes(Demo):
             month = (today.replace(day=1) - dt.timedelta(days=30 * back - 14)).strftime("%Y-%m")
             planner.save_customer_forecast(*k, {"customer_id": self.buyers["carton"]["id"], "item_id": self.items["FG-BRN48"], "month": month, "qty": 6000}, who)
         planner.save_customer_forecast(*k, {"customer_id": self.buyers["carton"]["id"], "item_id": self.items["FG-BRN48"], "month": today.strftime("%Y-%m"), "months": 3, "qty": 7500}, who)
-        self.fin.post_journal_entry(*k, [{"account_code": "1400", "debit": 11400000, "credit": 0}, {"account_code": "1010", "debit": 0, "credit": 11400000}], description="Second coating line, paid in full", ref_type="asset", actor_id=who)  # cash is tight from here
+        self.fin.post_journal_entry(*k, [{"account_code": "1400", "debit": 11200000, "credit": 0}, {"account_code": "1010", "debit": 0, "credit": 11200000}], description="Second coating line, paid in full", ref_type="asset", actor_id=who)  # cash is tight from here
         fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, who))]
         self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({', '.join('?' for _ in fresh) or 'NULL'})", (self.tid, *fresh))
         for name, firm, value, stage in (("R. Kadam", "Sagvani Logistics", 480000, "proposal"), ("S. Iyer", "Phoolmati Gift Boxes", 90000, "qualification"), ("M. Thakur", "Ekdara Solar Panels", 650000, "negotiation")):

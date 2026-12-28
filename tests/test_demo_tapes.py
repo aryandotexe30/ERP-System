@@ -28,6 +28,7 @@ class DemoTapes(unittest.TestCase):
             clock.go(TODAY)
             planner = cls.app.services["planning"]
             cls.plan, cls.look, cls.record = planner.plan("default", company), planner.outlook("default", company), planner.record("default", company)
+            cls.work = planner.production("default", company)
         cls.items = {r["sku"]: r for r in cls.plan["products"] + cls.plan["materials"]}
 
     @classmethod
@@ -47,7 +48,7 @@ class DemoTapes(unittest.TestCase):
         got = {True: [], False: []}
         for r in self.plan["products"]:
             got[r["policy"] == "stock"].append(r["sku"])
-        self.assertEqual((sorted(got[True]), got[False]), (sorted(ANSWERS["stock"]), ANSWERS["order"]))
+        self.assertEqual((sorted(got[True]), sorted(got[False])), (sorted(ANSWERS["stock"]), sorted(ANSWERS["order"])))
 
     def test_the_whole_lead_time_starts_with_the_imported_film(self) -> None:
         self.assertEqual(self.items["FG-HTP25"]["lead_full"]["days"], ANSWERS["film_days"])
@@ -93,8 +94,19 @@ class DemoTapes(unittest.TestCase):
 
     def test_old_predictions_hold_up(self) -> None:
         self.assertLess(self.record["demand"]["miss"], self.record["demand"]["plain"])
+        self.assertGreater(self.record["switches"]["right"], self.record["switches"]["plain"])  # two products really changed over
         for part in ("collections", "deliveries"):
             self.assertGreaterEqual(self.record[part]["inside"] / self.record[part]["tests"], 0.65)
+
+    def test_small_orders_are_grouped_and_kept_and_the_huge_one_is_split(self) -> None:
+        best, dates, _ = self.work["plans"]
+        self.assertLess(best["changeovers"], dates["changeovers"])
+        self.assertLessEqual(best["late_value"] * best["late_days"], dates["late_value"] * dates["late_days"])
+        late = [o for o in self.work["orders"] if o["rest"]]
+        self.assertEqual([(o["product"], o["qty"]) for o in late], [("Brown Packing Tape 48mm x 65m", 50000)])
+        self.assertEqual(len(self.work["orders"]), 10)
+        # By hand: ten working days of 408 minutes are 4,080. Less about 550 for what goes first, 0.15 minutes a roll gives 23,500, and some are in the store.
+        self.assertAlmostEqual(late[0]["in_time"] - late[0]["stock"], 23500, delta=1500)
 
     def test_it_never_writes_over_a_database(self) -> None:
         with self.assertRaises(SystemExit):

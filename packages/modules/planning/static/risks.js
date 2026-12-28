@@ -87,7 +87,7 @@ export async function risksTab(view) {
     ${card("Stock or order, three months from now", table([
       ["Product", (s) => s.name], ["By the figures today", (s) => (s.now === "stock" ? "Keep in stock" : "Make to order")], ["Sold in", (s) => `${s.sold} of 12 months`, "num"], ["Chance that this changes", (s) => red(percent(s.chance), s.chance >= 0.2), "num"],
     ], r.switches, "At least 12 months of sales are needed to predict this."))}
-    ${card("Cash in figures", table([["Week from", (w) => date(w.start)], ["Bad case", (w) => red(rupees(w.low), w.low < r.floor), "num"], ["Most likely", (w) => red(rupees(w.middle), w.middle < r.floor), "num"], ["Good case", (w) => rupees(w.high), "num"]], r.weeks, { export: "Expected cash" }))}`);
+    ${card("Cash in figures", table([["Week from", (w) => date(w.start)], ["Bad case", (w) => red(rupees(w.low), w.low < r.floor), "num"], ["Most likely", (w) => red(rupees(w.middle), w.middle < r.floor), "num"], ["Good case", (w) => rupees(w.high), "num"]], r.weeks, { export: "Expected cash" }), { note: "Each week on its own. The low point can come in a different week, so “Lowest in 13 weeks” at the top is lower than any week here" })}`);
   view.actions = {
     ask: () => ask(view, tried),
     try: ({ i }) => { start = tried[i].values; view.jump("whatif"); },
@@ -98,6 +98,13 @@ export async function risksTab(view) {
 // ── What if ─────────────────────────────────────────────────────────────
 let start = {};
 const READY = [["Everyone pays 30 days later", { late_days: 30 }], ["Sales fall by a fifth", { sales: -20 }], ["Sales grow by a third", { sales: 33 }], ["Material costs 10% more", { costs: 10 }], ["Suppliers are 3 weeks late", { wait_days: 21 }], ["Machines stand still for 2 weeks", { down_weeks: 2 }]];
+
+/** The difference between the two figures as they are shown, so that the row adds up. */
+function difference([, key], { now, then }) {
+  const share = key === "below";
+  const d = share ? Math.round(then[key] * 100) - Math.round(now[key] * 100) : Math.round(then[key]) - Math.round(now[key]);
+  return d === 0 ? "None" : `${d > 0 ? "+" : "−"}${share ? `${Math.abs(d)} points` : rupees(Math.abs(d))}`;
+}
 
 export async function whatIfTab(view) {
   const { choices } = await view.get("/outlook");
@@ -128,7 +135,7 @@ export async function whatIfTab(view) {
     const lines = [["Lowest cash, most likely", "lowest", rupees, 1], ["Lowest cash, bad case", "lowest_bad", rupees, 1], ["Chance of falling below your limit", "below", percent, -1], ["Cash after 13 weeks", "cash_end", rupees, 1], ["Customers pay in 30 days", "received_30", rupees, 1], ["Sales sent out", "sales", rupees, 1], ["Sales that would go out late", "late", rupees, -1]];
     box.innerHTML = card("The next 13 weeks", html`${table([
       ["", (l) => l[0]], ["As it is", (l) => l[2](r.now[l[1]]), "num"], ["With your change", (l) => red(l[2](r.then[l[1]]), (r.then[l[1]] - r.now[l[1]]) * l[3] < 0), "num"],
-      ["Difference", (l) => { const d = r.then[l[1]] - r.now[l[1]]; return d === 0 ? "None" : l[1] === "below" ? `${d > 0 ? "+" : "-"}${Math.round(Math.abs(d) * 100)} points` : `${d > 0 ? "+" : "-"}${rupees(Math.abs(d))}`; }, "num"],
+      ["Difference", (l) => difference(l, r), "num"],
     ], lines, "")}${r.then.short.length > 0 && html`<h4>Material that would run out</h4>${barChart(r.then.short.slice(0, 6).map((s) => ({ label: s.name, value: s.chance, late: s.chance >= 0.2 })), percent)}`}`);
     box.scrollIntoView({ block: "nearest" });
   };
@@ -152,7 +159,7 @@ export async function recordTab(view) {
     ${figures([
       ["Sales forecast is off by", r.demand.miss === null ? "–" : percent(r.demand.miss), r.demand.miss === null ? none : `${beats(r.demand)}, which is off by ${percent(r.demand.plain)}`, r.demand.miss !== null && r.demand.miss >= r.demand.plain],
       ["Customer payments inside the range", c.tests ? holds(c) : "–", c.tests ? `The middle was off by ${percent(c.miss)}` : none], ["Deliveries inside the range", r.deliveries.tests ? holds(r.deliveries) : "–", r.deliveries.tests ? "8 in 10 are expected" : none],
-      ["Stock or order, 3 months ahead", r.switches.tests ? `${r.switches.right} of ${r.switches.tests}` : "–", r.switches.tests ? `Assuming no change gets ${r.switches.plain} right` : none],
+      ["Stock or order, 3 months ahead", r.switches.tests ? `${r.switches.right} of ${r.switches.tests}` : "–", r.switches.tests ? `${r.switches.right > r.switches.plain ? "Better than" : "No better than"} assuming no change, which gets ${r.switches.plain} right` : none, r.switches.tests > 0 && r.switches.right <= r.switches.plain],
     ])}
     ${card("Money from customers: predicted and real", c.rows.length ? table([
       ["30 days from", (w) => date(w.start)], ["Predicted range", (w) => `${rupees(w.low)} to ${rupees(w.high)}`, "num"], ["Most likely", (w) => rupees(w.middle), "num"], ["Really came", (w) => rupees(w.real), "num"], ["", (w) => (w.real >= w.low && w.real <= w.high ? badge("ok", "Inside") : badge("low", "Outside"))],

@@ -22,6 +22,8 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
         router.add("POST", BASE + path, lambda req: fn(req.tenant_id, company(req), req.json_dict(), req.require_user()["id"]), permission="manufacturing.write", tags=["Planning"])
 
     router.add("GET", BASE + "/plan", lambda req: svc.plan(req.tenant_id, company(req)), permission="manufacturing.read", tags=["Planning"])
+    router.add("GET", BASE + "/production", lambda req: svc.production(req.tenant_id, company(req)), permission="manufacturing.read", tags=["Planning"])
+
     def see(path: str, fn: Callable[..., Any]) -> None:
         """Cash and what customers owe are for people who may see the accounts."""
         router.add("GET", BASE + path, fn, permission="finance.read", tags=["Planning"])

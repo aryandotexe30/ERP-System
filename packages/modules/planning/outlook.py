@@ -103,7 +103,7 @@ class OutlookMixin:
         # Products, with everything below them turned into bought materials and minutes of work.
         rows = {r["id"]: r for r in plan["products"]}
         facts = self.manufacturing.planning_facts(tid, cid, sorted(rows), weeks=1)
-        items, usage = facts["items"], self._usage(facts)
+        items, usage = facts["items"], self._usage(facts, self.losses(tid, cid))
         stock = {i["id"]: i for i in self.inventory.list_items(tid, cid)}
         lines = self.db.fetchall("SELECT o.id, o.order_no, o.customer_id, o.status, o.order_date, o.non_cancellable, l.item_id, l.qty, l.delivered_qty, l.unit_price, l.promised_date FROM sales_orders o JOIN sales_order_lines l ON l.tenant_id = o.tenant_id AND l.order_id = o.id "
                                  "WHERE o.tenant_id = ? AND o.company_id = ? ORDER BY o.order_date, o.order_no", (tid, cid))
