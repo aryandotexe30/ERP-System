@@ -79,17 +79,29 @@ class ProcurementService(PurchaseRequestsMixin):
         payment_terms_days: int = 30,
         address: str = "",
         state_code: str = "",
+        advance_pct: Any = 0,
     ) -> Dict[str, Any]:
         vid = new_id("vnd")
+        advance = self._share(advance_pct)
         ensure_unique(self.db, "proc_vendors", "Supplier", tenant_id, company_id, "code", code.upper().strip())
         self.db.execute(
-            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address, state_code, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address.strip(), state_code or gstin_tax_id[:2], utc_now_iso()),
+            "INSERT INTO proc_vendors (id, tenant_id, company_id, code, name, email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address, state_code, advance_pct, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (vid, tenant_id, company_id, code.upper().strip(), name.strip(), email, phone, gstin_tax_id, msme_reg_no, payment_terms_days, address.strip(), state_code or gstin_tax_id[:2], advance, utc_now_iso()),
         )
         row = self.db.fetchone("SELECT * FROM proc_vendors WHERE id = ?", (vid,))
         assert row is not None
         return row
+
+    @staticmethod
+    def _share(value: Any) -> str:
+        try:
+            share = to_decimal(value or 0)
+        except ArithmeticError:
+            raise ValueError("Enter the advance as a percentage") from None
+        if not 0 <= share <= 100:
+            raise ValueError("The advance must be between 0 and 100%")
+        return str(share)
 
     def list_vendors(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         return self.db.fetchall("SELECT * FROM proc_vendors WHERE tenant_id = ? AND company_id = ? ORDER BY name ASC", (tenant_id, company_id))
@@ -100,6 +112,7 @@ class ProcurementService(PurchaseRequestsMixin):
             "name": required_text("Name"),
             "payment_terms_days": int,
             "is_active": flag,
+            "advance_pct": self._share,
             **{f: text for f in ("email", "phone", "gstin_tax_id", "msme_reg_no", "address", "state_code")},
         }
         return update_record(self.db, self.audit, "proc_vendors", "Supplier", tenant_id, company_id, vendor_id, changes, fields, actor_id, unique="code")
@@ -362,7 +375,56 @@ class ProcurementService(PurchaseRequestsMixin):
         rows = self.db.fetchall("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
         for r in rows:
             r["lines"] = self.db.fetchall("SELECT * FROM proc_po_lines WHERE tenant_id = ? AND po_id = ?", (tenant_id, r["id"]))
+        calls: Dict[str, List[Dict[str, Any]]] = {}
+        for call in self.db.fetchall("SELECT c.po_line_id, c.due_date, c.qty FROM proc_po_calls c JOIN proc_purchase_orders p ON p.tenant_id = c.tenant_id AND p.id = c.po_id WHERE c.tenant_id = ? AND p.company_id = ? ORDER BY c.due_date", (tenant_id, company_id)):
+            calls.setdefault(call["po_line_id"], []).append(call)
+        for r in rows:
+            for ln in r["lines"]:
+                came = to_decimal(ln["received_qty"])  # what has come counts towards the earliest deliveries
+                ln["deliveries"] = []
+                for call in calls.get(ln["id"], []):
+                    used = min(came, to_decimal(call["qty"]))
+                    came -= used
+                    ln["deliveries"].append({"due_date": call["due_date"], "qty": call["qty"], "left": str(to_decimal(call["qty"]) - used)})
         return rows
+
+    def plan_deliveries(self, tenant_id: str, company_id: str, po_id: str, data: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        """Split an order into equal deliveries, a day, a week or a month apart, so that less has to be kept in the store."""
+        try:
+            first, times = dt.date.fromisoformat(str(data.get("first_date") or "")), int(data.get("times") or 0)
+        except ValueError:
+            raise ValueError("Enter the first delivery date and the number of deliveries") from None
+        gap = {"day": 1, "week": 7, "month": 30}.get(str(data.get("every") or "week"))
+        if gap is None:
+            raise ValueError("Deliveries can come every day, week or month")
+        if not 1 <= times <= 366:
+            raise ValueError("The number of deliveries must be from 1 to 366")
+        with self.db.transaction(tenant_id):
+            po = next((p for p in self.list_pos(tenant_id, company_id) if p["id"] == po_id), None)
+            if not po:
+                raise KeyError("Purchase order not found")
+            if po["status"] not in ("draft", "pending_approval", "approved", "partial_received"):
+                raise ValueError(f"{po['po_no']} has nothing left to come")
+            if first.isoformat() < po["order_date"]:
+                raise ValueError("The first delivery can't be before the order")
+            self.db.execute("DELETE FROM proc_po_calls WHERE tenant_id = ? AND po_id = ?", (tenant_id, po_id))
+            for ln in po["lines"]:
+                came = to_decimal(ln["received_qty"])
+                rest = to_decimal(ln["qty"]) - came
+                if rest <= 0:
+                    continue
+                each = round_qty(rest / times)
+                for n in range(times):
+                    qty = each if n < times - 1 else rest - each * (times - 1)
+                    if n == 0:
+                        qty += came  # so that the deliveries add up to the order
+                    if qty > 0:
+                        self.db.execute("INSERT INTO proc_po_calls (id, tenant_id, po_id, po_line_id, due_date, qty) VALUES (?, ?, ?, ?, ?, ?)",
+                                        (new_id("poc"), tenant_id, po_id, ln["id"], (first + dt.timedelta(days=gap * n)).isoformat(), str(qty)))
+            last = (first + dt.timedelta(days=gap * (times - 1))).isoformat()
+            self.db.execute("UPDATE proc_purchase_orders SET expected_date = ? WHERE tenant_id = ? AND id = ?", (last, tenant_id, po_id))
+            self.audit.log(tenant_id, actor_id, "procurement.deliveries_planned", "purchase_order", po_id, new_values={"first_date": first.isoformat(), "every": data.get("every") or "week", "times": times})
+        return next(p for p in self.list_pos(tenant_id, company_id) if p["id"] == po_id)
 
     def receive_grn(
         self,

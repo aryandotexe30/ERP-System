@@ -176,13 +176,20 @@ const billsOrNull = async (view) => (can("finance.read") ? (await view.api("/api
 async function orderScreen(view, id) {
   const [{ purchase_orders: orders }, { grns }, bills] = await Promise.all([view.get("/purchase-orders"), view.get("/grns"), billsOrNull(view)]);
   const p = orders.find((o) => o.id === id);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${notesLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${p.po_no} · ${p.vendor_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("purchase_order", id)}${notesLink("purchase_order", id)}${write() && p.status !== "cancelled" && !p.lines.some((l) => Number(l.received_qty) > 0) && button("Cancel order", "cancel")}${write() && p.lines.some((l) => left(l) > 0) && !["cancelled", "rejected"].includes(p.status) && button("Split deliveries", "split")}${write() && canReceive(p) && button("Receive goods", "receive", {}, "primary")}</div></div>
       ${facts([["Status", poBadge(p)], ["Ordered", date(p.order_date)], ["Expected", date(p.expected_date)], ["Before GST", money(p.subtotal)], ["GST", money(p.tax_total)], ["Total", money(p.grand_total)]])}
       ${p.status === "pending_approval" && html`<div class="note">This order must be approved before goods can be received.${can("approvals.write") && can("core.admin") && html` <a href="#/admin/approvals">Open approvals</a>`}</div>`}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Received", (l) => qty(l.received_qty), "num"], ["Still to come", (l) => (left(l) ? html`<b>${qty(left(l))}</b>` : "–"), "num"], ["Cost each", (l) => money(l.unit_cost), "num"], ["Total with GST", (l) => money(l.line_total), "num"]], p.lines)}</section>
+    ${p.lines.some((l) => l.deliveries.length) && card("Deliveries planned", table([["Due", (c) => date(c.due_date)], ["Item", (c) => c.item], ["Quantity", (c) => qty(c.qty), "num"], ["Still to come", (c) => (Number(c.left) ? html`<b>${qty(c.left)}</b>` : "–"), "num"]],
+      p.lines.flatMap((l) => l.deliveries.map((c) => ({ ...c, item: l.description }))).sort((a, b) => a.due_date.localeCompare(b.due_date))), { note: "Planning counts each delivery on its own day" })}
     ${card("Goods received", receiptsTable(grns.filter((g) => g.po_id === id), bills, orders))}`);
   view.actions = {
-    back: () => view.go(ordersTab), receive: () => receiveForm(view, p), ...receiptActions(view, grns, orders),
+    back: () => view.go(ordersTab), receive: () => receiveForm(view, p),
+    split: () => openForm({
+      title: `Split ${p.po_no} into deliveries`, submit: "Save deliveries", note: "What is still to come is shared equally over the deliveries. Agree the dates with the supplier.",
+      fields: [{ name: "times", label: "Number of deliveries", type: "number", required: true, value: 4 }, { name: "every", label: "One every", type: "select", required: true, value: "week", options: [["day", "Day"], ["week", "Week"], ["month", "Month"]] }, { name: "first_date", label: "First delivery", type: "date", required: true, value: p.expected_date }],
+      onSubmit: async (d) => { await view.post(`/purchase-orders/${id}/deliveries`, d); view.toast("Deliveries saved"); view.reload(); },
+    }), ...receiptActions(view, grns, orders),
     cancel: () => openForm({
       title: `Cancel ${p.po_no}?`, note: "Tell the supplier yourself. This can't be undone.", submit: "Cancel the order", fields: [{ name: "reason", label: "Reason", wide: true, required: true }],
       onSubmit: async (d) => { await view.post(`/purchase-orders/${id}/cancel`, d); view.toast(`${p.po_no} cancelled`); view.reload(); },
@@ -207,7 +214,7 @@ async function returnsTab(view) {
 /** Add a supplier, or change the one given. */
 function supplierForm(view, vendors, vendor) {
   const fields = [{ name: "name", label: "Business name", required: true, wide: true }, { name: "code", label: "Code", required: true, value: nextCode("VND", vendors) }, { name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" },
-      { name: "gstin_tax_id", label: "GSTIN", ...GSTIN }, { name: "msme_reg_no", label: "Udyam number", placeholder: "UDYAM-MH-01-0012345" }, { name: "payment_terms_days", label: "Days to pay", type: "number", value: 30 },
+      { name: "gstin_tax_id", label: "GSTIN", ...GSTIN }, { name: "msme_reg_no", label: "Udyam number", placeholder: "UDYAM-MH-01-0012345" }, { name: "payment_terms_days", label: "Days to pay", type: "number", value: 30 }, { name: "advance_pct", label: "Advance they want, % of the order", type: "number", value: 0 },
     { name: "state_code", label: "State", type: "select", blank: "From their GSTIN", options: STATES }, { name: "address", label: "Address", type: "textarea", wide: true, help: "Prints on purchase orders" }, ...(vendor ? [{ name: "is_active", label: "Active. Untick to stop buying from them", type: "checkbox" }] : [])];
   return openForm({
     title: vendor ? `Change ${vendor.name}` : "New supplier", submit: vendor ? "Save changes" : "Add supplier", fields, values: vendor ? { ...vendor, is_active: Number(vendor.is_active) } : {},
@@ -226,7 +233,7 @@ async function suppliersTab(view) {
   const { vendors } = await view.get("/vendors");
   view.show(card("Suppliers", table([
     ["Supplier", (v) => html`<b>${v.name}</b><span class="sub">${v.code}</span>${!Number(v.is_active) && badge("inactive", "Not active")}`], ["Contact", (v) => html`${v.phone && html`<a href="tel:${v.phone}">${v.phone}</a>`}${v.email && html`<span class="sub">${v.email}</span>`}`],
-    ["GSTIN", (v) => html`${v.gstin_tax_id || "–"}${v.msme_reg_no && html`<span class="sub">${v.msme_reg_no}</span>`}`], ["Days to pay", (v) => v.payment_terms_days, "num"], ["On time", (v) => `${qty(v.on_time_rate)}%`, "num"], ["Good quality", (v) => `${qty(v.quality_score)}%`, "num"],
+    ["GSTIN", (v) => html`${v.gstin_tax_id || "–"}${v.msme_reg_no && html`<span class="sub">${v.msme_reg_no}</span>`}`], ["Days to pay", (v) => html`${v.payment_terms_days}${Number(v.advance_pct) > 0 && html`<span class="sub">${qty(v.advance_pct)}% advance</span>`}`, "num"], ["On time", (v) => `${qty(v.on_time_rate)}%`, "num"], ["Good quality", (v) => `${qty(v.quality_score)}%`, "num"],
     ["", (v) => write() && button("Change", "edit", { id: v.id }), "do"],
   ], vendors, { search: "Find a supplier", export: "Suppliers", empty: "No suppliers yet." }), { actions: html`${can("finance.read") && html`<a class="btn sm" href="#/module/reports/statements?side=vendor">Statements</a>`}${write() && button("New supplier", "create", {}, "primary")}` }));
   view.actions = { create: () => supplierForm(view, vendors), edit: ({ id }) => supplierForm(view, vendors, vendors.find((v) => v.id === id)) };

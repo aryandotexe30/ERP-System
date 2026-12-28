@@ -26,7 +26,7 @@ def add_days(day: str, days: int) -> str:
 class PlanningMixin(ManufacturingBase):
     """Demand forecast, master production schedule, material requirements and capacity planning.
 
-    Sales orders carry no delivery date, so an open one counts as needed today and uses up the forecast.
+    An open sales order is needed on its promised day, or today when it has none, and uses up the forecast around that day.
     """
 
     # ── Planning rules per item ────────────────────────────────────────────
@@ -74,6 +74,35 @@ class PlanningMixin(ManufacturingBase):
             return short
         need = max(short, to_decimal(params["min_lot"])) if params["lot_policy"] == "min_multiple" else short
         return (need / size).to_integral_value(ROUND_CEILING) * size if size > 0 else need
+
+    # ── Product families ───────────────────────────────────────────────────
+    def set_family(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
+        """Items of one family run after each other without a changeover. An empty name takes the item out."""
+        required(data, "item_id")
+        family = str(data.get("family") or "").strip()[:60]
+        with self.db.transaction(tid):
+            item = self._item(tid, cid, data["item_id"])
+            self.db.execute("DELETE FROM mfg_families WHERE tenant_id = ? AND company_id = ? AND item_id = ?", (tid, cid, item["id"]))
+            if family:
+                self._insert("mfg_families", {"tenant_id": tid, "company_id": cid, "item_id": item["id"], "family": family})
+            self._log(tid, actor, "family_set", "inv_item", item["id"], {"family": family})
+        return {"item_id": item["id"], "family": family}
+
+    def set_changeover(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
+        """Minutes a work centre stands still between two families."""
+        required(data, "work_center_id", "from_family", "to_family")
+        row = {"tenant_id": tid, "company_id": cid, "work_center_id": self._get("mfg_work_centers", tid, data["work_center_id"], "Work center", cid)["id"],
+               "from_family": str(data["from_family"]).strip(), "to_family": str(data["to_family"]).strip(), "minutes": number(data.get("minutes", 0), "minutes")}
+        with self.db.transaction(tid):
+            self.db.execute("DELETE FROM mfg_changeovers WHERE tenant_id = ? AND company_id = ? AND work_center_id = ? AND from_family = ? AND to_family = ?",
+                            (tid, cid, row["work_center_id"], row["from_family"], row["to_family"]))
+            self._insert("mfg_changeovers", row)
+            self._log(tid, actor, "changeover_set", "mfg_work_center", row["work_center_id"], {k: str(row[k]) for k in ("from_family", "to_family", "minutes")})
+        return {**row, "minutes": float(row["minutes"])}
+
+    def list_changeovers(self, tid: str, cid: str) -> Dict[str, Any]:
+        return {"families": self._label_items(tid, self._rows("mfg_families", tid, "family, item_id", company_id=cid)),
+                "changeovers": self._rows("mfg_changeovers", tid, "work_center_id, from_family, to_family", company_id=cid)}
 
     # ── Demand forecast ────────────────────────────────────────────────────
     def set_forecast(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
@@ -133,20 +162,31 @@ class PlanningMixin(ManufacturingBase):
         """Open sales orders, plus whatever part of the forecast they have not already used up."""
         today, this_week = today_iso(), monday(today_iso())
         demand: Dict[str, List[Demand]] = {}
-        used: Dict[str, Decimal] = {}
+        used: List[Tuple[str, str, Decimal]] = []  # week, item, quantity
         for order, line in self._sales_lines(tid, cid):
             item_id, left = line["item_id"], to_decimal(line["qty"]) - to_decimal(line["delivered_qty"])
             if left > 0:
-                demand.setdefault(item_id, []).append((today, left, order["order_no"]))
-            delivered_now = to_decimal(line["delivered_qty"]) if order["order_date"] >= this_week else ZERO
-            used[item_id] = used.get(item_id, ZERO) + max(left, ZERO) + delivered_now
+                day = max(line.get("promised_date") or today, today)
+                demand.setdefault(item_id, []).append((day, left, order["order_no"]))
+                if day <= end:
+                    used.append((monday(day), item_id, left))
+            if order["order_date"] >= this_week and to_decimal(line["delivered_qty"]) > 0:
+                used.append((this_week, item_id, to_decimal(line["delivered_qty"])))
+        open_weeks: Dict[str, Dict[str, Decimal]] = {}
         for row in self._rows("mfg_forecasts", tid, "week_start", company_id=cid):
-            if not this_week <= row["week_start"] <= end:
-                continue
-            take = min(used.get(row["item_id"], ZERO), to_decimal(row["qty"]))
-            used[row["item_id"]] = used.get(row["item_id"], ZERO) - take
-            if to_decimal(row["qty"]) > take:
-                demand.setdefault(row["item_id"], []).append((max(row["week_start"], today), to_decimal(row["qty"]) - take, "Forecast"))
+            if this_week <= row["week_start"] <= end:
+                open_weeks.setdefault(row["item_id"], {})[row["week_start"]] = to_decimal(row["qty"])
+        for week, item_id, qty in sorted(used):
+            weeks = open_weeks.get(item_id, {})
+            # Its own week first, then earlier weeks from the nearest back, then later ones.
+            for w in [*sorted((w for w in weeks if w <= week), reverse=True), *sorted(w for w in weeks if w > week)]:
+                take = min(qty, weeks[w])
+                weeks[w] -= take
+                qty -= take
+        for item_id, weeks in open_weeks.items():
+            for week, left in weeks.items():
+                if left > 0:
+                    demand.setdefault(item_id, []).append((max(week, today), left, "Forecast"))
         return demand
 
     def _committed(self, tid: str, cid: str) -> Tuple[Dict[str, List[Demand]], Dict[str, List[Demand]]]:
@@ -178,7 +218,11 @@ class PlanningMixin(ManufacturingBase):
         for po in purchase_orders:
             if po["status"] in ("approved", "pending_approval", "partial_received"):
                 for line in po["lines"]:
-                    add(supply, line["item_id"], po["expected_date"], to_decimal(line["qty"]) - to_decimal(line["received_qty"]), po["po_no"])
+                    if line["deliveries"]:
+                        for call in line["deliveries"]:
+                            add(supply, line["item_id"], call["due_date"], to_decimal(call["left"]), po["po_no"])
+                    else:
+                        add(supply, line["item_id"], po["expected_date"], to_decimal(line["qty"]) - to_decimal(line["received_qty"]), po["po_no"])
         self._add_requisitions(tid, cid, purchase_orders, lambda item, day, qty, src: add(supply, item, day, qty, src))
         return needs, supply
 
@@ -243,7 +287,7 @@ class PlanningMixin(ManufacturingBase):
                 firm = [(max(r["week_start"], today_iso()), to_decimal(r["qty"]), "MPS") for r in self._rows("mfg_mps", tid, company_id=cid, item_id=item_id, status="firm")]
                 weekly: Dict[str, Decimal] = {}
                 for order in self._net(tid, cid, item, params, demand + needs.get(item_id, []), supply.get(item_id, []) + firm):
-                    if order.get("expedite"):
+                    if order.get("expedite") or order["due_date"] > end:
                         continue
                     week = monday(order["due_date"])
                     weekly[week] = weekly.get(week, ZERO) + order["qty"]

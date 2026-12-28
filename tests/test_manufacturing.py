@@ -335,6 +335,54 @@ class TestPlanning(ManufacturingCase):
         self.assertEqual(self.svc.list_mps(*self.ctx)[0]["wo_id"], made["id"])
         self.assertEqual(self.suggestions(self.svc.run_mrp(*self.ctx, {"weeks": 4}, self.maker)), {})
 
+    def test_promised_dates_set_the_due_date_and_use_up_the_nearest_forecast(self) -> None:
+        self.bom(self.fg, [{"item_id": self.raw, "qty": 1}])
+        self.params(self.fg)
+        for n in range(6):
+            self.svc.set_forecast(*self.ctx, {"item_id": self.fg, "week": self.week(n), "qty": 40}, self.maker)
+        line = [{"item_id": self.fg, "qty": 60, "unit_price": 1}]
+        self.sales.create_sales_order(*self.ctx, self.customer, line, reserve_stock=False, deliver_by=self.week(4))
+        far = self.sales.create_sales_order(*self.ctx, self.customer, line, reserve_stock=False, deliver_by=self.week(20))
+        due = {}
+        for o in self.svc.run_mrp(*self.ctx, {"weeks": 6}, self.maker)["orders"]:
+            if o["sku"] == "FG":
+                due[o["due_date"]] = due.get(o["due_date"], 0) + o["qty"]
+        monday = lambda n: (dt.date.fromisoformat(self.week(n)) - dt.timedelta(days=self.today.weekday())).isoformat()  # noqa: E731
+        # 60 in week 4 uses that week's 40 and 20 of week 3. The order beyond the horizon uses none.
+        wanted: dict = {}
+        for day, qty in ((self.week(0), 40), (monday(1), 40), (monday(2), 40), (monday(3), 20), (self.week(4), 60), (monday(5), 40), (self.week(20), 60)):
+            wanted[day] = wanted.get(day, 0) + qty
+        self.assertEqual(due, wanted)
+        self.assertNotIn(monday(20), {m["week_start"] for m in self.svc.generate_mps(*self.ctx, {"weeks": 6}, self.maker)})
+        self.sales.set_order_terms(*self.ctx, far["id"], {"deliver_by": self.week(1), "non_cancellable": True})
+        self.assertEqual(self.sales.get_sales_order(self.tid, far["id"])["lines"][0]["promised_date"], self.week(1))
+        with self.assertRaisesRegex(ValueError, "non-cancellable"):
+            self.sales.cancel_sales_order(*self.ctx, far["id"])
+        with self.assertRaisesRegex(ValueError, "delivery date"):
+            self.sales.create_sales_order(*self.ctx, self.customer, line, deliver_by="soon")
+
+    def test_split_deliveries_arrive_on_their_own_days(self) -> None:
+        proc = self.app.services["procurement"]
+        vendor = proc.create_vendor(*self.ctx, "V1", "Vendor", advance_pct=30)
+        self.assertEqual(vendor["advance_pct"], "30")
+        with self.assertRaisesRegex(ValueError, "advance"):
+            proc.update_vendor(*self.ctx, vendor["id"], {"advance_pct": 130})
+        po = proc.create_po(*self.ctx, vendor["id"], [{"item_id": self.raw, "qty": 100, "unit_cost": 1}])
+        proc.receive_grn(*self.ctx, po["id"], self.main, [{"item_id": self.raw, "qty_received": 10}])
+        plan = proc.plan_deliveries(*self.ctx, po["id"], {"first_date": self.week(1), "every": "week", "times": 4})["lines"][0]["deliveries"]
+        self.assertEqual([(float(c["qty"]), float(c["left"])) for c in plan], [(32.5, 22.5), (22.5, 22.5), (22.5, 22.5), (22.5, 22.5)])
+        proc.receive_grn(*self.ctx, po["id"], self.main, [{"item_id": self.raw, "qty_received": 30}])
+        coming = self.svc.planning_facts(*self.ctx, [self.raw])["items"][self.raw]["supply"]
+        self.assertEqual([(day, float(qty)) for day, qty, _ in coming], [(self.week(2), 15.0), (self.week(3), 22.5), (self.week(4), 22.5)])
+
+    def test_families_and_changeovers(self) -> None:
+        wc = self.center()
+        self.svc.set_family(*self.ctx, {"item_id": self.fg, "family": "Clear"}, self.maker)
+        for minutes in (20, 30):
+            self.svc.set_changeover(*self.ctx, {"work_center_id": wc, "from_family": "Clear", "to_family": "Brown", "minutes": minutes}, self.maker)
+        found = self.svc.list_changeovers(*self.ctx)
+        self.assertEqual(([f["sku"] for f in found["families"]], [float(c["minutes"]) for c in found["changeovers"]]), (["FG"], [30.0]))
+
     def test_forecast_from_past_sales_keeps_manual_weeks(self) -> None:
         self.sell(self.fg, 48)
         past = (self.today - dt.timedelta(days=14)).isoformat()

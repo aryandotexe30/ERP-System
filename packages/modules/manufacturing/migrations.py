@@ -471,4 +471,25 @@ MANUFACTURING_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE mfg_mrp_orders ADD COLUMN converted_at TEXT;
         """,
     ),
+    (
+        "mfg_006_families",
+        """
+        CREATE TABLE IF NOT EXISTS mfg_families ( -- items that run one after the other without a changeover
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            family TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id, item_id)
+        );
+        CREATE TABLE IF NOT EXISTS mfg_changeovers (
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            work_center_id TEXT NOT NULL,
+            from_family TEXT NOT NULL,
+            to_family TEXT NOT NULL,
+            minutes TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id, work_center_id, from_family, to_family)
+        );
+        """,
+    ),
 ]

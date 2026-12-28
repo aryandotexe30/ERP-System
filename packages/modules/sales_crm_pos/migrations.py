@@ -277,4 +277,10 @@ SALES_CRM_POS_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_sales_pos_orders_shift ON sales_pos_orders (tenant_id, shift_id);
         """,
     ),
+    (
+        "sales_105_firm_orders",
+        """
+        ALTER TABLE sales_orders ADD COLUMN non_cancellable INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]

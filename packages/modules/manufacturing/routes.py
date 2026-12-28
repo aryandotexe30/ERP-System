@@ -35,6 +35,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/sample-data", WRITE, lambda t, c, r, d, a: load_sample_data(svc, t, c, a))
 
     # Work centers, machines, shifts, routings
+    get("/changeovers", READ, lambda t, c, r: svc.list_changeovers(t, c))
+    post("/changeovers", WRITE, lambda t, c, r, d, a: svc.set_changeover(t, c, d, a))
+    post("/families", WRITE, lambda t, c, r, d, a: svc.set_family(t, c, d, a))
     get("/work-centers", READ, lambda t, c, r: {"work_centers": svc.list_work_centers(t, c)})
     post("/work-centers", WRITE, lambda t, c, r, d, a: svc.create_work_center(t, c, d, a))
     post("/machines", WRITE, lambda t, c, r, d, a: svc.create_machine(t, c, d, a))

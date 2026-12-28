@@ -292,7 +292,7 @@ class SalesCRMPOSService:
         return [self._with_lines(tenant_id, r) for r in rows]
 
     def convert_quotation(self, tenant_id: str, company_id: str, quotation_id: str, warehouse_id: Optional[str] = None, reserve_stock: bool = True, actor_id: str = "system",
-                          customer_po_no: str = "", customer_po_date: str = "") -> Dict[str, Any]:
+                          customer_po_no: str = "", customer_po_date: str = "", deliver_by: str = "", non_cancellable: bool = False) -> Dict[str, Any]:
         """Make a sales order from an accepted quote, at the quoted prices after discount."""
         with self.db.transaction(tenant_id):
             self.db.lock_row("sales_quotations", tenant_id, quotation_id)
@@ -306,7 +306,7 @@ class SalesCRMPOSService:
             keep = Decimal("1") - to_decimal(quote["discount_pct"]) / Decimal("100")
             lines = [{**ln, "unit_price": qty_float(to_decimal(ln["unit_price"]) * keep)} for ln in quote["lines"]]
             order = self.create_sales_order(tenant_id, company_id, quote["customer_id"], lines, warehouse_id=warehouse_id, reserve_stock=reserve_stock, actor_id=actor_id,
-                                            customer_po_no=customer_po_no, customer_po_date=customer_po_date)
+                                            customer_po_no=customer_po_no, customer_po_date=customer_po_date, deliver_by=deliver_by, non_cancellable=non_cancellable)
             self.db.execute("UPDATE sales_quotations SET status = 'converted', order_id = ? WHERE tenant_id = ? AND id = ?", (order["id"], tenant_id, quotation_id))
         return order
 
@@ -326,8 +326,13 @@ class SalesCRMPOSService:
         actor_id: str = "system",
         customer_po_no: str = "",
         customer_po_date: str = "",
+        deliver_by: str = "",
+        non_cancellable: bool = False,
     ) -> Dict[str, Any]:
+        """`deliver_by` is the promised day for lines that carry none of their own."""
         cust = self._active_customer(tenant_id, customer_id)
+        deliver_by = self._promised(deliver_by)
+        lines = [{**ln, "promised_date": self._promised(ln.get("promised_date")) or deliver_by} for ln in lines]
         po_no, po_date = str(customer_po_no or "").strip()[:60], str(customer_po_date or "").strip()
         if po_date:
             try:
@@ -355,9 +360,9 @@ class SalesCRMPOSService:
 
         with self.db.transaction(tenant_id):
             self.db.execute(
-                "INSERT INTO sales_orders (id, tenant_id, company_id, order_no, customer_id, customer_name, order_date, subtotal, tax_total, grand_total, status, is_recurring, sales_rep_id, commission_amount, customer_po_no, customer_po_date, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)",
-                (oid, tenant_id, company_id, ono, customer_id, cust["name"], today_iso(), str(subtotal), str(tax_total), str(grand), 1 if is_recurring else 0, sales_rep_id, str(comm), po_no, po_date, utc_now_iso()),
+                "INSERT INTO sales_orders (id, tenant_id, company_id, order_no, customer_id, customer_name, order_date, subtotal, tax_total, grand_total, status, is_recurring, sales_rep_id, commission_amount, customer_po_no, customer_po_date, non_cancellable, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?)",
+                (oid, tenant_id, company_id, ono, customer_id, cust["name"], today_iso(), str(subtotal), str(tax_total), str(grand), 1 if is_recurring else 0, sales_rep_id, str(comm), po_no, po_date, int(bool(non_cancellable)), utc_now_iso()),
             )
             for p in parsed:
                 res_id = None
@@ -373,6 +378,35 @@ class SalesCRMPOSService:
         so = self.get_sales_order(tenant_id, oid)
         self.events.publish(events_schema.SALES_ORDER_CONFIRMED, so, tenant_id=tenant_id)
         return so
+
+    @staticmethod
+    def _promised(value: Any) -> str:
+        if not value:
+            return ""
+        try:
+            return dt.date.fromisoformat(str(value).strip()).isoformat()
+        except ValueError:
+            raise ValueError("Enter the delivery date again") from None
+
+    def set_order_terms(self, tenant_id: str, company_id: str, order_id: str, data: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        """Change the promised day of what is still to be delivered, and whether the customer may still cancel."""
+        with self.db.transaction(tenant_id):
+            self.db.lock_row("sales_orders", tenant_id, order_id)
+            order = self.get_sales_order(tenant_id, order_id)
+            if order["company_id"] != company_id:
+                raise KeyError("Sales order not found")
+            if order["status"] not in ("confirmed", "partial_delivered"):
+                raise ValueError(f"{order['order_no']} has nothing left to deliver")
+            old = {"non_cancellable": order["non_cancellable"], "deliver_by": sorted({ln["promised_date"] or "" for ln in order["lines"]})}
+            if "deliver_by" in data:
+                day = self._promised(data["deliver_by"]) or None
+                for ln in order["lines"]:
+                    if to_decimal(ln["delivered_qty"]) < to_decimal(ln["qty"]):
+                        self.db.execute("UPDATE sales_order_lines SET promised_date = ? WHERE tenant_id = ? AND id = ?", (day, tenant_id, ln["id"]))
+            if "non_cancellable" in data:
+                self.db.execute("UPDATE sales_orders SET non_cancellable = ? WHERE tenant_id = ? AND id = ?", (int(bool(data["non_cancellable"])), tenant_id, order_id))
+            self.audit.log(tenant_id, actor_id, "sales.order_terms_changed", "sales_order", order_id, old_values=old, new_values={k: data[k] for k in ("deliver_by", "non_cancellable") if k in data})
+        return self.get_sales_order(tenant_id, order_id)
 
     def get_sales_order(self, tenant_id: str, order_id: str) -> Dict[str, Any]:
         row = self.db.fetchone("SELECT * FROM sales_orders WHERE tenant_id = ? AND id = ?", (tenant_id, order_id))
@@ -391,6 +425,8 @@ class SalesCRMPOSService:
                 raise ValueError(f"{order['order_no']} is being done as a project. Cancel the project first")
             if order["status"] == "cancelled":
                 raise ValueError(f"{order['order_no']} is already cancelled")
+            if int(order["non_cancellable"]):
+                raise ValueError(f"{order['order_no']} was agreed as non-cancellable. If you both agree to end it, change that on the order first")
             if any(to_decimal(ln["delivered_qty"]) > 0 for ln in order["lines"]):
                 raise ValueError(f"{order['order_no']} has goods delivered on it. Record a return instead")
             for ln in order["lines"]:

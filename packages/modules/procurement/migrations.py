@@ -200,4 +200,19 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_proc_po_lines_requisition_id ON proc_po_lines (tenant_id, requisition_id);
         """,
     ),
+    (
+        "proc_104_advances_and_call_offs",
+        """
+        ALTER TABLE proc_vendors ADD COLUMN advance_pct TEXT NOT NULL DEFAULT '0';
+        CREATE TABLE IF NOT EXISTS proc_po_calls (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            po_id TEXT NOT NULL,
+            po_line_id TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            qty TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_proc_po_calls_po_id ON proc_po_calls (tenant_id, po_id);
+        """,
+    ),
 ]

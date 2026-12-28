@@ -73,7 +73,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     def convert_quote(req: Request) -> Any:
         d = req.json_dict()
         return svc.convert_quotation(req.tenant_id, _cid(req), req.path_params["quotation_id"], d.get("warehouse_id"), bool(d.get("reserve_stock", True)), req.require_user()["id"],
-                                     d.get("customer_po_no", ""), d.get("customer_po_date", ""))
+                                     d.get("customer_po_no", ""), d.get("customer_po_date", ""), d.get("deliver_by") or "", bool(d.get("non_cancellable")))
 
     @router.post("/api/v1/sales/quotations", permission="sales.write", tags=["Sales"])
     def create_quote(req: Request) -> Any:
@@ -96,6 +96,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
                 # Only someone who may approve orders can go over a customer's limit
                 enforce_credit_limit=bool(d.get("enforce_credit_limit", True)) or not services["auth"].has_permission(req.tenant_id, user["id"], "approvals.write"),
                 actor_id=user["id"], customer_po_no=d.get("customer_po_no", ""), customer_po_date=d.get("customer_po_date", ""),
+                deliver_by=d.get("deliver_by") or "", non_cancellable=bool(d.get("non_cancellable")),
             )
         except ValueError as exc:
             raise HTTPError(400, str(exc))
@@ -108,6 +109,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             return svc.deliver_and_invoice(req.tenant_id, _cid(req), req.path_params["order_id"], d["warehouse_id"], d.get("carrier", ""), d.get("tracking_no", ""), user["id"], quantities=d.get("quantities"))
         except ValueError as exc:
             raise HTTPError(400, str(exc))
+
+    @router.post("/api/v1/sales/orders/{order_id}/terms", permission="sales.write", tags=["Sales"])
+    def order_terms(req: Request) -> Any:
+        return svc.set_order_terms(req.tenant_id, _cid(req), req.path_params["order_id"], req.json_dict(), req.require_user()["id"])
 
     @router.post("/api/v1/sales/orders/{order_id}/cancel", permission="sales.write", tags=["Sales"])
     def cancel_order(req: Request) -> Any:

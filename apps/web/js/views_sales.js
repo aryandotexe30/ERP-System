@@ -34,6 +34,8 @@ async function itemsForSale(view, customers) {
   if (!forSale.length) throw new Error("Add an item you sell in Stock first.");
   return forSale;
 }
+const terms = [{ name: "deliver_by", label: "Promised delivery", type: "date", help: "The factory plans for this day. Empty means as soon as possible" }, { name: "non_cancellable", label: "Non-cancellable: the customer agreed in writing to take it", type: "checkbox" }];
+const promised = (o) => [...new Set(o.lines.filter((l) => left(l) > 0 && l.promised_date).map((l) => l.promised_date))].sort();
 const customerPo = [{ name: "customer_po_no", label: "Customer's PO number", help: "Printed on the invoice" }, { name: "customer_po_date", label: "Date of their PO", type: "date" }];
 const customerField = (customers) => ({ name: "customer_id", label: "Customer", type: "select", required: true, value: customers.length === 1 ? customers[0].id : "", options: inUse(customers).map((c) => [c.id, c.name]) });
 const totalNote = (d) => { const t = lineTotals(d.lines, "unit_price"); return html`<b>${money(t.total)}</b> <span class="muted">with ${money(t.tax)} GST</span>`; };
@@ -45,7 +47,7 @@ async function orderForm(view, customers) {
   openForm({
     title: "New sales order", submit: "Confirm order",
     fields: [customerField(customers), storeField(warehouses, "warehouse_id", "Deliver from"),
-      itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...customerPo],
+      itemLines(items, "unit_price", "Price ₹ each"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...terms, ...customerPo],
     onChange: sellingPrices(items, customers, prices),
     live: (d) => {
       const short = d.reserve_stock ? d.lines.map((l) => [stock.get(d.warehouse_id)?.get(l.item_id), Number(l.qty || 0)]).filter(([i, n]) => i && n > i.available) : [];
@@ -108,7 +110,7 @@ async function convertForm(view, quote) {
   const { warehouses } = await view.api("/api/v1/inventory/warehouses");
   openForm({
     title: `Make ${quote.quote_no} an order`, submit: "Confirm order", note: `${quote.customer_name}, ${money(quote.grand_total)} at the quoted prices.`,
-    fields: [storeField(warehouses, "warehouse_id", "Deliver from"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...customerPo],
+    fields: [storeField(warehouses, "warehouse_id", "Deliver from"), { name: "reserve_stock", label: "Set this stock aside for the order", type: "checkbox", value: true }, ...terms, ...customerPo],
     onSubmit: async (d) => {
       const order = await view.post(`/sales/quotations/${quote.id}/convert`, d);
       view.toast(`${order.order_no} confirmed`);
@@ -195,13 +197,17 @@ async function orderScreen(view, id) {
   const o = orders.find((x) => x.id === id);
   const sent = deliveries.filter((d) => d.order_id === id);
   const canCancel = !["cancelled", "project"].includes(o.status) && !o.lines.some((l) => Number(l.delivered_qty) > 0);
-  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${(canCancel || o.status === "project") && asProject("order", id, o.status === "project")}${write() && canCancel && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
-      ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Customer's PO", o.customer_po_no && `${o.customer_po_no}${o.customer_po_date && `, ${date(o.customer_po_date)}`}`], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
+  view.show(html`<section class="card"><div class="card-head"><div><h3>${o.order_no} · ${o.customer_name}</h3></div><div class="actions">${button("All orders", "back")}${printLink("sales_order", id)}${notesLink("sales_order", id)}${(canCancel || o.status === "project") && asProject("order", id, o.status === "project")}${write() && canDeliver(o) && button("Change promise", "terms")}${write() && canCancel && !Number(o.non_cancellable) && button("Cancel order", "cancel")}${write() && sent.length > 0 && button("Record a return", "giveBack")}${write() && canDeliver(o) && button("Deliver", "deliver", {}, "primary")}</div></div>
+      ${facts([["Status", soBadge(o)], ["Ordered", date(o.order_date)], ["Promised", promised(o).map(date).join(", ")], ["Can be cancelled", Number(o.non_cancellable) ? "No, agreed as non-cancellable" : ""], ["Customer's PO", o.customer_po_no && `${o.customer_po_no}${o.customer_po_date && `, ${date(o.customer_po_date)}`}`], ["Before GST", money(o.subtotal)], ["GST", money(o.tax_total)], ["Total", html`<b>${money(o.grand_total)}</b>`]])}
       ${table([["Item", (l) => l.description], ["Ordered", (l) => qty(l.qty), "num"], ["Delivered", (l) => qty(l.delivered_qty), "num"], ["Price each", (l) => money(l.unit_price), "num"], ["GST", (l) => `${qty(l.tax_rate)}%`, "num"], ["Total", (l) => money(l.line_total), "num"]], o.lines)}</section>
     ${sent.length > 0 && card("Deliveries", deliveryTable(sent))}`);
   view.actions = {
     back: () => view.go(ordersTab), giveBack: () => returnForm(view, { title: `Return from ${o.order_no}`, customer_id: o.customer_id, order_id: id, lines: o.lines.filter((l) => Number(l.delivered_qty) > 0).map((l) => [l.item_id, `${l.description}, ${qty(l.delivered_qty)} sent`]) }),
     deliver: () => deliverForm(view, o),
+    terms: () => openForm({
+      title: `Change the promise on ${o.order_no}`, submit: "Save", fields: terms, values: { deliver_by: promised(o)[0] || "", non_cancellable: Number(o.non_cancellable) },
+      onSubmit: async (d) => { await view.post(`/sales/orders/${id}/terms`, d); view.toast("Saved"); view.reload(); },
+    }),
     cancel: () => openForm({
       title: `Cancel ${o.order_no}?`, note: "Stock set aside for it is freed. This can't be undone.", submit: "Cancel the order", fields: [{ name: "reason", label: "Reason", wide: true, required: true }],
       onSubmit: async (d) => { await view.post(`/sales/orders/${id}/cancel`, d); view.toast(`${o.order_no} cancelled`); view.reload(); },

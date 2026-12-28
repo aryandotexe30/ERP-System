@@ -23,7 +23,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             req.tenant_id, _cid(req), d["code"], d["name"],
             d.get("email", ""), d.get("phone", ""), d.get("gstin_tax_id", ""),
             d.get("msme_reg_no", ""), int(d.get("payment_terms_days", 30)),
-            d.get("address", ""), d.get("state_code", ""),
+            d.get("address", ""), d.get("state_code", ""), d.get("advance_pct") or 0,
         )
 
     @router.patch("/api/v1/procurement/vendors/{vendor_id}", permission="procurement.write", tags=["Procurement"])
@@ -89,6 +89,10 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             expected_date=d.get("expected_date"), po_type=d.get("po_type", "standard"), actor_id=user["id"],
             requisition_id=d.get("requisition_id") or None, rfq_id=d.get("rfq_id") or None,
         )
+
+    @router.post("/api/v1/procurement/purchase-orders/{po_id}/deliveries", permission="procurement.write", tags=["Procurement"])
+    def plan_deliveries(req: Request) -> Any:
+        return svc.plan_deliveries(req.tenant_id, _cid(req), req.path_params["po_id"], req.json_dict(), req.require_user()["id"])
 
     @router.post("/api/v1/procurement/purchase-orders/{po_id}/cancel", permission="procurement.write", tags=["Procurement"])
     def cancel_po(req: Request) -> Any:
