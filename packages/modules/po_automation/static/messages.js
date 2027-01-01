@@ -11,7 +11,7 @@ const mailTo = (m) => `mailto:${m.emails.map(encodeURIComponent).join(",")}?${ne
 function where(m, mail) {
   if (m.state === "draft") return !m.outside ? badge("draft", "Goes when you approve") : badge("draft", m.by_itself ? (m.held ? "After the purchase is approved" : "Goes when you approve") : "Waits for you to send it");
   if (m.state === "held") return badge("pending", `Waits until ${m.po_no} is approved`);
-  if (m.state === "sent") return badge("sent", "Emailed");
+  if (m.state === "sent") return badge("delivered", "Emailed");
   if (m.state === "going") return badge("in_progress", "Going out");
   if (m.state === "failed") return badge("failed", "Email failed");
   if (m.state === "by_hand") return badge("completed", "Told another way");
