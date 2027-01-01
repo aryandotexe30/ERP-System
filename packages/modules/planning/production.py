@@ -16,6 +16,7 @@ CALENDAR = 400       # the last job may finish long after that
 WORTH_IT = 4         # a run for stock takes in the coming weeks until it lasts this many times its changeover
 OPEN = ("draft", "released", "in_progress")
 ASKED = "order:asked"
+ROUNDS = 4           # times the plan is made again to use material that is there
 WHOLE = ("PCS", "NOS", "ROLL", "BOX")
 SMALL = 1e-6
 NO_LOSS: Dict[str, Any] = {"rate": 0.0, "material": 1.0, "runs": 0}
@@ -198,6 +199,12 @@ class _Builder:
         self.rows, self.facts, self.items, self.losses, self.usage, self.works = rows, facts, facts["items"], losses, usage, works
         self.family = {f["item_id"]: f["family"] for f in svc.manufacturing.list_changeovers(tid, cid)["families"]}
         self.price = {i["id"]: float(i["selling_price"] or 0) for i in svc.inventory.list_items(tid, cid)}
+        self.ask = ask
+        self.cuts: Dict[str, Set[float]] = defaultdict(set)   # item: where in the coming quantity a new batch starts
+        self.able: Dict[Tuple[str, float], float] = {}        # batch: day from which it has everything that is not bought for it
+        self._start()
+
+    def _start(self) -> None:
         self.jobs: List[Job] = []
         self.after: Dict[str, Set[str]] = defaultdict(set)
         self.ready: Dict[str, float] = defaultdict(float)
@@ -210,12 +217,64 @@ class _Builder:
         self.bought: Dict[str, float] = defaultdict(float)
         self.ahead: Dict[str, float] = defaultdict(float)  # made for those earlier in line
         self.count = 0
-        self.ask = ask
+        self.planned: Dict[str, float] = defaultdict(float)   # item: how much is in batches that are not work orders yet
+        self.place: Dict[str, Tuple[str, float]] = {}         # first job of such a batch: its item, and where in that quantity it starts
+        self.parts: Dict[str, Dict[str, List[Tuple[Any, float]]]] = defaultdict(lambda: defaultdict(list))  # job: part: the day it is there or the batch it comes from, and how much
 
     def day(self, iso: str) -> int:
         return max(0, (dt.date.fromisoformat(iso[:10]) - self.today).days)
 
     def build(self) -> "_Builder":
+        """Plan, see which batches would wait for a part of their material, and plan again with those batches divided."""
+        self._plan()
+        for _ in range(ROUNDS):
+            if not self._divide():
+                break
+            self._start()
+            self._plan()
+        self.jobs = [j._replace(after=tuple(sorted(self.after[j.id])), ready=self.ready[j.id]) for j in self.jobs]
+        return self
+
+    def _divide(self) -> bool:
+        """Work that can start with what is there doesn't wait for the last of its material. True when that changes anything."""
+        last: Dict[str, float] = {}
+
+        def full(job: str) -> float:  # the day on which everything for it is there
+            if job not in last:
+                last[job] = max([0.0, *(there(source) for rows in self.parts[job].values() for source, _ in rows), *(full(j) for j in self.after[job] if j in self.place or j in self.info)])
+            return last[job]
+
+        def there(source: Any) -> float:
+            return full(source) if isinstance(source, str) else float(source)
+        before = (dict(self.able), {k: set(v) for k, v in self.cuts.items()})
+        for job, (item, start) in self.place.items():
+            parts = {p: [(there(source), qty) for source, qty in rows] for p, rows in self.parts[job].items()}
+            made = [day for p, rows in parts.items() if self.items[p]["has_recipe"] for day, _ in rows]
+            self.able[item, start] = max(made, default=0.0)
+            whole = full(job)
+            good, batch = self.info[job]["good"], self.info[job]
+            for day in sorted({day for rows in parts.values() for day, _ in rows}):
+                share = min(sum(q for d, q in rows if d <= day) / sum(q for _, q in rows) for rows in parts.values())
+                some = self._lot_below(item, share * good)
+                if whole - day >= 1 and some >= max(self._worth_it(item), SMALL) and some < good - SMALL and not batch["number"]:
+                    self.cuts[item].add(round(start + some, 4))
+                    break
+        return before != (self.able, {k: set(v) for k, v in self.cuts.items()})
+
+    def _lot_below(self, item: str, qty: float) -> float:
+        """The most that can be made with material for `qty`, in lots that are allowed."""
+        if self.items[item]["uom"] in WHOLE:
+            qty = float(math.floor(qty + SMALL))
+        if qty <= SMALL:
+            return 0.0
+        up = float(self.items[item]["lot"](round_qty(to_decimal(str(round(qty, 4))))))
+        down = qty - (up - qty)  # one lot rule further down: whole packs, or the smallest quantity
+        for guess in (qty, down, 2 * qty - up):
+            if 0 < guess <= qty + SMALL and abs(float(self.items[item]["lot"](round_qty(to_decimal(str(round(guess, 4)))))) - guess) <= 1e-3:
+                return guess
+        return 0.0
+
+    def _plan(self) -> None:
         self._work_in_hand()
         self._customers()
         if self.ask:  # the last in line for stock and material
@@ -224,8 +283,6 @@ class _Builder:
             self.needs[item].append(Need(DAYS, 4, qty, ASKED))
         for item in self._top_down():
             self._share_out(item)
-        self.jobs = [j._replace(after=tuple(sorted(self.after[j.id])), ready=self.ready[j.id]) for j in self.jobs]
-        return self
 
     def _top_down(self) -> List[str]:
         """Every item after everything that uses it."""
@@ -304,11 +361,15 @@ class _Builder:
             left = n.qty - took
             if n.user in self.lines:
                 self.lines[n.user]["stock"] = took
+            elif took > SMALL and n.user in self.info:
+                self.parts[n.user][item].append((0.0, took))
             left = self._from_batches(made, n, left)
             if left > SMALL:
                 short.append(n._replace(qty=left))
         while short:
-            size, group, room, least = 0.0, [], self._a_day(item), self._worth_it(item)
+            start_at = round(self.planned[item], 4)
+            until = min((c for c in self.cuts[item] if c > start_at + 1e-3), default=math.inf)
+            size, group, room, least = 0.0, [], min(self._a_day(item), until - start_at), self._worth_it(item)
             while short and (not group or short[0].day == group[0].day or (short[0].rank >= 2 and size < least)) and size < room - SMALL:
                 n = short.pop(0)
                 part = min(n.qty, room - size)
@@ -325,6 +386,8 @@ class _Builder:
             extra = self.losses.get(item, NO_LOSS)["material"]
             uses = [(p, float(q) * extra) for p, q in self.facts["materials"](item, to_decimal(str(round(start, 4))))]
             made.append(self._batch(item, start, good, steps, uses, group[0].day, ""))
+            self.place[made[-1].first] = (item, start_at)
+            self.planned[item] = start_at + good
             for n in group:
                 self._from_batches(made, n, n.qty)
             rest = []
@@ -379,6 +442,7 @@ class _Builder:
         self.ahead[self.info[batch]["item"]] += qty
         if n.user in self.info:  # a job that uses it
             self.after[n.user].add(batch)
+            self.parts[n.user][self.info[batch]["item"]].append((batch, qty))
             self.info[n.user]["for"].add(batch)
             return
         self.count += 1
@@ -391,7 +455,7 @@ class _Builder:
         if n.user in self.lines:
             job = job._replace(due=self.lines[n.user]["due"])
             value = qty * price
-            job = job._replace(promised=value) if self.lines[n.user]["dated"] else job._replace(at_risk=value * sequence.INTEREST / 365)
+            job = job._replace(promised=value, missed=self.lines[n.user]["overdue"]) if self.lines[n.user]["dated"] else job._replace(at_risk=value * sequence.INTEREST / 365)
         else:  # sales of a day are at risk once the shelf is empty, and half as often when only the minimum is touched
             job = job._replace(at_risk=margin * min(qty, a_day) if self.price.get(item) else 0.0, empty=empty)
         self.after[key].add(batch)
@@ -427,6 +491,8 @@ class _Builder:
         coming = sorted((self.day(d), float(q)) for d, q, _ in self.items[item]["supply"])
         row = self.rows.get(item)
         lead = math.ceil(row["supply"]["days"] if row else self.items[item]["lead_time_days"])
+        # Work that waits for something else as well doesn't keep this material from work that could use it now.
+        needs = sorted(needs, key=lambda n: max(float(n.day), self.able.get(self.place.get(n.user, ("", 0.0)), 0.0)))
         for n in needs:
             if n.user == ASKED:  # goods that are bought and sold as they are
                 self.info[ASKED] = {"item": item, "qty": n.qty, "batch": ASKED, "for": set()}
@@ -435,6 +501,8 @@ class _Builder:
             elif n.user not in self.info:
                 continue
             left = n.qty - min(max(stock, 0.0), n.qty)
+            if left < n.qty:
+                self.parts[n.user][item].append((0.0, n.qty - left))
             stock = max(0.0, stock - n.qty)
             ready = 0.0
             while left > SMALL and coming:
@@ -442,10 +510,12 @@ class _Builder:
                 ready = max(1.0, day)  # goods that should have come already are counted from tomorrow
                 if qty > left:
                     coming.insert(0, (day, qty - left))
+                self.parts[n.user][item].append((ready, min(qty, left)))
                 left -= min(qty, left)
             if left > SMALL:
                 self.bought[item] += left
                 ready = max(ready, lead)
+                self.parts[n.user][item].append((ready, left))
             if ready > self.ready[n.user]:
                 self.ready[n.user] = ready
                 self.waits[n.user] = item

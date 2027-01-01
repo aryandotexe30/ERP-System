@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import random
 import unittest
 from unittest import mock
 
@@ -41,7 +42,40 @@ class TestChance(unittest.TestCase):
         self.assertEqual(chance.consume([10, 10], [(0, 50)]), [0, 0])
 
 
+class TestHabit(unittest.TestCase):
+    """A customer who begins to pay late is seen from invoices that are still open, and luck alone doesn't count as a new habit."""
+    usual = [(d, False) for d in (0, 3, 5, 2, 8, 4, 6, 1, 3, 5, 7, 2)]
+
+    def test_open_invoices_show_a_new_habit(self) -> None:
+        late = chance.habit([*self.usual, (30, True), (25, True), (20, True)], [5.0])
+        self.assertEqual(len(late), 3)  # the payments before it no longer count
+        self.assertGreaterEqual(min(late), 20 + 15)
+
+    def test_paid_invoices_show_it_too(self) -> None:
+        self.assertEqual(chance.habit([*self.usual, (30, False), (28, False), (33, False), (31, False), (35, False)], [5.0]), [28, 30, 31, 33, 35])
+
+    def test_usual_lateness_and_few_payments_change_nothing(self) -> None:
+        self.assertEqual(max(chance.habit([*self.usual, (6, False), (7, True), (5, True)], [5.0])), 8)
+        few = chance.habit([(2, False), (3, False), (40, False)], [5.0])
+        self.assertTrue({2, 3, 40} <= set(few))
+
+    def test_luck_is_rarely_taken_for_a_habit(self) -> None:
+        rng, alarms = random.Random(5), 0
+        for _ in range(400):
+            cases = [(rng.randint(0, 20), False) for _ in range(30)]
+            alarms += len(chance.habit(cases, [5.0])) < chance.OWN
+        self.assertLess(alarms, 400 * 0.02)
+
+
 class TestPlay(unittest.TestCase):
+    def test_earlier_misses_make_the_range_wider(self) -> None:
+        plain = world(buyers={"a": Buyer(0, [0.0])}, owed=[Owed("a", 1000.0, 3)])
+        cash = lambda w: chance.play(w, 400)["cash"][0]  # noqa: E731
+        few, many = world(buyers=plain.buyers, owed=plain.owed, misses=[[-400.0]] * 3), world(buyers=plain.buyers, owed=plain.owed, misses=[[-400.0]] * 6)
+        self.assertEqual(cash(few), cash(plain))  # too few forecasts to judge by
+        self.assertLessEqual(cash(many)["low"], cash(plain)["low"] - 399)
+        self.assertGreaterEqual(cash(many)["high"], cash(plain)["high"] + 399)
+
     def test_cash_follows_invoices_bills_and_running_costs(self) -> None:
         # 500 is due in a week and always comes 7 days late: week 2. 300 is paid in week 0 and 200 of running costs in week 4.
         r = chance.play(world(buyers={"b": Buyer(30, [7.0])}, owed=[Owed("b", 500.0, 7)], bills=[(-3, 300.0)], running=200.0, month_ends=[4]), runs=20)
@@ -117,9 +151,15 @@ class TestOutlook(PlanningCase):
         for n in range(3):
             self.invoice(self.regular, 1000, -100 - n, paid_after=5)
         late = lambda: self.plan._world(*self.ctx, self.plan.plan(*self.ctx))["world"].buyers[self.regular].late  # noqa: E731
-        self.assertNotIn(40, late())
+        self.assertEqual(max(late()), 5)
         self.invoice(self.regular, 1000, -40)
-        self.assertIn(40, late())
+        self.assertTrue(40 + 15 <= max(late()) <= 40 + 60)  # it waits for 40 days and isn't paid yet
+
+    def test_invoices_are_seen_as_they_were_on_that_day(self) -> None:
+        self.invoice(self.regular, 1000, -50, paid_after=30)
+        today = dt.date.today()
+        rows = lambda ago: self.plan._cases(*self.plan._payments(*self.ctx), (today - dt.timedelta(days=ago)).isoformat()).get(self.regular)  # noqa: E731
+        self.assertEqual((rows(0), rows(40), rows(60)), ([(30, False)], [(10, True)], None))
 
     def test_own_bills_are_expected_when_they_are_usually_paid(self) -> None:
         fin, today = self.app.services["finance"], dt.date.today()

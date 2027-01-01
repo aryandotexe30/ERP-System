@@ -14,6 +14,9 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tup
 WEEKS = 13
 RUNS = 800
 OWN = 12            # own past cases that stand on their own
+KNOWN = 6           # payments that are needed to know a habit
+FORECASTS = 4       # earlier ones that are needed to know how far off they usually are
+RARE = 1000         # a change this unlikely to be luck is taken as real
 BORROWED = 4        # cases borrowed from everyone else when there are fewer
 LOW, HIGH = 0.1, 0.9  # the range that should hold 8 times in 10
 
@@ -35,6 +38,43 @@ def blend(own: Sequence[float], everyone: Sequence[float]) -> List[float]:
         rest = sorted(everyone)
         last += [quantile(rest, (i + 0.5) / BORROWED) for i in range(BORROWED)]
     return sorted(last)
+
+
+def habit(cases: Sequence[Tuple[float, bool]], everyone: Sequence[float]) -> List[float]:
+    """How late this customer pays now. `cases`: days after the due date for each invoice, oldest first, and whether it is still open.
+
+    An open invoice tells something before any money comes: it takes at least as long as it has waited. When the latest invoices are all
+    so late that this would be luck only once in RARE times, it is a new habit, and the payments before it no longer count.
+    It began where the invoices since then stand out the most. By luck alone each of them would add 1 on average.
+    """
+    most, began = -math.inf, None
+    for start in range(max(0, len(cases) - OWN), len(cases)):
+        before = [d for d, is_open in cases[:start] if not is_open][-OWN:]
+        if len(before) < KNOWN:
+            continue
+        as_late = lambda days: (sum(1 for d in before if d >= days) + 0.5) / (len(before) + 0.5)  # noqa: E731
+        waiting = math.prod(as_late(d) for d, is_open in cases[start:] if is_open)  # that not one of them has been paid yet
+        came = [as_late(d) for d, is_open in cases[start:] if not is_open]
+        size = -math.log(math.prod(came))
+        late = math.exp(-size) * sum(size ** k / math.factorial(k) for k in range(len(came))) if came else 1.0  # Fisher's way of adding up tests
+        stands_out = sum(-math.log(as_late(d)) - 1 for d, _ in cases[start:])
+        if waiting * late < 1 / RARE and stands_out > most:
+            most, began = stands_out, start
+    if began is not None:
+        return sorted(_closed(cases[began:]))
+    paid = [d for d, is_open in cases if not is_open]
+    worst = max(paid[-OWN:], default=0.0)
+    return blend(_closed([(d, is_open) for d, is_open in cases if not is_open or d > worst]), everyone)
+
+
+def _closed(cases: Sequence[Tuple[float, bool]]) -> List[float]:
+    """An invoice that is still open gets the days it will take in the end, by the same rule as in `draw`."""
+    waiting = sum(1 for _, is_open in cases if is_open)
+    out, n = [], 0
+    for days, is_open in cases:
+        out.append(draw([], (n + 0.5) / waiting, days) if is_open else days)
+        n += is_open
+    return out
 
 
 def chance_over(values: Sequence[float], limit: float) -> float:
@@ -141,6 +181,7 @@ class World(NamedTuple):
     tax_weeks: Sequence[Tuple[int, int]]    # week in which GST is paid, and the last week it covers
     down: Mapping[str, int] = {}            # work centre: weeks from today in which it stands still
     tax_owed: float = 0.0                   # GST of the time before today, less the credit
+    misses: Sequence[Sequence[float]] = ()  # for each earlier forecast of cash: what really came less what was expected, week by week as far as it is known
 
 
 def consume(expected: Sequence[float], orders: Sequence[Tuple[int, float]], reach: int = 4) -> List[float]:
@@ -172,10 +213,12 @@ def play(world: World, runs: int = RUNS, weeks: int = WEEKS, seed: int = 7) -> D
     for o in world.orders:
         by_product.setdefault(o.product, []).append(o)
     base = {p.id: consume(p.weekly[:weeks], [(week_of(o.due), o.qty) for o in by_product.get(p.id, []) if not o.extra]) for p in world.products}
+    miss = [m for m in world.misses if m] if len(world.misses) >= FORECASTS else []
     for run in range(runs):
         # Every draw is made first and in the same order, so that a change in the figures never shifts another draw.
         rng = random.Random(seed * 100003 + run)
         swing = {p.id: [rng.gauss(0, 1) for _ in range(weeks // 4 + 1)] for p in world.products}
+        habits = {b: sorted(rng.choices(row.late, k=len(row.late))) for b, row in world.buyers.items()}  # the few payments seen could have been others
         pays_new = {b: [rng.random() for _ in range(weeks)] for b in world.buyers}
         pays_owed = [rng.random() for _ in world.owed]
         cancels = {o.number + o.product: rng.random() for o in world.orders}
@@ -185,7 +228,9 @@ def play(world: World, runs: int = RUNS, weeks: int = WEEKS, seed: int = 7) -> D
         flow = [0.0] * weeks
         in_30 = 0.0
         for row, u in zip(world.owed, pays_owed):
-            pay = row.due + draw(world.buyers[row.buyer].late, u, -row.due if row.due < 0 else None)
+            waits = -row.due if row.due < 0 else None
+            late = habits[row.buyer] if waits is None or habits[row.buyer][-1] > waits else world.buyers[row.buyer].late
+            pay = row.due + draw(late, u, waits)
             pay = max(0.0, pay)
             in_30 += row.amount if pay < 30 else 0.0
             if week_of(pay) < weeks:
@@ -277,7 +322,7 @@ def play(world: World, runs: int = RUNS, weeks: int = WEEKS, seed: int = 7) -> D
                     tax[w] += value * p.tax
                     who = world.buyers.get(b)
                     if who and value:
-                        pay = week_of(7 * w + 3 + max(0.0, who.terms + draw(who.late, pays_new[b][w])))
+                        pay = week_of(7 * w + 3 + max(0.0, who.terms + draw(habits[b], pays_new[b][w])))
                         if pay < weeks:
                             flow[pay] += value * (1 + p.tax)
             for m in world.materials:
@@ -296,10 +341,13 @@ def play(world: World, runs: int = RUNS, weeks: int = WEEKS, seed: int = 7) -> D
             if credit > 0:
                 flow[pay] -= credit
                 credit = 0.0
+        # No model knows everything. Each play can be as far off as one of the earlier forecasts was, in either direction.
+        off = miss[run % len(miss)] if miss else ()
+        side = 1 if run // max(1, len(miss)) % 2 else -1
         path, now = [], world.cash
-        for amount in flow:
+        for w, amount in enumerate(flow):
             now += amount
-            path.append(now)
+            path.append(now + (side * off[min(w, len(off) - 1)] if off else 0.0))
         cash_paths.append(path)
         received.append(in_30)
         for p in world.products:

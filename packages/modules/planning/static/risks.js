@@ -110,8 +110,11 @@ async function situations(view) {
   const box = view.root.querySelector("[data-situations]");
   const r = await view.get("/situations");
   const list = (rows) => table([
-    ["What if", (s) => html`<b>${s.title}</b><span class="sub">${s.seen}</span>`], ["Sales sent out", (s) => html`${rupeesShort(s.sales)}<span class="sub">now ${rupeesShort(r.now.sales)}</span>`, "num"], ["Sales late", (s) => html`${rupeesShort(s.late)}<span class="sub">now ${rupeesShort(r.now.late)}</span>`, "num"],
-    ["Lowest cash", (s) => html`${red(rupeesShort(s.lowest), s.lowest < r.floor)}<span class="sub">now ${rupeesShort(r.now.lowest)}</span>`, "num"], ["Cash after 13 weeks", (s) => html`${red(rupeesShort(s.cash_end), s.cash_end < r.floor)}<span class="sub">now ${rupeesShort(r.now.cash_end)}</span>`, "num"], ["Prepare", (s) => s.do],
+    ["What if", (s) => html`<b>${s.title}</b><span class="sub">${s.seen}</span>${s.cash_end > r.now.cash_end && s.sales < r.now.sales && html`<span class="sub late">More cash is no gain here: you only buy less because you sell less</span>`}`],
+    ["Sales you lose", (s) => html`${s.sales < r.now.sales ? red(rupeesShort(r.now.sales - s.sales), true) : "None"}<span class="sub">of ${rupeesShort(r.now.sales)}</span>`, "num"], ["Sent out late", (s) => html`${rupeesShort(s.late)}<span class="sub">expected ${rupeesShort(r.now.late)}</span>`, "num"],
+    ["Lowest cash", (s) => html`${red(rupeesShort(s.lowest), s.lowest < r.floor)}<span class="sub">expected ${rupeesShort(r.now.lowest)}</span>`, "num"],
+    ["Cash after 13 weeks", (s) => html`${red(rupeesShort(s.cash_end), s.cash_end < r.floor)}<span class="sub">expected ${rupeesShort(r.now.cash_end)}</span>`, "num"],
+    ["Prepare", (s) => s.do],
   ], rows, "");
   box.innerHTML = r.single.length ? html`${list(r.single)}${r.pairs.length > 0 && html`<h4>Two at once</h4>${list(r.pairs)}`}<p class="muted small">${r.tried} situations were played. These hurt most: the largest loss of cash and of sales in time comes first.</p>` : html`<p class="muted">${r.tried} situations were played, and none would hurt much.</p>`;
 }
