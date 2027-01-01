@@ -44,7 +44,7 @@ class DealsMixin:
 
     # ── The enquiry ────────────────────────────────────────────────────────
     def create_deal(self, tid: str, cid: str, data: Dict[str, Any], actor: str) -> Dict[str, Any]:
-        """Who asked, and for what. A customer you already have is chosen, anyone else is typed."""
+        """Who asked, and for what. A customer you already have is chosen, anyone else is typed. `lead_id` is a lead that exists already and becomes this deal."""
         qty, price = to_decimal(_amount("The quantity")(data.get("qty"))), to_decimal(_amount("The price")(data.get("target_price")))
         with self.db.transaction(tid):
             customer = self._own("sales_customers", "Customer", tid, cid, data["customer_id"]) if data.get("customer_id") else None
@@ -54,9 +54,13 @@ class DealsMixin:
             if not product and not text(data.get("application")):
                 raise ValueError("Say what they need: a product, or what it is for")
             value = to_decimal(data.get("value") or 0) or qty * (price or to_decimal(item["selling_price"] if item else 0))
-            lead = None
-            if not customer:
+            lead = self._own("sales_leads", "Lead", tid, cid, data["lead_id"]) if data.get("lead_id") else None
+            if lead:
+                if lead["status"] in ("converted", "lost"):
+                    raise ValueError("This lead is a deal already, or closed")
+            elif not customer:
                 lead = self.create_lead(tid, cid, text(data.get("name")) or who, who, text(data.get("email")), text(data.get("phone")), data.get("source") or "manual", float(value))  # type: ignore[attr-defined]
+            if lead:
                 self.db.execute("UPDATE sales_leads SET status = 'converted' WHERE tenant_id = ? AND id = ?", (tid, lead["id"]))
             oid = new_id("opp")
             self.db.execute(

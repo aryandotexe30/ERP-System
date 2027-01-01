@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from tools.demo_company import PASSWORD, PEOPLE, Clock, Demo, gstin
+from tools.demo_leads import add_leads
 
 MONTHS = 26
 FILM_DAYS = 180
@@ -317,6 +318,7 @@ class Tapes(Demo):
         fresh = [n["id"] for n in self.app.db.fetchall("SELECT id FROM dms_notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 6", (self.tid, who))]
         self.app.db.execute(f"UPDATE dms_notifications SET read_at = created_at WHERE tenant_id = ? AND id NOT IN ({', '.join('?' for _ in fresh) or 'NULL'})", (self.tid, *fresh))
         self.deals(soon)
+        add_leads(self.app.services["leads"], self.k, [self.user["owner"], self.user.get("sales", self.user["owner"])], self.items)
 
     def deals(self, soon: Any) -> None:
         """One deal at every stage. The last one still needs its customer and product, which its purchase order sets up."""
