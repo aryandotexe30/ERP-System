@@ -74,7 +74,7 @@ function calendar(plan) {
 function adviceBox(o, open, aiOff) {
   if (!open) return "";
   const a = o.advice;
-  if (a.state === "working") return html`<div class="answer muted">AI is weighing the plan…</div>`;
+  if (a.state === "working") return html`<div class="answer muted">AI is weighing the plan. This can take a minute or two, and you can leave this page.</div>`;
   if (a.state === "ready") {
     const best = o.plan.options.find((x) => x.id === a.best_option);
     return html`<div class="answer"><p>AI's view: ${best.label.charAt(0).toLowerCase() + best.label.slice(1)}</p>${a.why}${a.watch_out && html`<p class="mt-8"><b>Watch:</b> ${a.watch_out}</p>`}${a.next_step && html`<p class="mt-8"><b>Today:</b> ${a.next_step}</p>`}<p class="muted small mt-8">Written by AI from the plan above. The figures are the plan's own. You decide.</p></div>`;
