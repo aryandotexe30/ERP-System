@@ -4,13 +4,13 @@ import datetime as dt
 import json
 import logging
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 from packages.core.utils import new_id, qty_float, to_decimal, today_iso, utc_now_iso
 from packages.modules.po_automation.common import ROBOT, decimal
 from packages.modules.po_automation.matching import plain
 from packages.modules.po_automation.orders import OrdersMixin
-from packages.modules.po_automation.planner import long_date
+from packages.modules.po_automation.planner import buy_groups, long_date
 
 logger = logging.getLogger(__name__)
 
@@ -23,21 +23,52 @@ class CarryOutMixin(OrdersMixin):
     """Turns a checked order into a sales order, reserved stock, work orders and purchases, or into nothing at all."""
 
     def settle(self, tid: str, cid: str, order_id: str) -> None:
-        """Check a new order and, when the limits allow it, carry it out without a person."""
-        self.refresh(tid, cid, order_id)
+        """Check and plan a new order, then ask a person for the go-ahead or, when the limits allow it, carry it out without one.
+
+        Runs in the background. Each finding is saved as it is made, so the screen can show how far it is.
+        """
+        order, done = self._order(tid, cid, order_id), {}
+        if order["status"] != "planning":
+            return
+
+        def tell(stage: str, found: str) -> None:
+            done[stage] = found
+            self._update("poa_orders", tid, order_id, {"work_json": done})
+        seen, problem = None, ""
+        try:
+            seen = self.look(tid, cid, order, tell)
+        except Exception as exc:  # the order stays, and opening it plans it again
+            known = isinstance(exc, (ValueError, KeyError))
+            if not known:
+                logger.exception("Customer order %s could not be planned", order_id)
+            problem = f"The plan could not be made. {exc.args[0]}" if known and exc.args else "The plan could not be made. Open the order to try again"
+        with self.db.transaction(tid):
+            self.db.lock_row("poa_orders", tid, order_id)
+            if self._order(tid, cid, order_id)["status"] != "planning":
+                return
+            self._update("poa_orders", tid, order_id, {"status": "review", "problem": problem})
+            if seen:
+                self._save_look(tid, order_id, seen)
+                self._event(tid, order_id, ROBOT, "Worked out the plan" if seen["plan"]["possible"] else "Looked at it. The plan needs a few answers first")
         if self.settings(tid, cid)["automatic"]:
             self._try_alone(tid, cid, order_id)
         self._tell(tid, cid, self._order(tid, cid, order_id))
 
     def _tell(self, tid: str, cid: str, order: Dict[str, Any]) -> None:
-        """A notice in the Inbox for an order nobody was looking at when it came in."""
+        """A notice in the Inbox once the background work on an order is over."""
         dms = self.services.get("dms")
-        if not dms or (order["source"] != "api" and not order["started_at"] and order["status"] != "done"):
+        if not dms:
             return
         done = order["status"] == "done"
         asks = [c["text"] for c in json.loads(order["checks_json"]) if c["level"] in ("stop", "ask")]
-        subject = f"Customer order {order['ref_no']} was set up by itself" if done else f"Customer order {order['ref_no']} needs you"
-        dms.notify(tid, cid, "customer_po", subject, "" if done else order["problem"] or next(iter(asks), ""), f"#/module/po_automation/incoming?id={order['id']}", permission="sales.write", ref_id=order["id"])
+        plan = json.loads(order["plan_json"])
+        ready = order["status"] == "review" and plan.get("possible") and not any(c["level"] == "stop" for c in json.loads(order["checks_json"]))
+        customer = self._customer(tid, cid, order["customer_id"])["name"] if order["customer_id"] else order["customer_name"]
+        name = f"PO {order['po_number']} from {customer}" if order["po_number"] and customer else f"Customer order {order['ref_no']}"
+        subject = f"{name} was set up by itself" if done else f"{name} is planned and waits for your approval" if ready else f"{name} needs you"
+        body = " ".join(plan["words"]) if ready or done else order["problem"] or next(iter(asks), "")
+        who = [u["id"] for u in self.auth.list_users(tid) if u["is_active"] and self.auth.scopes_allow(u["permissions"], "sales.write") and (not ready or not self._cannot(plan, lambda p, u=u: self.auth.scopes_allow(u["permissions"], p)))]
+        dms.notify(tid, cid, "customer_po", subject, body, f"#/module/po_automation/incoming?id={order['id']}", user_ids=who or None, permission="sales.write", ref_id=order["id"])
 
     def _try_alone(self, tid: str, cid: str, order_id: str) -> None:
         try:
@@ -74,9 +105,17 @@ class CarryOutMixin(OrdersMixin):
         return self.get_order(tid, cid, order_id)
 
     def _may(self, tid: str, user_id: str, plan: Dict[str, Any]) -> None:
+        what = self._cannot(plan, lambda p: self.auth.has_permission(tid, user_id, p))
+        if what:
+            raise PermissionError(f"This plan would {what}, which your role can't do. Ask someone who can to approve it")
+
+    @staticmethod
+    def _cannot(plan: Dict[str, Any], can: Callable[[str], bool]) -> str:
+        """What a plan does that this person may not do, or nothing."""
         for wanted, permission, what in ((plan["make"] or plan["outside"], "manufacturing.write", "start production"), (plan["buy"], "procurement.write", "buy from suppliers")):
-            if wanted and not self.auth.has_permission(tid, user_id, permission):
-                raise PermissionError(f"This plan would {what}, which your role can't do. Ask someone who can to go ahead")
+            if wanted and not can(permission):
+                return what
+        return ""
 
     def _set_up(self, tid: str, cid: str, order: Dict[str, Any], seen: Dict[str, Any], actor: str, automatic: bool) -> None:
         """Runs inside the caller's transaction, so any failure takes everything back."""
@@ -132,11 +171,8 @@ class CarryOutMixin(OrdersMixin):
 
     def _buy(self, tid: str, cid: str, oid: str, wanted: List[Dict[str, Any]], always_wait: bool, actor: str) -> None:
         """One purchase order per supplier and arrival day. Items nobody has supplied yet go to Purchases as a request."""
-        groups: Dict[Any, List[Dict[str, Any]]] = {}
-        for need in wanted:
-            known = need.get("vendor_id") and need.get("unit_cost")
-            groups.setdefault((need["vendor_id"], need["arrives"]) if known else ("", ""), []).append(need)
-        for (vendor_id, arrives), needs in groups.items():
+        for group in buy_groups(wanted):
+            vendor_id, arrives, needs = group["vendor_id"], group["arrives"], group["needs"]
             names = ", ".join(f"{qty_float(n['qty']):g} {n['uom']} of {n['name']}" for n in needs)
             lines = [{"item_id": n["item_id"], "sku": n["sku"], "description": n["name"], "qty": n["qty"], "unit_cost": n.get("unit_cost") or 0, "estimated_cost": n.get("unit_cost") or 0,
                       "tax_rate": float(self._item(tid, cid, n["item_id"])["tax_rate"])} for n in needs]

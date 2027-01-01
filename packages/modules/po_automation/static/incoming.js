@@ -38,7 +38,7 @@ export async function incomingTab(view) {
     sample: async () => addForm(view, (await view.get("/sample")).text),
   };
   takeDrops(view);
-  if (orders.some((o) => o.status === "reading")) setTimeout(() => view.current() && view.reload(), 3000);
+  if (orders.some((o) => ["reading", "planning"].includes(o.status))) setTimeout(() => view.current() && !document.querySelector("dialog[open]") && view.reload(), 2500);
 }
 
 function note(o) {
@@ -46,7 +46,7 @@ function note(o) {
   if (o.status === "unread") return o.problem;
   if (o.status !== "review") return "";
   const more = o.waits_for.length - 1;
-  return o.waits_for.length ? `${o.waits_for[0]}${more > 0 ? `, and ${more} more` : ""}` : "Ready for your go-ahead";
+  return o.waits_for.length ? `${o.waits_for[0]}${more > 0 ? `, and ${more} more` : ""}` : "Planned. One approval sets everything up";
 }
 
 async function send(view, body) {

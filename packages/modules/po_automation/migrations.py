@@ -182,4 +182,10 @@ POA_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_poa_work_card ON poa_work (tenant_id, job_card_id);
         """,
     ),
+    (
+        "poa_003_work",
+        """
+        ALTER TABLE poa_orders ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}';  -- what the background work has found so far
+        """,
+    ),
 ]

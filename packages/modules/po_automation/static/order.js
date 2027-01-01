@@ -5,6 +5,10 @@ import { incomingTab } from "./incoming.js";
 import { lookedCard, planCards, trackCard } from "./plan.js";
 import { hours, list, state, sure, writes } from "./shared.js";
 
+/** The background work on a new order, as far as it is. */
+const workCard = (o) => card("Working it out", list(o.work.map((x) => html`<li class="${x.found ? "is-ok" : "is-info"}"><span class="mark">${icon(x.found ? "check" : "clock")}</span><div class="what"><b>${x.title}</b><span class="sub">${x.found || "Looking…"}</span></div></li>`)),
+  { note: "This runs in the background. You can leave this page, and your Inbox tells you when the plan is ready for your approval." });
+
 const OPEN = ["review", "unread"];
 
 export async function orderScreen(view, id) {
@@ -20,16 +24,17 @@ export async function orderScreen(view, id) {
         ${open && button("Turn down", "reject")}
         ${o.status === "done" && writes() && !["Sent", "Cancelled"].includes(o.track.stage) && button("Undo everything", "undo")}
         ${["rejected", "undone"].includes(o.status) && writes() && button("Open again", "reopen")}
-        ${ready && button("Set everything up", "go", {}, "primary")}</div></div>
+        ${ready && button("Approve the plan", "go", {}, "primary")}</div></div>
       ${facts([["PO date", o.po_date && date(o.po_date)], ["Wanted by", o.needed_by ? date(o.needed_by) : open && "No date given"], ["Worth with GST", o.value > 0 && money(o.value)], ["Deliver to", o.said.ship_to], ["Came in", dateTime(o.created_at)]])}
       ${open && html`<div class="row gap-6 wrap">${button("Correct these details", "details")}${(o.status === "unread" || o.customer_score < 100) && button("Choose the customer", "customer")}</div>`}</section>
     ${o.status === "reading" && html`<section class="card">${empty("AI is reading the file. This can take a minute or two, and you can leave this page.", "", "clock")}</section>`}
+    ${o.status === "planning" && workCard(o)}
     ${o.status === "unread" && html`<div class="note">${o.problem || "This file has not been read yet."} You can also add the lines by hand and compare them with the original below.</div>${o.has_file && !ai && writes() && html`<p class="mb-12">${button("Read it with AI", "read", {}, "primary")}</p>`}`}
     ${o.track && trackCard(o)}
     ${o.status === "review" && checksCard(o, open)}
     ${o.status === "review" && lookedCard(o)}
     <div class="grid-main">${linesCard(o, open)}${originalCard(o)}</div>
-    ${o.status !== "reading" && planCards(o, open, ai)}
+    ${!["reading", "planning"].includes(o.status) && planCards(o, open, ai)}
     ${card("What has happened", table([["When", (e) => dateTime(e.at)], ["What", (e) => e.what], ["Who", (e) => e.who]], [...o.events].reverse()))}`);
 
   const at = `/orders/${id}`;
@@ -50,20 +55,21 @@ export async function orderScreen(view, id) {
     undo: () => reasonForm("Undo everything?", "Cancels the sales order, work orders and purchases this order set up, and frees the stock. It is refused once work has started or goods have moved.", "Undo everything", (d) => view.post(`${at}/undo`, d).then(redo)),
     reopen: () => view.post(`${at}/reopen`).then(redo),
     download: async () => saveFile(await view.get(`${at}/original`)),
-    go: () => confirmAction("Set everything up?", whatHappens(o, asks), "Set it up", async () => {
+    go: () => confirmAction("Approve this plan?", whatHappens(o, asks), "Approve", async () => {
       try {
         await view.post(`${at}/go-ahead`, { plan_key: o.plan.key });
       } catch (err) {
         await redo();
         throw err;
       }
-      view.toast("Everything is set up");
+      view.toast("Approved. Everything is set up");
       await redo();
     }),
     handOver: (a) => handOverForm(view, o, a),
     order: (a) => supplierForm(view, o, o.track.links.find((x) => x.id === a.id)),
   };
   showOriginal(view, o);
+  if (o.status === "planning") setTimeout(() => view.current() && !document.querySelector("dialog[open]") && view.reload(), 1200);
   if (o.status === "reading" || o.advice.state === "working") setTimeout(() => view.current() && !document.querySelector("dialog[open]") && view.reload(), 3000);
 }
 

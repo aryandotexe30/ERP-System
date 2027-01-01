@@ -68,7 +68,7 @@ class OrdersMixin(PeopleMixin):
             if not same:
                 self._insert("poa_orders", {
                     "id": order_id, "tenant_id": tid, "company_id": cid, "ref_no": self.numbering.next_number(tid, cid, "CPO"), "source": source or ("file" if raw else "text"), "filename": name, "file_key": key,
-                    "content_type": kind, "content_hash": digest, "original_text": (text or words)[:reading.MAX_TEXT], "status": "unread" if document is None else "review", "customer_id": customer_id,
+                    "content_type": kind, "content_hash": digest, "original_text": (text or words)[:reading.MAX_TEXT], "status": "unread" if document is None else "planning", "started_at": utc_now_iso(), "customer_id": customer_id,
                     "customer_score": 100 if customer_id else 0, "customer_how": "Chosen when it was added" if customer_id else "", "created_by": user["id"], "created_at": utc_now_iso(),
                 })
                 self._event(tid, order_id, user["id"], {"api": "Arrived through the API address", "text": "Added as text"}.get(source or ("" if raw else "text"), f"Added from {name or 'a file'}"))
@@ -81,7 +81,7 @@ class OrdersMixin(PeopleMixin):
         if document is None:
             self.start_ai(tid, cid, order_id, user)
         else:
-            self.settle(tid, cid, order_id)
+            self._run(self.settle, tid, cid, order_id)
         return self.get_order(tid, cid, order_id)
 
     def _read_here(self, raw: bytes, text: str, name: str, kind: str) -> Tuple[Optional[Dict[str, Any]], str]:
@@ -107,7 +107,7 @@ class OrdersMixin(PeopleMixin):
         own = str((self.services["tenancy"].get_company(tid, cid) or {}).get("tax_id") or "").upper()
         gstins = [g for g in doc["gstins"] if g != own]
         changes: Dict[str, Any] = {
-            "read_by": read_by, "status": "review", "problem": "", "customer_name": doc["customer_name"], "po_number": doc["po_number"], "po_date": doc["po_date"], "needed_by": doc["needed_by"],
+            "read_by": read_by, "status": "planning", "started_at": utc_now_iso(), "work_json": {}, "problem": "", "customer_name": doc["customer_name"], "po_number": doc["po_number"], "po_date": doc["po_date"], "needed_by": doc["needed_by"],
             "read_json": {"gstins": gstins, "ship_to": doc["ship_to"], "total": str(doc["total"]) if doc["total"] is not None else "", "currency": doc["currency"], "skipped": doc["skipped"]},
         }
         if not order["customer_id"]:

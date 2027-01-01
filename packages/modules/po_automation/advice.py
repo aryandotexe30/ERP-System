@@ -103,9 +103,15 @@ class AdviceMixin(CarryOutMixin):
         self.settle(tid, cid, order_id)
 
     def free_stuck(self, tid: str, cid: str) -> None:
-        """A reading that a restart cut short can be started again."""
+        """A reading that a restart cut short can be started again. Planning changes nothing outside the order, so it simply runs again."""
         import datetime as dt
 
+        quiet = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).replace(microsecond=0).isoformat()
+        for order in self._rows("poa_orders", tid, company_id=cid, status="planning"):
+            if order["started_at"] < quiet:
+                took = self.db.execute("UPDATE poa_orders SET started_at = ? WHERE tenant_id = ? AND id = ? AND status = 'planning' AND started_at = ?", (utc_now_iso(), tid, order["id"], order["started_at"]))
+                if took.rowcount == 1:
+                    self._run(self.settle, tid, cid, order["id"])
         since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=STUCK_MINUTES)).replace(microsecond=0).isoformat()
         self.db.execute("UPDATE poa_orders SET status = 'unread', problem = 'Reading was cut short. Try again' WHERE tenant_id = ? AND company_id = ? AND status = 'reading' AND started_at < ?", (tid, cid, since))
 

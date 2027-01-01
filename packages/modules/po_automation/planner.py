@@ -273,6 +273,16 @@ def _faster(facts: engine.Facts, result: Dict[str, Any], wanted: Dict[str, Decim
     return f"If {item.name} came today, everything could go on {long_date(sooner)} instead of {long_date(last)}" if sooner < last else ""
 
 
+def buy_groups(wanted: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One purchase order per supplier and arrival day. What nobody has supplied yet is the group without a supplier."""
+    groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for need in wanted:
+        known = need.get("vendor_id") and need.get("unit_cost")
+        key = (need["vendor_id"], need["arrives"]) if known else ("", "")
+        groups.setdefault(key, {"vendor_id": key[0], "vendor": need.get("vendor", "") if known else "", "arrives": key[1], "needs": []})["needs"].append(need)
+    return list(groups.values())
+
+
 def words_for(plan: Dict[str, Any]) -> List[str]:
     """The plan in plain sentences. Every figure comes from the plan itself."""
     out = []

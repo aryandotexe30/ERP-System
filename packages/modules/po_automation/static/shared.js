@@ -4,11 +4,15 @@ import { badge, html } from "/js/ui.js";
 export const writes = () => can("sales.write");
 
 const STATES = {
-  reading: ["in_progress", "Being read"], unread: ["pending", "Needs typing in"], review: ["pending", "Needs you"], done: ["completed", "Set up"], rejected: ["cancelled", "Turned down"], undone: ["archived", "Undone"],
+  reading: ["in_progress", "Being read"], planning: ["in_progress", "Being planned"], unread: ["pending", "Needs typing in"], review: ["pending", "Needs you"], done: ["completed", "Set up"], rejected: ["cancelled", "Turned down"], undone: ["archived", "Undone"],
 };
 const STAGES = { "Waiting for approval to buy": "pending", "Needs a supplier": "pending", "Waiting for materials": "in_progress", "Being made": "in_progress", "Ready to send": "ready", Sent: "delivered", Cancelled: "cancelled" };
 
+/** Nothing is left but the one approval. */
+export const ready = (o) => o.status === "review" && (o.waits_for ? o.possible && !o.waits_for.length : o.plan.possible && !o.checks.some((c) => ["stop", "ask"].includes(c.level)));
+
 export const state = (order) => {
+  if (ready(order)) return badge("pending", "Waits for your approval");
   const stage = order.stage || order.track?.stage;
   return order.status === "done" && stage ? badge(STAGES[stage] || "ready", stage) : badge(...STATES[order.status]);
 };

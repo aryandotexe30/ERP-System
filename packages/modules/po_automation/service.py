@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from packages.core.utils import to_decimal, today_iso
 from packages.modules.po_automation.advice import AdviceMixin
 from packages.modules.po_automation.common import ROBOT, SEND
+from packages.modules.po_automation.looked import STAGES
 
 
 class PoAutomationService(AdviceMixin):
@@ -20,7 +21,7 @@ class PoAutomationService(AdviceMixin):
         for order in self._rows("poa_orders", tid, "created_at DESC, ref_no DESC", company_id=cid):
             checks = json.loads(order["checks_json"])
             row = {**{k: order[k] for k in ("id", "ref_no", "status", "po_number", "po_date", "needed_by", "source", "filename", "problem", "created_at")}, "customer": customers.get(order["customer_id"], order["customer_name"]),
-                   "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "waits_for": [c["text"] for level in ("stop", "ask") for c in checks if c["level"] == level]}
+                   "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "possible": bool(json.loads(order["plan_json"]).get("possible")), "waits_for": [c["text"] for level in ("stop", "ask") for c in checks if c["level"] == level]}
             if order["status"] == "done":
                 track = self.track(tid, cid, order)
                 row.update(stage=track["stage"], due=track["due"], last=track["last"], late=track["late"])
@@ -45,12 +46,15 @@ class PoAutomationService(AdviceMixin):
                 ours = self.sales.resolve_unit_price(tid, cid, ln["item_id"], float(ln["qty"] or 1), customer["price_tier"] if customer else "standard")
             lines.append({**{k: ln[k] for k in ("id", "line_no", "raw", "code", "description", "unit", "needed_by", "score", "how", "price_use")}, **label(ln["item_id"]), "confirmed": bool(ln["confirmed"]), "our_price": ours,
                           **{k: float(ln[k]) if ln[k] else None for k in ("qty", "price", "tax_rate", "amount")}, "others": [{**label(o["item_id"]), "score": o["score"]} for o in json.loads(ln["others_json"])]})
+        if order["status"] == "planning":
+            self.free_stuck(tid, cid)
+        found = json.loads(order["work_json"])
         advice = json.loads(order["advice_json"])
         plan = json.loads(order["plan_json"])
         return {
             **{k: order[k] for k in ("id", "ref_no", "status", "source", "filename", "content_type", "original_text", "read_by", "problem", "customer_id", "customer_name", "customer_how", "customer_score", "po_number", "po_date", "needed_by", "sales_order_id", "created_at", "decided_at")},
             "customer": customer["name"] if customer else "", "customer_known": bool(customer), "said": json.loads(order["read_json"]), "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "has_file": bool(order["file_key"]),
-            "lines": lines, "checks": json.loads(order["checks_json"]), "plan": plan, "advice": advice if advice.get("key") == plan.get("key") else {},
+            "work": [{"stage": k, "title": t, "found": found.get(k, "")} for k, t in STAGES] if order["status"] in ("reading", "planning") else [], "lines": lines, "checks": json.loads(order["checks_json"]), "plan": plan, "advice": advice if advice.get("key") == plan.get("key") else {},
             "track": self.track(tid, cid, order) if order["status"] == "done" else None,
             "events": [{"who": names.get(e["actor"], "Someone who left"), "what": e["what"], "at": e["created_at"]} for e in self._rows("poa_events", tid, "seq", order_id=order_id)],
         }
