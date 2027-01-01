@@ -15,9 +15,9 @@ from typing import Any, Callable, Dict
 
 logger = logging.getLogger(__name__)
 
-# Outside channels are switched on with environment variables, so no password is ever kept in the database or shown on screen.
+# A company connects its email account in the app (mail_account.py). These variables switch a channel on for the whole server.
 SETUP = {
-    "email": ("Email", "Needs a mail account: set ERP_SMTP_HOST, ERP_SMTP_FROM and, if it asks for a sign-in, ERP_SMTP_USER and ERP_SMTP_PASSWORD, then restart."),
+    "email": ("Email", "Sends from the account under Email account. Until one is connected, nothing leaves this app."),
     "webhook": ("Webhook", "Sends each notice to another program: set ERP_WEBHOOK_URL (https) and ERP_WEBHOOK_SECRET, then restart."),
     "push": ("Phone push", "Needs a phone app, which does not exist yet. The Inbox works in a phone's browser."),
 }
@@ -68,10 +68,8 @@ def _send_webhook(message: Dict[str, Any]) -> None:
         pass
 
 
-def start_worker(tick: Callable[[], Any], every_seconds: int = 30) -> bool:
-    """Send waiting messages in the background. Runs only when a channel is connected."""
-    if not any(connected(c) for c in SETUP):
-        return False
+def start_worker(tick: Callable[[], Any], every_seconds: int = 30) -> None:
+    """Send waiting messages in the background."""
 
     def loop() -> None:
         while True:
@@ -82,4 +80,3 @@ def start_worker(tick: Callable[[], Any], every_seconds: int = 30) -> bool:
                 logger.exception("Sending notices failed")
 
     threading.Thread(target=loop, name="dms-sender", daemon=True).start()
-    return True

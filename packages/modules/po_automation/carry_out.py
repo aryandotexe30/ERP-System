@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List
 from packages.core.utils import new_id, qty_float, to_decimal, today_iso, utc_now_iso
 from packages.modules.po_automation.common import ROBOT, decimal
 from packages.modules.po_automation.matching import plain
-from packages.modules.po_automation.orders import OrdersMixin
+from packages.modules.po_automation.teams import TeamsMixin
 from packages.modules.po_automation.planner import buy_groups, long_date
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ class PlanChanged(ValueError):
     pass
 
 
-class CarryOutMixin(OrdersMixin):
+class CarryOutMixin(TeamsMixin):
     """Turns a checked order into a sales order, reserved stock, work orders and purchases, or into nothing at all."""
 
     def settle(self, tid: str, cid: str, order_id: str) -> None:
@@ -50,7 +50,7 @@ class CarryOutMixin(OrdersMixin):
             if seen:
                 self._save_look(tid, order_id, seen)
                 self._event(tid, order_id, ROBOT, "Worked out the plan" if seen["plan"]["possible"] else "Looked at it. The plan needs a few answers first")
-        if self.settings(tid, cid)["automatic"]:
+        if self.settings(tid, cid)["automatic"] and order["source"] != "email":  # an email can be forged, so a person approves it
             self._try_alone(tid, cid, order_id)
         self._tell(tid, cid, self._order(tid, cid, order_id))
 
@@ -166,6 +166,11 @@ class CarryOutMixin(OrdersMixin):
 
         self._update("poa_orders", tid, oid, {
             "status": "done", "sales_order_id": sale["id"], "automatic": automatic, "decided_by": actor, "decided_at": utc_now_iso(), "checks_json": seen["checks"], "plan_json": plan, "order_value": to_decimal(sale["grand_total"])})
+        numbers: Dict[str, List[str]] = {}
+        for link in self._rows("poa_links", tid, "seq", order_id=oid):
+            numbers.setdefault(link["kind"], []).append(link["ref_no"])
+        waiting = [r["po_no"] for r in self.db.fetchall("SELECT p.po_no FROM proc_purchase_orders p JOIN poa_links l ON l.ref_id = p.id WHERE l.tenant_id = ? AND l.order_id = ? AND p.status = 'pending_approval'", (tid, oid))]
+        self._send_out(tid, cid, oid, self._drafts(tid, cid, order, plan, to_decimal(sale["grand_total"]), numbers, waiting), actor)
         self._event(tid, oid, actor, "Set everything up by itself, within your limits" if automatic else "Accepted the plan, and everything was set up")
         self._log(tid, actor, "order_carried_out", "poa_order", oid, {"po_number": order["po_number"], "sales_order": sale["order_no"], "automatic": automatic})
 
@@ -212,6 +217,7 @@ class CarryOutMixin(OrdersMixin):
             made = self.procurement.create_po(tid, cid, vendor["id"], lines, expected_date=arrives, actor_id=actor, requisition_id=req["id"])
             names = ", ".join(f"{qty_float(ln['qty']):g} of {ln['description']}" for ln in lines)
             self._link(tid, order_id, "purchase_order", made["id"], made["po_no"], f"Buy {names} from {made['vendor_name']}")
+            self._tell_supplier(tid, cid, order_id, made, [{**ln, "name": ln["description"], "uom": self._item(tid, cid, ln["item_id"])["uom"]} for ln in lines], actor)
             self._event(tid, order_id, actor, f"Ordered {names} from {made['vendor_name']}")
         return self.get_order(tid, cid, order_id)
 
@@ -232,6 +238,7 @@ class CarryOutMixin(OrdersMixin):
             why = f"Customer PO {order['po_number']} undone" + (f": {reason.strip()}" if reason.strip() else "")
             for link in self._rows("poa_links", tid, "seq DESC", order_id=order_id):
                 self._cancel(tid, cid, link, why, actor)
+            self._take_back(tid, cid, order, actor)
             self.db.execute("DELETE FROM poa_claims WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
             self.db.execute("DELETE FROM poa_work WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
             self.db.execute("DELETE FROM poa_links WHERE tenant_id = ? AND order_id = ?", (tid, order_id))

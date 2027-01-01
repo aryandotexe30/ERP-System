@@ -74,6 +74,11 @@ def _staff_routes(router: Router, services: Dict[str, Any], svc: DocumentsPortal
     post("/preferences", ANYONE, lambda t, c, w, i, d: svc.save_preferences(t, c, w, d), method="PUT")
     get("/notice-settings", ADMIN, lambda t, c, w, r: svc.notice_settings(t, c))
     post("/notice-settings/{id}", ADMIN, svc.save_notice_setting, method="PUT")
+    get("/mail-account", ADMIN, lambda t, c, w, r: svc.mail_account(t, c))
+    post("/mail-account", ADMIN, lambda t, c, w, i, d: svc.save_mail_account(t, c, w, d), method="PUT")
+    post("/mail-account/remove", ADMIN, lambda t, c, w, i, d: svc.remove_mail_account(t, c, w))
+    post("/mail-account/test", ADMIN, lambda t, c, w, i, d: svc.try_mail(t, c, w))
+    post("/mail-account/read", ADMIN, lambda t, c, w, i, d: (svc.read_new_mail(t, c), svc.mail_account(t, c))[1])
 
     # Portals, from the company's side
     get("/portals/settings", PORTALS, lambda t, c, w, r: svc.portal_settings(t, c))

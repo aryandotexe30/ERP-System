@@ -298,4 +298,43 @@ DMS_MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "dms_003_mail_account",
+        """
+        CREATE TABLE IF NOT EXISTS dms_mail_accounts (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            address TEXT NOT NULL,
+            from_name TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL,
+            smtp_host TEXT NOT NULL,
+            smtp_port INTEGER NOT NULL,
+            imap_host TEXT NOT NULL DEFAULT '',
+            imap_port INTEGER NOT NULL DEFAULT 993,
+            username TEXT NOT NULL DEFAULT '',
+            password_sealed TEXT NOT NULL,         -- never sent back or logged
+            read_on INTEGER NOT NULL DEFAULT 0,
+            folder TEXT NOT NULL DEFAULT 'INBOX',
+            uid_validity TEXT NOT NULL DEFAULT '', -- where reading has got to
+            last_uid BIGINT NOT NULL DEFAULT 0,
+            looked_at INTEGER NOT NULL DEFAULT 0,  -- how many messages
+            checked_at TEXT NOT NULL DEFAULT '',
+            read_error TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS dms_mail_taken ( -- only messages something was made of
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """,
+    ),
 ]

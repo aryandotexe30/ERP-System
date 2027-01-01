@@ -13,9 +13,11 @@ def _register_services(services: Dict[str, Any]) -> None:
     svc = PoAutomationService(services)
     services["po_automation"] = svc
     if services.get("dms"):
+        services["dms"].mail_readers.append(svc.from_mail)
         services["dms"].register_record_type("customer_po", "Customer order", "poa_orders", "ref_no", "customer_name", "sales.read", "#/module/po_automation/incoming?q={no}")
     services["events"].subscribe(events_schema.MFG_WORK_ORDER_COMPLETED, svc.on_goods_in)
     services["events"].subscribe(events_schema.PROCUREMENT_GRN_RECEIVED, svc.on_goods_in)
+    services["events"].subscribe(events_schema.PROCUREMENT_PO_APPROVED, svc.on_po_approved)
 
 
 def get_manifest() -> ModuleManifest:

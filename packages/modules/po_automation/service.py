@@ -6,12 +6,12 @@ import random
 from typing import Any, Dict, List
 
 from packages.core.utils import to_decimal, today_iso
-from packages.modules.po_automation.advice import AdviceMixin
 from packages.modules.po_automation.common import ROBOT, SEND
 from packages.modules.po_automation.looked import STAGES
+from packages.modules.po_automation.mailbox import MailboxMixin
 
 
-class PoAutomationService(AdviceMixin):
+class PoAutomationService(MailboxMixin):
     """Customer purchase orders, from the document to the shop floor."""
 
     def list_orders(self, tid: str, cid: str) -> Dict[str, Any]:
@@ -26,7 +26,7 @@ class PoAutomationService(AdviceMixin):
                 track = self.track(tid, cid, order)
                 row.update(stage=track["stage"], due=track["due"], last=track["last"], late=track["late"])
             out.append(row)
-        return {"orders": out, "settings": self.settings(tid, cid)}
+        return {"orders": out, "settings": self.settings(tid, cid), "mail": self._mail_state(self._mail(tid, cid))}
 
     def get_order(self, tid: str, cid: str, order_id: str) -> Dict[str, Any]:
         order = self._order(tid, cid, order_id)
@@ -52,10 +52,12 @@ class PoAutomationService(AdviceMixin):
         advice = json.loads(order["advice_json"])
         plan = json.loads(order["plan_json"])
         return {
-            **{k: order[k] for k in ("id", "ref_no", "status", "source", "filename", "content_type", "original_text", "read_by", "problem", "customer_id", "customer_name", "customer_how", "customer_score", "po_number", "po_date", "needed_by", "sales_order_id", "created_at", "decided_at")},
+            **{k: order[k] for k in ("id", "ref_no", "status", "source", "sender", "filename", "content_type", "original_text", "read_by", "problem", "customer_id", "customer_name", "customer_how", "customer_score", "po_number", "po_date", "needed_by", "sales_order_id", "created_at", "decided_at")},
             "customer": customer["name"] if customer else "", "customer_known": bool(customer), "said": json.loads(order["read_json"]), "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "has_file": bool(order["file_key"]),
             "work": [{"stage": k, "title": t, "found": found.get(k, "")} for k, t in STAGES] if order["status"] in ("reading", "planning") else [], "lines": lines, "checks": json.loads(order["checks_json"]), "plan": plan, "advice": advice if advice.get("key") == plan.get("key") else {},
             "track": self.track(tid, cid, order) if order["status"] == "done" else None,
+            # Before the approval these are drafts of what would go out. After it, they are what did.
+            "messages": [{**d, "state": "draft"} for d in self._drafts(tid, cid, order, plan, float(order["order_value"]))] if order["status"] == "review" and plan.get("possible") and customer else self.messages(tid, cid, order_id), "mail": self._mail_state(self._mail(tid, cid)),
             "events": [{"who": names.get(e["actor"], "Someone who left"), "what": e["what"], "at": e["created_at"]} for e in self._rows("poa_events", tid, "seq", order_id=order_id)],
         }
 

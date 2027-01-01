@@ -14,7 +14,8 @@ def _register_services(services: Dict[str, Any]) -> None:
     services["dms"] = svc
     services["notifications"] = svc
     svc.subscribe(services["events"])
-    channels.start_worker(svc.tick)
+    if any(channels.connected(c) for c in channels.SETUP) or svc.db.fetchone("SELECT id FROM dms_mail_accounts LIMIT 1"):
+        svc.start_sending()
 
 
 def get_manifest() -> ModuleManifest:

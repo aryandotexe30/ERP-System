@@ -188,4 +188,48 @@ POA_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE poa_orders ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}';  -- what the background work has found so far
         """,
     ),
+    (
+        "poa_004_messages",
+        """
+        ALTER TABLE poa_orders ADD COLUMN sender TEXT NOT NULL DEFAULT '';  -- who mailed it, when it came by email
+
+        CREATE TABLE IF NOT EXISTS poa_teams (     -- who is told when an order is approved
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            team TEXT NOT NULL,
+            is_on INTEGER NOT NULL DEFAULT 1,
+            by_itself INTEGER NOT NULL DEFAULT 0,  -- suppliers and customers: send without a person pressing Send
+            user_ids_json TEXT NOT NULL DEFAULT '[]',
+            emails_json TEXT NOT NULL DEFAULT '[]',
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (tenant_id, company_id, team)
+        );
+
+        CREATE TABLE IF NOT EXISTS poa_messages (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            order_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            batch TEXT NOT NULL,                   -- plan|supplier|hand_over|undo
+            team TEXT NOT NULL,
+            to_name TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT NOT NULL,
+            user_ids_json TEXT NOT NULL,
+            emails_json TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            po_no TEXT NOT NULL DEFAULT '',        -- for a supplier, the purchase order it is about
+            state TEXT NOT NULL,                   -- held|ready|out|by_hand|withdrawn
+            outbox_json TEXT NOT NULL,             -- the emails it went out as
+            told INTEGER NOT NULL DEFAULT 0,       -- people who have it in their Inbox
+            decided_by TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_poa_messages_order ON poa_messages (tenant_id, order_id);
+        """,
+    ),
 ]

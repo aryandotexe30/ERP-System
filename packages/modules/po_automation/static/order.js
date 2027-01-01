@@ -2,6 +2,7 @@ import { can } from "/js/api.js";
 import { button, card, confirmAction, date, dateTime, empty, facts, html, icon, money, notesLink, openForm, qty, rupees, table, today } from "/js/ui.js";
 import { previewFile, saveFile } from "/modules/dms_portals/files.js";
 import { incomingTab } from "./incoming.js";
+import { messageActions, messagesCard } from "./messages.js";
 import { lookedCard, planCards, trackCard } from "./plan.js";
 import { hours, list, state, sure, writes } from "./shared.js";
 
@@ -31,16 +32,19 @@ export async function orderScreen(view, id) {
     ${o.status === "planning" && workCard(o)}
     ${o.status === "unread" && html`<div class="note">${o.problem || "This file has not been read yet."} You can also add the lines by hand and compare them with the original below.</div>${o.has_file && !ai && writes() && html`<p class="mb-12">${button("Read it with AI", "read", {}, "primary")}</p>`}`}
     ${o.track && trackCard(o)}
+    ${["done", "undone"].includes(o.status) && messagesCard(o)}
     ${o.status === "review" && checksCard(o, open)}
     ${o.status === "review" && lookedCard(o)}
     <div class="grid-main">${linesCard(o, open)}${originalCard(o)}</div>
     ${!["reading", "planning"].includes(o.status) && planCards(o, open, ai)}
+    ${o.status === "review" && messagesCard(o)}
     ${card("What has happened", table([["When", (e) => dateTime(e.at)], ["What", (e) => e.what], ["Who", (e) => e.who]], [...o.events].reverse()))}`);
 
   const at = `/orders/${id}`;
   const redo = async () => { await view.reload(); };
   const line = (lineId) => o.lines.find((ln) => ln.id === lineId);
   view.actions = {
+    ...messageActions(view, o),
     back: () => view.go(incomingTab),
     details: () => detailsForm(view, o), customer: () => customerForm(view, o), line: (a) => lineForm(view, o, line(a.id)), pack: (a) => packForm(view, o, line(a.id)),
     add: () => lineForm(view, o),
@@ -52,7 +56,7 @@ export async function orderScreen(view, id) {
     read: () => view.post(`${at}/read`).then(redo),
     advice: () => view.post(`${at}/advice`).then(redo),
     reject: () => reasonForm("Turn this order down?", "Nothing is sent to the customer. You can open it again later.", "Turn down", (d) => view.post(`${at}/reject`, d).then(redo)),
-    undo: () => reasonForm("Undo everything?", "Cancels the sales order, work orders and purchases this order set up, and frees the stock. It is refused once work has started or goods have moved.", "Undo everything", (d) => view.post(`${at}/undo`, d).then(redo)),
+    undo: () => reasonForm("Undo everything?", "Cancels the sales order, work orders and purchases this order set up, frees the stock, and tells everyone on it who had been told. Messages to suppliers or the customer are written for you to send. It is refused once work has started or goods have moved.", "Undo everything", (d) => view.post(`${at}/undo`, d).then(redo)),
     reopen: () => view.post(`${at}/reopen`).then(redo),
     download: async () => saveFile(await view.get(`${at}/original`)),
     go: () => confirmAction("Approve this plan?", whatHappens(o, asks), "Approve", async () => {
@@ -62,7 +66,7 @@ export async function orderScreen(view, id) {
         await redo();
         throw err;
       }
-      view.toast("Approved. Everything is set up");
+      view.toast("Approved. Everything is set up, and your teams are told");
       await redo();
     }),
     handOver: (a) => handOverForm(view, o, a),
@@ -78,7 +82,16 @@ function whatHappens(o, asks) {
   const count = (n, one, many) => n > 0 && `${n} ${n === 1 ? one : many}`;
   const parts = ["a sales order with its stock set aside", count(plan.make.length, "work order", "work orders"), count(plan.outside.length, "job work order", "job work orders"), plan.buy.length > 0 && `purchases for ${count(plan.buy.length, "item", "items")}`].filter(Boolean);
   const said = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
-  return `This makes ${said}. No email goes to anyone. You can undo it until work starts.${asks.length ? ` You are accepting ${asks.length === 1 ? "one point" : `${asks.length} points`} listed under Needs you.` : ""}`;
+  return `This makes ${said}. ${told(o)} You can undo it until work starts.${asks.length ? ` You are accepting ${asks.length === 1 ? "one point" : `${asks.length} points`} listed under Needs you.` : ""}`;
+}
+
+function told(o) {
+  const inside = o.messages.filter((m) => !m.outside);
+  const outside = o.messages.filter((m) => m.outside);
+  const alone = outside.filter((m) => m.by_itself && o.mail.connected);
+  const staff = inside.length ? `${inside.length} ${inside.length === 1 ? "message goes" : "messages go"} to your teams${o.mail.connected ? ", in the Inbox and by email" : " in the Inbox"}.` : "";
+  if (alone.length) return `${staff} ${alone.map((m) => m.to_name).join(", ")} ${alone.length === 1 ? "is" : "are"} emailed too, by your own setting.`;
+  return `${staff}${outside.length ? " Messages to people outside wait for you to press Send." : ""}`;
 }
 
 // ── What needs a person ─────────────────────────────────────────────────

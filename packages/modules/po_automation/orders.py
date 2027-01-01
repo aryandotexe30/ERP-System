@@ -21,6 +21,7 @@ from packages.modules.reports.importer import read_rows as sheet_rows
 
 MAX_FILE = 5_000_000
 CLOSED = ("rejected", "undone")
+FREE_MAIL = ("gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.in", "outlook.com", "hotmail.com", "live.com", "rediffmail.com", "icloud.com", "zohomail.in")
 
 
 def rupees(value: Any) -> str:
@@ -33,7 +34,7 @@ class OrdersMixin(PeopleMixin):
     """Taking a customer's order in, understanding it, and checking it against the company's records and limits."""
 
     # ── Taking it in ──────────────────────────────────────────────────────
-    def take_in(self, tid: str, cid: str, data: Dict[str, Any], user: Dict[str, Any], source: str = "") -> Dict[str, Any]:
+    def take_in(self, tid: str, cid: str, data: Dict[str, Any], user: Dict[str, Any], source: str = "", sender: str = "") -> Dict[str, Any]:
         """One document in, one incoming order out. The same document again gives back the order it already made."""
         text, name, raw, kind = str(data.get("text") or ""), str(data.get("filename") or "")[:200], b"", "text/plain"
         if data.get("content_base64"):
@@ -69,9 +70,9 @@ class OrdersMixin(PeopleMixin):
                 self._insert("poa_orders", {
                     "id": order_id, "tenant_id": tid, "company_id": cid, "ref_no": self.numbering.next_number(tid, cid, "CPO"), "source": source or ("file" if raw else "text"), "filename": name, "file_key": key,
                     "content_type": kind, "content_hash": digest, "original_text": (text or words)[:reading.MAX_TEXT], "status": "unread" if document is None else "planning", "started_at": utc_now_iso(), "customer_id": customer_id,
-                    "customer_score": 100 if customer_id else 0, "customer_how": "Chosen when it was added" if customer_id else "", "created_by": user["id"], "created_at": utc_now_iso(),
+                    "customer_score": 100 if customer_id else 0, "customer_how": "Chosen when it was added" if customer_id else "", "created_by": user["id"], "created_at": utc_now_iso(), "sender": sender,
                 })
-                self._event(tid, order_id, user["id"], {"api": "Arrived through the API address", "text": "Added as text"}.get(source or ("" if raw else "text"), f"Added from {name or 'a file'}"))
+                self._event(tid, order_id, user["id"], {"api": "Arrived through the API address", "email": f"Arrived by email from {sender}", "text": "Added as text"}.get(source or ("" if raw else "text"), f"Added from {name or 'a file'}"))
                 if document is not None:
                     self._keep_reading(tid, cid, order_id, document, "rules")
         if same:
@@ -113,6 +114,9 @@ class OrdersMixin(PeopleMixin):
         if not order["customer_id"]:
             customers = [c for c in self._rows("sales_customers", tid, company_id=cid) if int(c["is_active"])]
             hit = match_customer(customers, doc["customer_name"], gstins, order["original_text"])
+            wrote = [c for c in customers if order["sender"] and str(c["email"] or "").strip().lower() == order["sender"]]
+            if len(wrote) == 1 and hit["score"] < 90:
+                hit = {"customer_id": wrote[0]["id"], "score": 90, "how": "Their saved email address sent it"}
             changes.update(customer_id=hit["customer_id"] or "", customer_score=hit["score"], customer_how=hit["how"])
         self._update("poa_orders", tid, order_id, changes)
         self.db.execute("DELETE FROM poa_order_lines WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
@@ -197,6 +201,14 @@ class OrdersMixin(PeopleMixin):
                 note("ask", "customer", f"Is this from {customer['name']}? {order['customer_how']}")
             if said.get("gstins") and customer["gstin"] and customer["gstin"].upper() not in said["gstins"]:
                 note("ask", "gstin", f"The GSTIN on the order is {said['gstins'][0]}, but {customer['name']} is saved with {customer['gstin']}")
+            saved = str(customer["email"] or "").strip().lower()
+            if order["sender"] and order["sender"] != saved:
+                # Anyone at the customer's own domain will do. Free mail addresses have to match in full.
+                place = order["sender"].rpartition("@")[2]
+                if not saved:
+                    note("info", "sender", f"It came from {order['sender']}. No email address is saved for {customer['name']} to compare it with")
+                elif place in FREE_MAIL or place != saved.rpartition("@")[2]:
+                    note("ask", "sender", f"It came from {order['sender']}, but {customer['name']} is saved with {saved}. Ask them by phone if you don't know this address")
             before = self.db.fetchone("SELECT id FROM sales_orders WHERE tenant_id = ? AND company_id = ? AND customer_id = ? AND status <> 'cancelled' LIMIT 1", (tid, cid, customer["id"]))
             if not before:
                 note("info" if limits["new_customers"] else "ask", "new_customer", f"This is the first order from {customer['name']}")

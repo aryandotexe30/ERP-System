@@ -4,7 +4,7 @@ import { badge, button, card, confirmAction, date, html, openForm, table } from 
 const ADDRESS = `${location.origin}/api/v1/po-automation/incoming`;
 
 export async function limitsTab(view) {
-  const { settings: s, ai, reads_pdf: pdf } = await view.get("/settings");
+  const { settings: s, ai, reads_pdf: pdf, mail } = await view.get("/settings");
   const admin = can("po_automation.limits");
   const keys = admin ? (await view.get("/keys")).keys : [];
   const locked = admin ? "" : html`disabled`;
@@ -27,7 +27,7 @@ export async function limitsTab(view) {
       ["File or pasted text", true, pdf ? "Excel, CSV, text and most PDFs made on a computer are read here, without AI." : "Excel, CSV and text are read here, without AI. For PDFs, install the pypdf package on this computer (pip install pypdf), or connect AI."],
       ["Scans and photos", !ai, ai ? `These need AI. ${ai} Until then you can type the lines in beside the picture.` : "Read by AI, on your own AI account."],
       ["From another program", keys.length > 0, keys.length ? "A program with a key can hand in orders." : "Make a key below, and a program can hand in orders."],
-      ["Straight from your email", false, "No mailbox is connected. A mail service that can forward attachments to a web address can use the one below."],
+      ["Straight from your email", mail.reads, mail.reads ? `New orders sent to ${mail.address} are picked up. They always wait for a person, whatever is chosen above, because an email can be forged.` : "Connect your email account under Inbox, Email account, and switch on picking up orders."],
     ]))}
     ${admin && card("For another program", html`<p class="mb-12">Send a file or the text of an order to this address, with the key in a header named X-API-Key. A key can only hand in orders. It can't read or change anything.</p>
       <div class="code-box mb-12">POST ${ADDRESS}

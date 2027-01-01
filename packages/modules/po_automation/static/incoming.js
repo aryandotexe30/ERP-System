@@ -1,3 +1,4 @@
+import { can } from "/js/api.js";
 import { button, card, date, dueNote, empty, figures, html, openForm, rupees, table } from "/js/ui.js";
 import { readFile } from "/modules/dms_portals/files.js";
 import { orderScreen } from "./order.js";
@@ -5,11 +6,11 @@ import { state, writes } from "./shared.js";
 
 const MOST = 5 * 1024 * 1024;
 const KINDS = ".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.csv,.tsv,.txt";
-const FROM = { api: "By API", file: "File", text: "Pasted" };
+const FROM = { api: "By API", email: "By email", file: "File", text: "Pasted" };
 
 export async function incomingTab(view) {
   if (view.query.id) return view.go(orderScreen, view.query.id);
-  const { orders, settings } = await view.get("/orders");
+  const { orders, settings, mail } = await view.get("/orders");
   const waiting = orders.filter((o) => ["review", "unread"].includes(o.status));
   const running = orders.filter((o) => o.status === "done" && !["Sent", "Cancelled"].includes(o.stage));
   const late = running.filter((o) => o.late.length);
@@ -31,7 +32,7 @@ export async function incomingTab(view) {
       actions: orders.length > 0 && add,
       note: settings.automatic ? `Orders up to ${rupees(settings.max_value)} that pass every check are set up by themselves. The rest wait for you.` : "Nothing is set up until you say so. You can change that under What runs by itself.",
     })}
-    <p class="muted small">No mailbox is connected, so orders that reach you by email are added here by hand. You can drop a file anywhere on this page.</p>`);
+    <p class="muted small">${mail.reads ? `Orders emailed to ${mail.address} come in by themselves.${mail.problem ? ` ${mail.problem}` : ""}` : html`No mailbox is connected, so orders that reach you by email are added here by hand.${can("dms.admin") && html` <a href="#/module/inbox/email">Connect one</a>.`}`} You can drop a file anywhere on this page.</p>`);
   view.actions = {
     open: ({ id }) => view.go(orderScreen, id),
     create: () => addForm(view),

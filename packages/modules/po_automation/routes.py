@@ -57,6 +57,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     get("/orders/{id}/stand-ins", "manufacturing.write", lambda t, c, r: {"people": svc.stand_ins(t, c, r.path_params["id"], str(r.query.get("card") or ""), str(r.query.get("person") or ""))})
     post("/orders/{id}/hand-over", "manufacturing.write", lambda t, c, i, d, u: svc.hand_over(t, c, i, d, u))
 
+    post("/orders/{id}/messages/send", WRITE, lambda t, c, i, d, u: svc.send_message(t, c, i, str(d.pop("message_id", "")), d, u))
+    post("/orders/{id}/messages/told", WRITE, lambda t, c, i, d, u: svc.sent_by_hand(t, c, i, str(d.get("message_id") or ""), u))
+    get("/teams", READ, lambda t, c, r: svc.teams(t, c))
+    post("/teams/{id}", LIMITS, lambda t, c, i, d, u: svc.save_team(t, c, i, d, u["id"]), "PUT")
+
     get("/catalogue", READ, lambda t, c, r: {"items": svc.catalogue(t, c)})
     get("/catalogue/{id}", READ, lambda t, c, r: svc.catalogue_item(t, c, r.path_params["id"]))
     post("/catalogue/{id}/names", WRITE, lambda t, c, i, d, u: svc.add_name(t, c, i, d, u["id"]))
@@ -65,7 +70,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     post("/catalogue/{id}/prices", ITEMS, lambda t, c, i, d, u: svc.set_price(t, c, i, d, u["id"]))
     post("/catalogue/{id}/card", ITEMS, lambda t, c, i, d, u: svc.set_card(t, c, i, d, u["id"]))
 
-    router.add("GET", BASE + "/settings", lambda r: {"settings": svc.settings(r.tenant_id, company(r)), "ai": svc.ai_state(r.tenant_id, r.require_user()), "reads_pdf": READS_PDF}, permission=READ, tags=["Customer orders"])
+    router.add("GET", BASE + "/settings", lambda r: {"settings": svc.settings(r.tenant_id, company(r)), "ai": svc.ai_state(r.tenant_id, r.require_user()), "reads_pdf": READS_PDF, "mail": svc._mail_state(svc._mail(r.tenant_id, company(r)))}, permission=READ, tags=["Customer orders"])
     get("/keys", LIMITS, lambda t, c, r: {"keys": svc.keys(t)})
     post("/keys", LIMITS, lambda t, c, i, d, u: svc.add_key(t, d, u))
     post("/keys/{id}", LIMITS, lambda t, c, i, d, u: svc.remove_key(t, i, u["id"]), "DELETE")

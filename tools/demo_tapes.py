@@ -351,7 +351,7 @@ class Tapes(Demo):
         teams = {name: hr.save_department(*k, {"name": name}, who)["id"] for name in dict.fromkeys(row[2] for row in STAFF)}
         staff: Dict[str, str] = {}
         for n, (name, job, team, login, _) in enumerate(STAFF):
-            staff[name] = hr.create_employee(*k, {"full_name": name, "designation": job, "department_id": teams[team], "shift_id": shift, "joined_on": dt.date(today.year - 2 - n % 5, 1 + n, 1).isoformat(), "track_attendance": False}, who)["id"]
+            staff[name] = hr.create_employee(*k, {"full_name": name, "designation": job, "department_id": teams[team], "shift_id": shift, "joined_on": dt.date(today.year - 2 - n % 5, 1 + n, 1).isoformat(), "track_attendance": False, "work_email": "" if login else f"{name.split()[0].lower()}@chipkavi.example"}, who)["id"]
             if login in self.user:
                 hr.link_login(*k, staff[name], {"user_id": self.user[login]}, who)
         for centre in self.mfg.list_work_centers(*k):

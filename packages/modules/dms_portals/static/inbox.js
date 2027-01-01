@@ -80,7 +80,7 @@ export async function preferencesTab(view) {
 }
 
 // ── Wording and channels, for administrators ────────────────────────────
-const SENT = { not_connected: ["draft", "Not sent, not connected"], waiting: ["pending", "Waiting"], sent: ["completed", "Sent"], failed: ["failed", "Failed"] };
+const SENT = { not_connected: ["draft", "Not sent, not connected"], waiting: ["pending", "Waiting"], sent: ["completed", "Sent"], failed: ["failed", "Failed"], withdrawn: ["cancelled", "Withdrawn"] };
 
 export async function wordingTab(view) {
   const { notices, channels, outbox } = await view.get("/notice-settings");

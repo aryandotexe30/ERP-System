@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from packages.modules.dms_portals import channels
@@ -27,6 +28,7 @@ NOTICES: Dict[str, Notice] = {
     "payment_received": Notice("A customer pays", "finance.write", True, "{amount} received", "{party}, {number}"),
     "order_confirmed": Notice("A new sales order", "sales.write", False, "New order {number} from {party}", "{amount}"),
     "customer_po": Notice("A customer's purchase order comes in", "sales.write", True, "{subject}", "{body}"),
+    "team_message": Notice("Your team's part of an approved order", "", True, "{subject}", "{body}"),
     "goods_received": Notice("Goods arrive", "procurement.write", False, "Goods received: {number}", ""),
     "document_expiring": Notice("A document is about to expire", "dms.write", True, "{title} expires on {date}", "Add the renewed copy as a new version."),
     "portal_quote": Notice("A customer answers a quote", "dms.portal", True, "{party} {response} quote {number}", "{note}"),
@@ -59,6 +61,15 @@ def rupees(value: Any) -> str:
 
 class NotificationsMixin(DocumentsMixin):
     """Notices in the app, a queue for outside channels, wording, and summaries."""
+
+    def connected(self, channel: str, tid: str, cid: str) -> bool:
+        return channels.connected(channel)
+
+    def _deliver(self, row: Dict[str, Any]) -> None:
+        channels.send(row["channel"], row)
+
+    def read_all_mail(self) -> None:
+        """Nothing to read without a mail account."""
 
     # ── Sending ────────────────────────────────────────────────────────────
     def notify(self, tenant_id: str, company_id: str, event: str, subject: str, body: str = "", link: str = "", user_ids: Optional[List[str]] = None,
@@ -116,7 +127,7 @@ class NotificationsMixin(DocumentsMixin):
         return 1
 
     def _queue(self, tid: str, cid: str, channel: str, recipient: str, subject: str, body: str, event: str) -> str:
-        status = "waiting" if channels.connected(channel) else "not_connected"
+        status = "waiting" if self.connected(channel, tid, cid) else "not_connected"
         self._insert("dms_outbox", {"id": new_id("out"), "tenant_id": tid, "company_id": cid, "channel": channel, "recipient": recipient, "subject": subject[:300],
                                     "body": body, "event": event, "status": status, "created_at": utc_now_iso()})
         return status
@@ -126,8 +137,11 @@ class NotificationsMixin(DocumentsMixin):
         sent = 0
         for row in self.db.fetchall("SELECT * FROM dms_outbox WHERE status = 'waiting' ORDER BY created_at LIMIT 100"):
             tid, tries = row["tenant_id"], int(row["attempts"]) + 1
+            # Counted before it is sent, so that two programs working side by side never send the same one.
+            if self.db.execute("UPDATE dms_outbox SET attempts = ? WHERE tenant_id = ? AND id = ? AND status = 'waiting' AND attempts = ?", (tries, tid, row["id"], tries - 1)).rowcount != 1:
+                continue
             try:
-                channels.send(row["channel"], row)
+                self._deliver(row)
                 values = {"status": "sent", "attempts": tries, "sent_at": utc_now_iso(), "last_error": ""}
                 sent += 1
             except Exception as exc:
@@ -137,6 +151,9 @@ class NotificationsMixin(DocumentsMixin):
 
     def tick(self) -> None:
         self.send_waiting()
+        if time.monotonic() >= self.__dict__.get("_mail_due", 0.0):
+            self._mail_due = time.monotonic() + 120
+            self.read_all_mail()
         for row in self.db.fetchall("SELECT tenant_id, user_id FROM dms_preferences WHERE digest <> 'off'"):
             cid = self.services["tenancy"].ensure_default_company(row["tenant_id"])["id"]
             user = self.auth.get_user(row["tenant_id"], row["user_id"])
@@ -158,7 +175,7 @@ class NotificationsMixin(DocumentsMixin):
             places = sorted(set(re.findall(r"\{(\w+)\}", base.subject + base.body)))
             out.append({**self._setting(tid, cid, event), "places": places})
         recent = self.db.fetchall("SELECT channel, recipient, subject, status, last_error, created_at FROM dms_outbox WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC, id LIMIT 50", (tid, cid))
-        return {"notices": out, "channels": [{"channel": c, "name": name, "connected": channels.connected(c), "how": how} for c, (name, how) in channels.SETUP.items()], "outbox": recent}
+        return {"notices": out, "channels": [{"channel": c, "name": name, "connected": self.connected(c, tid, cid), "how": how} for c, (name, how) in channels.SETUP.items()], "outbox": recent}
 
     def save_notice_setting(self, tid: str, cid: str, who: Actor, event: str, data: Dict[str, Any]) -> Dict[str, Any]:
         if event not in NOTICES:
@@ -236,7 +253,7 @@ class NotificationsMixin(DocumentsMixin):
             body = "\n".join(lines) or "Nothing is waiting for you."
             self._tell(tid, cid, who.id, "summary", subject, body, "#/module/inbox", "")
             user = self.auth.get_user(tid, who.id)
-            if user and channels.connected("email"):
+            if user and self.connected("email", tid, cid):
                 self._queue(tid, cid, "email", user["email"], subject, body, "summary")
         return True
 

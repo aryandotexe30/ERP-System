@@ -225,3 +225,4 @@ class PeopleMixin(CatalogueMixin):
             left = dict.fromkeys(r["employee_id"] for r in self._rows("poa_work", tid, "work_date", job_card_id=card))
             self.mfg.name_operator(tid, cid, card, ", ".join(staff.get(e, "") for e in left))
             self._log(tid, actor, "work_handed_over", "mfg_job_card", card, {"from": old, "to": new})
+            self._tell_handed_over(tid, cid, self._order(tid, cid, order_id), old, new, card, actor)

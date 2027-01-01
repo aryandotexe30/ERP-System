@@ -450,7 +450,7 @@ class TestLimits(Case):
         self.svc.remove_key(self.tid, self.svc.keys(self.tid)[0]["id"], self.boss["id"])
         self.assertEqual(send()[0], 401)
         inbox = self.app.db.fetchall("SELECT subject FROM dms_notifications WHERE event = 'customer_po' AND user_id = ?", (self.boss["id"],))
-        self.assertEqual([n["subject"] for n in inbox], [f"Customer order {first['ref_no']} was set up by itself"])
+        self.assertEqual([n["subject"] for n in inbox], ["PO XL-5 from Example Agro Traders was set up by itself"])
         for bad in (b"\x00\x01binary", b""):
             with self.assertRaises(ValueError):
                 self.svc.take_in(*self.k, {"filename": "a.exe", "content_base64": base64.b64encode(bad).decode()}, self.boss)
