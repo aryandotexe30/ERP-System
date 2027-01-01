@@ -2,20 +2,23 @@
 
 Every job has a day it is needed and minutes of work, and a machine stands still when it changes from one product family to another.
 Running one family after another saves that time, but it makes goods early and can make others late. A plan is judged on two things,
-in this turn: how late customers' orders are (value x days), then rupees: machine time lost, interest on goods made early, and sales at risk
+in this turn: how late customers' orders are (value x days, and a broken promise counts like some more days), then rupees: machine time lost, interest on goods made early, and sales at risk
 when stock is filled up late. An order that is late in every plan is then finished before stock is made, unless that stock would run out.
 Nothing here reads a database, and the same jobs always give the same plan.
 """
 from __future__ import annotations
 
+import math
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from itertools import accumulate
 from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 INTEREST = 0.12  # a year, as in the Profit Doctor
-TRIES = 2500     # plans looked at after the ready-made ones
+TRIES = 5000     # plans looked at after the ready-made ones
 WINDOWS = (2, 3, 5, 7, 14)
+PATIENCE = (0.5, 1, 2, 4, 8)
+BROKEN = 3       # missing a promised day at all counts as much as so many days of waiting
 EPS = 1e-7
 
 
@@ -34,6 +37,7 @@ class Job(NamedTuple):
     at_risk: float = 0.0          # rupees a day when stock is filled up late
     empty: Optional[int] = None   # day the shelf is really empty; from `due` until then only the minimum is touched, at half the risk
     worth: float = 0.0            # rupees tied up once it is finished
+    missed: bool = False          # the promised day is over, so only the waiting can still be shortened
     delivery: bool = False        # goods that leave the store on `due`, not work
 
 
@@ -163,7 +167,7 @@ class Shop:
         return min(when) if when else times[key][1]
 
     def judge(self, order: Order) -> Optional[Tuple[float, float]]:
-        """Rupee-days that customers wait too long, and what the plan costs in rupees."""
+        """Rupee-days that customers wait too long, each broken promise counted as some days more, and what the plan costs in rupees."""
         times = self.run(order)
         if times is None:
             return None
@@ -171,7 +175,7 @@ class Shop:
         for key, (_, finish, lost, _) in times.items():
             job = self.jobs[key]
             days = self.late(job, finish)
-            waits += job.promised * days
+            waits += job.promised * (days + (BROKEN if days and not job.missed else 0))
             rupees += job.at_risk * (days + self.without(job, finish)) / 2 + (lost * self.centres[job.centre].rate if lost else 0.0)
             if job.worth:
                 early = self.needed(key, times) - finish
@@ -215,13 +219,85 @@ class Shop:
         """Every family once, in one go: the fewest changeovers there can be."""
         return self._grouped(10000)
 
+    def by_urgency(self, patience: float) -> Order:
+        """Whenever a machine is free it takes the most urgent work that can start then, so it never waits while there is something to do.
+
+        Urgent is what brings much value for each minute and has little time left. A changeover counts as work. With more `patience`
+        work that is not due yet counts for more. Known as the apparent tardiness cost rule.
+        """
+        behind = {k: self._behind(k) for k in self.jobs if self.jobs[k].centre}
+        rate = {c: max(1.0, sums[-1] / (len(sums) - 1)) for c, sums in self.sums.items()}  # minutes of a usual day
+        usual = {c: sum(self.jobs[k].minutes for k in behind if self.jobs[k].centre == c) / max(1, sum(1 for k in behind if self.jobs[k].centre == c)) / rate[c] for c in self.sums}
+        order: Order = defaultdict(list)
+        machines = {c: [(0.0, self.centres[c].last)] * max(1, self.centres[c].units) for c in self.sums}
+        done: Dict[str, float] = {}
+        left = list(self.jobs)
+        while left:
+            for key in [k for k in left if not self.jobs[k].centre and all(b in done for b in self.jobs[k].after)]:
+                job = self.jobs[key]
+                done[key] = max([job.ready, *(done[b] for b in job.after)]) + job.wait
+                order[""].append(key)
+                left.remove(key)
+            best = None
+            for key in left:
+                job = self.jobs[key]
+                if not job.centre or not all(b in done for b in job.after):
+                    continue
+                lines = machines[job.centre]
+                m = min(range(len(lines)), key=lambda i: lines[i][0])
+                lost = change(self.centres[job.centre], lines[m][1], job)
+                from_ = self.minute(job.centre, max([job.ready, *(done[b] for b in job.after)]))
+                start = max(lines[m][0], from_ - lost)
+                day = self._moment(job.centre, start)
+                takes = max(1e-4, (lost + job.minutes) / rate[job.centre])
+                value = sum(v * math.exp(-max(0.0, due + 1 - rest - day - takes) / (patience * max(usual[job.centre], 1e-4))) for v, due, rest in behind[key]) / takes
+                found = (round(day, 1), -value, key)  # a tenth of a day is not worth waiting for
+                if best is None or found < best[0]:
+                    best = (found, key, m, lost)
+            if best is None:
+                if not any(not self.jobs[k].centre and all(b in done for b in self.jobs[k].after) for k in left):
+                    break  # jobs that wait for each other
+                continue
+            _, key, m, lost = best
+            job = self.jobs[key]
+            lines = machines[job.centre]
+            start = max(lines[m][0] + lost, self.minute(job.centre, max([job.ready, *(done[b] for b in job.after)])))
+            lines[m] = (start + job.minutes, (job.item, job.family))
+            done[key] = self._moment(job.centre, start + job.minutes)
+            order[job.centre].append(key)
+            left.remove(key)
+        for key in left:
+            order[self.jobs[key].centre].append(key)
+        return dict(order)
+
+    def _behind(self, key: str) -> List[Tuple[float, int, float]]:
+        """The deliveries a job is for: value, the day they are due, and the days of work that still follow. Customers come long before stock."""
+        job, out = self.jobs[key], []
+        if job.promised or job.at_risk:
+            out.append((job.promised + job.at_risk / 100, job.due or 0, 0.0))
+        for u in self.users[key]:
+            after = self.jobs[u]
+            days = after.minutes / max(1.0, self.sums[after.centre][-1] / (len(self.sums[after.centre]) - 1)) if after.centre else after.wait
+            out += [(v, due, rest + days) for v, due, rest in self._behind(u)]
+        return out
+
     def best(self) -> Order:
-        starts = [self._grouped(w, waits) for waits in (False, True) for w in (1, *WINDOWS, 10000)]
-        judged = [(found, n) for n, o in enumerate(starts) for found in [self.judge(o)] if found is not None]
-        if not judged:
-            return starts[0]
-        found = [self._improve(starts[n], cost, TRIES // 3) for cost, n in sorted(judged)[:3]]
+        # The best ready-made plans of both kinds are improved, because plans of one kind tend to get stuck at the same place.
+        families = self._ranked([self._grouped(w, waits) for waits in (False, True) for w in (1, *WINDOWS, 10000)])
+        starts = [*self._ranked([self.by_urgency(p) for p in PATIENCE])[:2], *families[:1]]
+        if not starts:
+            return self.by_date()
+        found = [self._improve(order, cost, TRIES // len(starts)) for cost, order in starts]
         return self._late_first(min(found, key=lambda f: f[1])[0])
+
+    def _ranked(self, orders: Sequence[Order]) -> List[Tuple[Tuple[float, float], Order]]:
+        """Different plans that can be run, the best first."""
+        found: List[Tuple[Tuple[float, float], Order]] = []
+        for order in orders:
+            cost = self.judge(order)
+            if cost is not None and not any(order == o for _, o in found):
+                found.append((cost, order))
+        return sorted(found, key=lambda f: f[0])
 
     # ── An order that is late already ──────────────────────────────────────
     def _late_first(self, order: Order) -> Order:
@@ -362,7 +438,7 @@ class Shop:
                 lost[job.centre] += minutes
             for day in range(int(finish - EPS), int(self.needed(key, times))):  # in the store at the end of the day and not needed yet
                 stock[day] += job.worth
-        return {"times": times, "waits": cost[0], "cost": cost[1], "changes": dict(changes), "lost": dict(lost), "early": max(stock.values(), default=0.0),
+        return {"times": times, "waits": sum(self.jobs[k].promised * self.late(self.jobs[k], t[1]) for k, t in times.items()), "cost": cost[1], "changes": dict(changes), "lost": dict(lost), "early": max(stock.values(), default=0.0),
                 "lost_cost": sum(m * self.centres[c].rate for c, m in lost.items())}
 
 

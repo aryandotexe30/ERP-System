@@ -44,11 +44,13 @@ export async function simulationTab(view) {
     ["Sent in time, by value", percent(o.on_time), percent(p.on_time), better(p.on_time, o.on_time, true)], ["What was late came after", `${o.late_days} days`, `${p.late_days} days`, better(p.late_days, o.late_days, false)],
     ["Sent out", rupees(o.sent), rupees(p.sent), better(p.sent, o.sent, true)], ["Stock, on average", rupees(o.stock), rupees(p.stock), better(p.stock, o.stock, false)],
     ["Cash at the end", rupees(o.cash_end), rupees(p.cash_end), better(p.cash_end, o.cash_end, true)], ["Lowest cash", rupees(o.cash_low), rupees(p.cash_low), better(p.cash_low, o.cash_low, true)],
+    o.worth_end !== undefined && ["Cash, stock and what customers owe, less what you owe", rupees(o.worth_end), rupees(p.worth_end), better(p.worth_end, o.worth_end, true)],
     ["Days on which a material had run out", o.days_out, p.days_out, better(p.days_out, o.days_out, false)], ["Changeovers", `${o.changeovers}, ${o.lost_hours} hours`, `${p.changeovers}, ${p.lost_hours} hours`, better(p.lost_hours, o.lost_hours, false)],
     ["Rolls thrown away", percent1(o), percent1(p), better(percent1(p), percent1(o), false)], ["Overtime", `${o.overtime} hours`, `${p.overtime} hours`, better(p.overtime, o.overtime, false)],
-  ];
+  ].filter(Boolean);
   const troubles = days.flatMap((d, i) => d.events.map((e) => ({ ...e, day: d.day, i })));
   const m = score.materials;
+  const unheeded = r.old.score.materials;
   let at = 0;
   let timer = 0;
   view.show(html`
@@ -58,13 +60,14 @@ export async function simulationTab(view) {
       <label>${html`<b data-date></b>`}<input type="range" min="0" max="${days.length - 1}" value="0" data-day aria-label="Day of the simulation"></label>
       ${cashLines(days, old)}<div data-one style="margin-top:12px"></div>`)}
     ${card("The same three months, run two ways", table([["", (x) => x[0]], ["Old way", (x) => x[1], "num"], ["With the planner", (x) => x[2], "num"], ["Better", (x) => (x[3] ? badge(x[3] === "Planner" ? "ok" : "low", x[3]) : "Same")]], rows, ""), { note: "Same orders, same troubles, same luck. Old way: buy on Mondays, make on Mondays and Thursdays, by fixed levels. Both may work overtime. One simulation is partly luck, so play a few numbers before you judge" })}
+    ${card("Where the planner is still weak", html`<ul class="plain"><li>It changes the machines over more often than the old way, to keep more dates with less stock.</li><li>It can't see a new trouble before it shows in the records. A customer who starts to pay late is noticed once invoices are overdue for longer than usual, so cash looks too good until then.</li><li>It notices a customer who stays away, or orders more, only after the month has ended.</li><li>It keeps little stock and makes what it can from the material that is there, so cores, cartons or film can be used up some days before the next delivery. When a supplier is suddenly slower, it learns this only from deliveries that come late, and a machine can stand still until then.</li></ul>`)}
     ${card("What the planner learned by itself", table([
       ["What changed", (x) => html`${x.event}<span class="sub">From ${date(x.began)}</span>`], ["What the planner looks at", (x) => x.belief], ["Before", (x) => x.before, "num"], ["On the last day", (x) => x.now, "num"], ["Truth", (x) => x.truth, "num"],
       ["Found out", (x) => (x.noticed ? html`${date(x.noticed)}<span class="sub">after ${Math.round((new Date(x.noticed) - new Date(x.began)) / 86400000)} days</span>` : badge("low", "Not fully yet"))],
     ], learned, ""), { note: "Found out: the day on which the planner's figure had moved clearly towards the truth. Forecasts move once a month, so a change in orders takes longest" })}
     ${card("Were the warnings right?", figures([
-      ["Real cash inside the predicted range", `${score.cash.inside} of ${score.cash.tests}`, "1 to 4 weeks ahead. About 8 in 10 are expected"], ["Warned that a material runs out", `${m.right} of ${m.warnings} came true`, "The planner orders after its own warning, so a good warning often doesn't come true"],
-      ["Times a material ran out", m.ran_out, `${m.surprises} without a warning in the four weeks before`, m.surprises > 0]]))}
+      ["Real cash inside the predicted range", `${score.cash.inside} of ${score.cash.tests}`, "1 to 4 weeks ahead. 8 in 10 should be. It is less when a large customer starts to pay late, because that shows only after weeks"], ["Warnings that a material runs out", `${unheeded.right} of ${unheeded.warnings} came true`, "Checked in the old way, where nobody acted on them"],
+      ["Times a material ran out", `${m.ran_out}, old way ${unheeded.ran_out}`, `Without a warning in the four weeks before: ${m.surprises}, old way ${unheeded.surprises}`, m.surprises > 0]]))}
     ${card("Everything that was invented", table([["Day", (e) => button(date(e.day), "goto", { i: e.i })], ["What happened", (e) => e.text]], troubles, { export: "Simulated events" }), { note: "Choose a day to see what the planner did" })}`);
 
   const slider = view.root.querySelector("[data-day]");

@@ -5,7 +5,7 @@ import random
 import unittest
 from itertools import permutations
 
-from packages.modules.planning.sequence import Centre, Job, NoTime, Shop, reject_rate
+from packages.modules.planning.sequence import PATIENCE, Centre, Job, NoTime, Shop, reject_rate
 from tests.test_planning import PlanningCase
 
 SWAP = {("Clear", "Brown"): 30, ("Brown", "Clear"): 30}
@@ -46,6 +46,25 @@ class TestSequence(unittest.TestCase):
         shop = Shop(jobs, coating())
         self.assertEqual(shop.best(), {"c": ["a", "b", "c"]})  # a, c, b would save a changeover and make b a day late
 
+    def test_one_late_order_is_better_than_two(self) -> None:
+        # The large one can't be in time. Done first, as its value asks, it would make the small one late as well.
+        jobs = [job("large", "Clear", 900, 0, promised=1000.0), job("small", "Clear", 400, 0, promised=900.0)]
+        shop = Shop(jobs, coating())
+        self.assertEqual(shop.best(), {"c": ["small", "large"]})
+        self.assertEqual(shop.judge(shop.best())[0], 1000 * (2 + 3))
+        over = Shop([j._replace(missed=True) for j in jobs], coating())  # both days are over: only the waiting counts
+        self.assertEqual(over.judge({"c": ["small", "large"]})[0], 2000)
+        self.assertEqual(shop.describe(shop.best())["waits"], 2000)  # the days shown are the real ones
+
+    def test_a_free_machine_takes_work_that_can_start(self) -> None:
+        jobs = [job("urgent", "Brown", 240, 0, ready=2.0), *(job(f"can{n}", "Clear", 200, 3) for n in range(3))]
+        for patience in PATIENCE:
+            shop = Shop(jobs, coating())
+            order = shop.by_urgency(patience)
+            self.assertEqual((sorted(order["c"]), order["c"][-1]), (["can0", "can1", "can2", "urgent"], "urgent"))
+        two = [Job("jumbo", "j", "c", 240, 30, "Brown"), Job("out", "o", wait=2.0, after=("jumbo",)), job("tape", "Brown", 100, 4, after=("out",))]
+        self.assertEqual(Shop(two, coating()).by_urgency(1), {"c": ["jumbo", "tape"], "": ["out"]})
+
     def test_dear_stock_is_not_made_early_to_save_a_cheap_changeover(self) -> None:
         # 10 rupees of machine time against 9 days of interest at 12% on ten lakh: 2,959.
         def order(worth):
@@ -70,7 +89,7 @@ class TestSequence(unittest.TestCase):
         times = shop.run(shop.best())
         self.assertEqual([round(v, 3) for v in times["jumbo"][:3]], [1.0, 1.5, 30])  # washed on day 0, before the material came
         self.assertEqual([round(v, 3) for v in times["tape"][:2]], [1.5, 2.5])
-        self.assertEqual(shop.judge(shop.best())[0], 100)  # one day late
+        self.assertEqual(shop.judge(shop.best())[0], 400)  # one day late, and a broken promise counts as three more
 
     def test_work_that_waits_for_material_does_not_hold_up_the_machine(self) -> None:
         shop = Shop([job("a", "Clear", 400, 0, ready=3.0), job("b", "Clear", 400, 1)], coating())
@@ -159,8 +178,14 @@ class TestProduction(PlanningCase):
         self.wants(self.fg, 200, 5)  # 200 x 3 x 2 is 1,200 of RAW, and 1,000 is in the store
         found = self.plan.production(*self.ctx)
         order = found["orders"][0]
-        self.assertEqual((order["rest"], order["why"], [(m["name"], m["qty"]) for m in order["leave"]]), (200, "RAW", [("RAW", 200)]))
+        # 166 pieces can be made from what is there, so only 34 wait.
+        self.assertEqual((order["in_time"], order["rest"], order["why"], [(m["name"], m["qty"]) for m in order["leave"]]), (166, 34, "RAW", [("RAW", 200)]))
         self.assertEqual(order["ready"], (dt.date.today() + dt.timedelta(days=32)).isoformat())  # 30 days for RAW and 2 for SUB, then under a day
+
+    def test_a_batch_is_divided_only_when_that_helps(self) -> None:
+        self.wants(self.fg, 200, 5)
+        self.fill(self.raw, 200)  # now enough for all of it
+        self.assertEqual([r["qty"] for r in self.plan.production(*self.ctx)["machines"][0]["runs"]], [200])
 
     def test_stock_and_open_work_orders_are_used_first(self) -> None:
         self.fill(self.fg, 40)

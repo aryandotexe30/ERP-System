@@ -90,6 +90,7 @@ class Life(Tapes):
         self.weak_until: Any = None
         self.weak = 0.0
         self.longer = False
+        self.leads = 0
         self.bad: Dict[str, Tuple[Any, float]] = {}      # jumbo: until when, share rejected
         self.closed_until: Any = None
         self.extra: List[Tuple[Any, str, str, int]] = []
@@ -152,7 +153,8 @@ class Life(Tapes):
 
     def lead(self, number: int, won: bool) -> None:
         """An enquiry goes the whole way: sample, trial, quote, and a PO or a no."""
-        who, name, sku, qty = LEADS[(number + self.seed) % len(LEADS)]
+        who, name, sku, qty = LEADS[(self.leads + self.seed) % len(LEADS)]  # never the same company twice
+        self.leads += 1
         k, boss, item = self.k, self.user["owner"], self.items[sku]
         deal = self.sales.create_deal(*k, {"company_name": who, "name": name, "phone": f"00000001{number:02d}", "source": "web", "application": "Carton sealing", "item_id": item, "qty": qty, "target_price": self.price[sku], "needed_by": self.until(25).isoformat()}, boss)
         sample = self.sales.save_trial(*k, deal["id"], {"kind": "sample", "description": NAMES[sku], "qty": "12 rolls", "sent_on": dt.date.today().isoformat()}, boss)["trials"][0]["id"]
@@ -484,13 +486,17 @@ class Life(Tapes):
                     sold = self.app.db.fetchone("SELECT SUM(CAST(l.qty AS REAL)) AS q FROM sales_order_lines l JOIN sales_orders o ON o.tenant_id = l.tenant_id AND o.id = l.order_id WHERE l.tenant_id = ? AND l.item_id = ? AND o.status <> 'cancelled' AND o.order_date >= ?", (self.tid, self.items[sku], day.replace(day=1).isoformat()))["q"]
                     self.monthly[sku] = max(80, round((self.monthly[sku] + float(sold or 0)) / 2))
             self.today_log["figures"] = self.figures()
-            self.today_log["out"] = sorted(s for s in self.cost if s[:2] in ("RM", "PK") and s not in ("RM-PET", "RM-SIL") and self.free(s) < self.a_day(s))
+            self.today_log["out"] = sorted(s for s in self.cost if s[:2] in ("RM", "PK") and s not in ("RM-PET", "RM-SIL") and self.free(s) + self.inside(s) < self.a_day(s))
             tell(f"{day:%d %b}")
             day += dt.timedelta(days=1)
         return {"days": days, **self.result(days, start, today)}
 
+    def inside(self, sku: str) -> float:
+        """What is already in half-finished rolls. Film that has been coated is not missing."""
+        return sum(self.free(jumbo) * recipe[1].get(sku, 0.0) for jumbo, recipe in COATING.items())
+
     def a_day(self, sku: str) -> float:
-        """What is used in a working day, by the planner's own figures. Less than this in the store counts as run out."""
+        """What is used in a working day, by the planner's own figures. Less than this, half-finished rolls included, counts as run out."""
         row = next((r for r in self.seen["materials"] if r["id"] == self.items[sku]), None)
         return row["per_month"] / 26 if row else 0.0
 
@@ -508,7 +514,7 @@ class Life(Tapes):
             "way": self.way,
             "totals": {"sent": round(t["sent"]), "rolls": round(t["rolls"]), "on_time": 1 - late / sent if sent else 1.0, "late_value": round(late), "late_days": round(late_days / late, 1) if late else 0.0, "made": round(t["made"]), "rejected": round(t["rejected"]),
                        "changeovers": round(t["changeovers"]), "lost_hours": round(t["lost_minutes"] / 60, 1), "busy": {c: round(t[f"busy_{c}"] / t[f"minutes_{c}"], 3) if t[f"minutes_{c}"] else 0.0 for c in ("COAT", "SLIT")}, "orders": round(t["orders"]), "overtime": round(t["overtime"]),
-                       "stock": round(stock), **{k: round(mean(k)) for k in ("raw", "half", "finished", "cash", "owed")}, "cash_low": min(d["figures"]["cash"] for d in days), "cash_end": days[-1]["figures"]["cash"], "days_out": sum(1 for d in days if d["out"])},
+                       "stock": round(stock), **{k: round(mean(k)) for k in ("raw", "half", "finished", "cash", "owed")}, "cash_low": min(d["figures"]["cash"] for d in days), "cash_end": days[-1]["figures"]["cash"], "worth_end": sum(days[-1]["figures"][k] * (-1 if k == "owe" else 1) for k in ("cash", "raw", "half", "finished", "owed", "owe")), "days_out": sum(1 for d in days if d["out"])},
             "learned": [{**{k: x[k] for k in ("event", "began", "belief", "truth", "noticed")}, "before": say(x, "before"), "now": say(x, "now")} for x in self.tracks],
             "score": simulation.score(days, self.bands, [{"day": e["day"], "materials": [[self.sku[i], w] for i, w in e["materials"]]} for e in self.expected_out]),
         }

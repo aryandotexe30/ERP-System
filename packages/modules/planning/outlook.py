@@ -5,13 +5,16 @@ import datetime as dt
 import json
 import random
 import statistics
+from bisect import bisect_right
 from collections import defaultdict
+from itertools import accumulate
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from packages.core.utils import utc_now_iso
 from packages.modules.planning import chance, engines, history, scenarios
 
 INTEREST = 0.12         # a year, on money that is tied up
+MISSES = 10             # earlier cash forecasts that are compared with what came
 LATE = 30               # days after the due date that count as very late
 SLOW_MONTHS = 3         # stock for longer than this is money standing still
 SHOWN = 0.05            # chances below this are left out
@@ -59,12 +62,17 @@ class OutlookMixin:
         return invoices, paid
 
     @staticmethod
-    def _delays(invoices: List[Dict[str, Any]], paid: Mapping[str, List[Tuple[str, float]]], before: str = "9999") -> Dict[str, List[float]]:
-        """For each customer: days after the due date that each payment came, oldest first."""
-        rows = sorted((day, i["customer_id"], days_between(i["due_date"], day)) for i in invoices if i["invoice_type"] != "credit_note" for day, _ in paid.get(i["id"], []) if day < before)
-        out: Dict[str, List[float]] = defaultdict(list)
-        for _, customer, late in rows:
-            out[customer].append(late)
+    def _cases(invoices: List[Dict[str, Any]], paid: Mapping[str, List[Tuple[str, float]]], today: str) -> Dict[str, List[Tuple[float, bool]]]:
+        """For each customer, as it was known on that day: how late each invoice was paid, or how late it is and still open. In the order they were due."""
+        out: Dict[str, List[Tuple[float, bool]]] = defaultdict(list)
+        for i in invoices:
+            if i["invoice_type"] == "credit_note" or i["issue_date"][:10] > today:
+                continue
+            seen = [(day, amount) for day, amount in paid.get(i["id"], []) if day <= today]
+            if sum(a for _, a in seen) >= float(i["grand_total"]) - 0.5 and seen:
+                out[i["customer_id"]].append((days_between(i["due_date"], seen[-1][0]), False))
+            elif i["due_date"][:10] < today:
+                out[i["customer_id"]].append((days_between(i["due_date"], today), True))
         return out
 
     def _receipts(self, tid: str, cid: str) -> List[Dict[str, Any]]:
@@ -79,14 +87,11 @@ class OutlookMixin:
         today, fin = dt.date.fromisoformat(plan["today"]), self.services["finance"]
         iso = plan["today"]
         invoices, paid = self._payments(tid, cid)
-        delays = self._delays(invoices, paid)
-        for i in invoices:  # an open invoice that is later than they ever were says something too, before any money comes
-            waits, past = days_between(i["due_date"], iso), delays.get(i["customer_id"], [])
-            if i["invoice_type"] != "credit_note" and float(i["grand_total"]) - float(i["paid_amount"]) > 0.5 and past and waits > max(past[-chance.OWN:]):
-                delays[i["customer_id"]] = [*past, waits]
+        cases = self._cases(invoices, paid, iso)
+        delays = {c: [d for d, is_open in rows if not is_open] for c, rows in cases.items()}
         everyone = [d for rows in delays.values() for d in rows]
         customers = {c["id"]: c for c in self.db.fetchall("SELECT id, name, payment_terms_days FROM sales_customers WHERE tenant_id = ? AND company_id = ?", (tid, cid))}
-        buyers = {c: chance.Buyer(float(row["payment_terms_days"] or 0), chance.blend(delays.get(c, []), everyone) or [0.0]) for c, row in customers.items()}
+        buyers = {c: chance.Buyer(float(row["payment_terms_days"] or 0), chance.habit(cases.get(c, []), everyone) or [0.0]) for c, row in customers.items()}
         credit: Dict[str, float] = defaultdict(float)
         for i in invoices:
             if i["invoice_type"] == "credit_note":
@@ -154,8 +159,25 @@ class OutlookMixin:
         codes = {"1000", "1010"} | {b["gl_account_code"] for b in self.db.fetchall("SELECT gl_account_code FROM fin_bank_accounts WHERE tenant_id = ? AND company_id = ?", (tid, cid))}
         running, months = self._running_costs(tid, cid, today)
         world = chance.World(sum(balance(c) for c in codes), products, materials, buyers, owed, bills, orders, {k: float(sum(c["by_weekday"].values())) for k, c in facts["centres"].items()}, running, ends, taxes,
-                             tax_owed=sum(balance(c) for c in ("2110", "2120", "2130")) - balance("1300"))
+                             tax_owed=sum(balance(c) for c in ("2110", "2120", "2130")) - balance("1300"), misses=self._misses(tid, cid, today, sorted(codes)))
         return {"world": world, "rows": rows, "items": items, "customers": customers, "delays": delays, "sources": sources, "centres": facts["centres"], "running_months": months, "big_orders": len(big_orders)}
+
+    def _misses(self, tid: str, cid: str, today: dt.date, codes: List[str]) -> List[List[float]]:
+        """For one forecast of each of the last weeks: what was in the bank at the end of each week since, less what was expected then."""
+        first = (today - dt.timedelta(days=7 * (MISSES + 1))).isoformat()
+        kept = [(dt.date.fromisoformat(r["day"]), json.loads(r["values_json"]).get("cash") or []) for r in self.db.fetchall("SELECT day, values_json FROM plan_days WHERE tenant_id = ? AND company_id = ? AND day >= ? AND day < ? ORDER BY day DESC", (tid, cid, first, today.isoformat()))]
+        marks = ", ".join("?" for _ in codes)
+        rows = self.db.fetchall(f"SELECT j.entry_date, SUM(CAST(l.debit AS REAL) - CAST(l.credit AS REAL)) AS change FROM fin_journal_lines l JOIN fin_journals j ON j.tenant_id = l.tenant_id AND j.id = l.journal_id WHERE l.tenant_id = ? AND l.company_id = ? AND l.account_code IN ({marks}) GROUP BY j.entry_date ORDER BY j.entry_date", (tid, cid, *codes))
+        days, sums = [r["entry_date"][:10] for r in rows], list(accumulate(float(r["change"] or 0) for r in rows))
+        out: List[List[float]] = []
+        last = today
+        for day, expected in kept:
+            if (last - day).days < 7:
+                continue  # those of the next morning are nearly the same
+            ends = [(day + dt.timedelta(days=7 * w + 6)).isoformat() for w in range(len(expected))]
+            out.append([sums[bisect_right(days, end) - 1] - guess for end, guess in zip(ends, expected) if end < today.isoformat() and bisect_right(days, end)])
+            last = day
+        return [m for m in out if m][:MISSES]
 
     @staticmethod
     def _is_large(line: Dict[str, Any], rows: Dict[str, Any]) -> bool:
@@ -429,16 +451,18 @@ class OutlookMixin:
             iso = start.isoformat()
             if end > today.isoformat():
                 continue
-            known = self._delays(invoices, paid, before=iso)
-            everyone = [d for rows in known.values() for d in rows]
+            known = self._cases(invoices, paid, (start - dt.timedelta(days=1)).isoformat())
+            everyone = [d for rows in known.values() for d, is_open in rows if not is_open]
             if len(everyone) < 10:
                 continue
-            open_then = [(chance.blend(known.get(i["customer_id"], []), everyone), left, days_between(iso, i["due_date"])) for i in invoices if i["invoice_type"] != "credit_note" and i["issue_date"][:10] < iso
+            late = {c: chance.habit(rows, everyone) for c, rows in known.items()}
+            strangers = chance.blend([], everyone)
+            open_then = [(late.get(i["customer_id"]) or strangers, left, days_between(iso, i["due_date"])) for i in invoices if i["invoice_type"] != "credit_note" and i["issue_date"][:10] < iso
                          for left in [float(i["grand_total"]) - sum(a for d, a in paid.get(i["id"], []) if d < iso)] if left > 0.5]
             sums = []
             for run in range(200):
                 rng = random.Random(9176 + run)
-                sums.append(sum(left for late, left, due in open_then if max(0.0, due + chance.draw(late, rng.random(), -due if due < 0 else None)) < 30))
+                sums.append(sum(left for mine, left, due in open_then if max(0.0, due + chance.draw(mine, rng.random(), -due if due < 0 else None)) < 30))
             sums.sort()
             real = sum(a for i in invoices if i["issue_date"][:10] < iso for d, a in paid.get(i["id"], []) if iso <= d < end)
             cash.append({"start": iso, "low": round(chance.quantile(sums, chance.LOW)), "middle": round(chance.quantile(sums, 0.5)), "high": round(chance.quantile(sums, chance.HIGH)), "real": round(real)})

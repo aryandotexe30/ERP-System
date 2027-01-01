@@ -4,6 +4,8 @@ import datetime as dt
 import os
 import tempfile
 import unittest
+from collections import defaultdict
+from unittest import mock
 
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
@@ -123,6 +125,14 @@ class TestPlayed(unittest.TestCase):
         self.assertEqual(planning.was_simulated("default", company["id"]), {"played": True})
         self.assertEqual(planning.simulation("default", company["id"])["planner"]["totals"], self.record["planner"]["totals"])
         self.assertEqual(planning.simulation("default", "other"), {"played": False})
+
+    def test_no_company_buys_and_says_no_at_the_same_time(self) -> None:
+        for seed in range(4):
+            life = mock.MagicMock(seed=seed, leads=0, price=defaultdict(float), user=defaultdict(str), items=defaultdict(str), k=())
+            for n in range(3):
+                simulate_tapes.Life.lead(life, n, won=n != 1)
+            asked = [c.args[1].split(" asks")[0] for c in life.happened.call_args_list]
+            self.assertEqual(len(set(asked)), 3)
 
     def test_an_existing_file_is_never_written_over(self) -> None:
         with self.assertRaises(SystemExit):
