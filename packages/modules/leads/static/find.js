@@ -20,7 +20,7 @@ export async function findTab(view) {
   const search = web.searches[0], { ideas } = web;
   const open = (id) => view.go(leadScreen, { id, tab: "find" });
   view.show(html`
-    ${card("From your own records", table([["Who", (r) => html`<b>${r.name}</b><span class="sub">${KIND[r.kind]}</span>`], ["What points to it", (r) => r.why], ["Usual order", (r) => rupees(r.worth), "num"], ["", (r) => write() && html`${button("Add as a lead", "take", { origin: r.origin })} ${button("Not now", "drop", { origin: r.origin })}`, "do"]],
+    ${card("From your own records", table([["Who", (r) => html`<b>${r.name}</b><span class="sub">${KIND[r.kind]}</span>`], ["What points to it", (r) => r.why], ["Worth about", (r) => rupees(r.worth), "num"], ["", (r) => write() && html`${button("Add as a lead", "take", { origin: r.origin })} ${button("Not now", "drop", { origin: r.origin })}`, "do"]],
       records, { empty: "Nothing to win back right now. Customers who stop ordering, quotes without an answer and old lost deals show up here.", search: records.length > 8 && "Find", export: records.length > 0 && "Leads from your records" }), { note: "People who already know you. These are usually the easiest to win" })}
     ${card("From the web", html`
       ${s.ai.web && html`<div class="note">${s.ai.web} Everything else here works without it.</div>`}
