@@ -62,19 +62,23 @@ class Likeness:
         return 1.0 + math.log((1 + self.total) / (1 + self.seen.get(token, 0)))
 
     def score(self, wanted: str, name: str) -> int:
+        return self.both(wanted, name)[0]
+
+    def both(self, wanted: str, name: str) -> Tuple[int, int]:
+        """The score, and the same before a different size capped it. The second tells capped ones apart."""
         a, b = tokens(wanted), tokens(name)
         if not a or not b:
-            return 0
+            return 0, 0
         if Counter(a) == Counter(b):
-            return 96
+            return 96, 96
         covered = sum(self.weight(t) * max(_alike(t, o) for o in a) for t in b) / sum(self.weight(t) for t in b)
         used = sum(self.weight(t) * max(_alike(t, o) for o in b) for t in a) / sum(self.weight(t) for t in a)
         value = min(LIKENESS_CAP, round(100 * (0.7 * covered + 0.3 * used)))
         sizes = {t for t in b if t[0].isdigit()}
-        return min(value, SIZE_CAP) if sizes - set(a) else value
+        return (min(value, SIZE_CAP) if sizes - set(a) else value), value
 
 
-Item = Dict[str, Any]  # id, sku, name, barcode
+Item = Dict[str, Any]  # id, sku, name, barcode, and selling_price where it is known
 Name = Dict[str, Any]  # item_id, name, customer_id ("" for everyone)
 
 
@@ -100,16 +104,27 @@ class ItemMatcher:
         if key:
             self.codes.setdefault(key, []).append((score, item_id, how))
 
-    def match(self, codes: Sequence[str], description: str) -> Dict[str, Any]:
-        """The best item with its score, how it was found, and the next best ones."""
+    def match(self, codes: Sequence[str], description: str, price: Any = None) -> Dict[str, Any]:
+        """The best item with its score, how it was found, and the next best ones.
+
+        The price on the order only chooses between items that are equally alike. It never makes a match surer.
+        """
         exact: Dict[str, Tuple[int, str]] = {}
         for text in [*codes, description]:
             for score, item_id, how in self.codes.get(plain(text), []):
                 if score > exact.get(item_id, (0, ""))[0]:
                     exact[item_id] = (score, how)
         wanted = description or " ".join(codes)
-        alike = {i: max(self.likeness.score(wanted, n) for n in names) for i, names in self.spoken.items()}
-        ranked = sorted(alike, key=lambda i: (-alike[i], self.items[i]["sku"]))
+        found = {i: max(self.likeness.both(wanted, n) for n in names) for i, names in self.spoken.items()}
+        alike = {i: score for i, (score, _) in found.items()}
+        asked = float(price or 0)
+
+        def same_price(i: str) -> bool:
+            ours = float(self.items[i].get("selling_price") or 0)
+            return asked > 0 and abs(ours - asked) <= asked * 0.02
+        ranked = sorted(alike, key=lambda i: (-alike[i], -found[i][1], self.items[i]["sku"]))
+        equal = [i for i in ranked if alike[i] == alike[ranked[0]] and found[i][1] > found[ranked[0]][1] - CLOSE]
+        ranked = sorted(equal, key=lambda i: not same_price(i)) + [i for i in ranked if i not in equal]
         if exact:
             best = max(exact, key=lambda i: (exact[i][0], alike[i], self.items[i]["sku"]))
             score, how = exact[best]

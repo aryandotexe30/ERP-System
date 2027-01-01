@@ -75,6 +75,14 @@ class TestMatching(unittest.TestCase):
         self.assertIsNone(self.match([], "Office chair")["item_id"])
         self.assertLessEqual(self.match(["TR-FOOT"], "Monoblock Pump 1HP")["score"], 60)  # code and words disagree
 
+    def test_words_then_price_decide_between_items_of_another_size(self) -> None:
+        tapes = [{"id": s, "sku": s, "name": n, "barcode": "", "selling_price": p} for s, n, p in (("CLR24", "Clear Tape 24mm x 65m", "21"), ("CLR48", "Clear Tape 48mm x 65m", "40"), ("CLR48S", "Clear Tape 48mm x 40m", "26"), ("DST24", "Double-sided Tape 24mm x 25m", "28"), ("MSK24", "Masking Tape 24mm x 20m", "15"))]
+        matcher = matching.ItemMatcher(tapes, [], "")
+        found = matcher.match([], "Masking tape 24 mm", "21")  # the words count for more than the price
+        self.assertEqual(found["item_id"], "MSK24")
+        self.assertLess(found["score"], 70)  # the length is not given, so a person still confirms it
+        self.assertEqual([matcher.match([], "Clear tape 48 mm", p)["item_id"] for p in ("40", "26", None)], ["CLR48", "CLR48S", "CLR48"])
+
     def test_customer(self) -> None:
         people = [{"id": "a", "name": "Example Agro Traders", "gstin": "27ZZZCU0001Z1ZX"}, {"id": "b", "name": "Sample Irrigation Stores", "gstin": ""}]
         self.assertEqual(matching.match_customer(people, "Whoever", ["27ZZZCU0001Z1ZX"], "")["customer_id"], "a")

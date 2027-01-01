@@ -130,12 +130,12 @@ class OrdersMixin(PeopleMixin):
 
     def _match_lines(self, tid: str, cid: str, order_id: str) -> None:
         order = self._order(tid, cid, order_id)
-        items = self.db.fetchall("SELECT id, sku, name, barcode FROM inv_items WHERE tenant_id = ? AND company_id = ? AND is_active = 1", (tid, cid))
+        items = self.db.fetchall("SELECT id, sku, name, barcode, selling_price FROM inv_items WHERE tenant_id = ? AND company_id = ? AND is_active = 1", (tid, cid))
         matcher = ItemMatcher(items, self._rows("poa_item_names", tid, company_id=cid), order["customer_id"])
         for line in self._lines(tid, order_id):
             if int(line["confirmed"]):
                 continue
-            hit = matcher.match([c for c in line["code"].split(" | ") if c], line["description"])
+            hit = matcher.match([c for c in line["code"].split(" | ") if c], line["description"], line["price"])
             self._update("poa_order_lines", tid, line["id"], {"item_id": hit["item_id"] or "", "score": hit["score"], "how": hit["how"], "others_json": hit["others"]})
 
     # ── Looking at it ─────────────────────────────────────────────────────
