@@ -6,7 +6,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from packages.modules.ai_assistant.advice import AdviceMixin
 from packages.modules.ai_assistant.assistant import AssistantMixin
-from packages.modules.ai_assistant.provider import DEFAULT_MODEL, MODELS, Anthropic, ProviderError, cost_of, searches_in
+from packages.modules.ai_assistant.google import Google
+from packages.modules.ai_assistant.provider import DEFAULT_MODELS, MODELS, PROVIDERS, Anthropic, ProviderError, cost_of, searches_in
 from packages.modules.ai_assistant.research import ResearchMixin
 from packages.modules.ai_assistant.sealing import seal, unseal
 from packages.modules.dms_portals.common import Actor, choice, dt, json, new_id, number, text, utc_now_iso
@@ -16,21 +17,41 @@ MAX_FILES = 20 * 1024 * 1024
 FIRST_ROLES = ("CFO", "Accountant")  # and every manager, until the administrator chooses
 
 
+class Providers:
+    """Sends each request to the provider of its model."""
+
+    def __init__(self) -> None:
+        self.by_name: Dict[str, Any] = {"anthropic": Anthropic(), "google": Google()}
+
+    def check(self, key: str, model: str) -> None:
+        self.by_name[MODELS[model].provider].check(key, model)
+
+    def create(self, key: str, body: Dict[str, Any], timeout: int = 300) -> Dict[str, Any]:
+        return self.by_name[MODELS[body["model"]].provider].create(key, body, timeout)
+
+
+def provider_of(key: str) -> str:
+    """Whose key this is, from how it starts, or "" when it is neither's."""
+    if not key.isascii() or not key.isprintable() or " " in key or not 20 <= len(key) <= 300 or key.startswith("sk-ant-admin"):
+        return ""
+    return "anthropic" if key.startswith("sk-ant-") else "google" if key.startswith(("AIza", "AQ.")) else ""
+
+
 class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
     """The company's own AI account: who may use it, what may be sent, and what it costs."""
 
     def __init__(self, services: Dict[str, Any]) -> None:
         super().__init__(services)
         self.config = services["config"]
-        self.provider: Any = Anthropic()
+        self.provider: Any = Providers()
 
     def _log(self, tid: str, actor: str, action: str, entity: str, entity_id: str, values: Optional[Dict[str, Any]] = None) -> None:
         self.audit.log(tid, actor, f"ai.{action}", entity, entity_id, new_values=values)
 
     # ── Settings ──────────────────────────────────────────────────────────
     def _settings(self, tid: str) -> Dict[str, Any]:
-        row = self._row("ai_settings", tid) or {"key_sealed": "", "key_saved_at": None, "model": "", "research_on": 0, "company_data_on": 0, "monthly_limit": "10", "roles_json": "", "about_business": ""}
-        row["model"] = row["model"] if row["model"] in MODELS else DEFAULT_MODEL
+        row = self._row("ai_settings", tid) or {"key_sealed": "", "key_saved_at": None, "provider": "anthropic", "model": "", "research_on": 0, "company_data_on": 0, "monthly_limit": "10", "roles_json": "", "about_business": ""}
+        row["model"] = row["model"] if row["model"] in MODELS and MODELS[row["model"]].provider == row["provider"] else DEFAULT_MODELS[row["provider"]]
         names = [r["name"] for r in self.auth.list_roles(tid)]
         row["roles"] = json.loads(row["roles_json"]) if row["roles_json"] else [n for n in names if n in FIRST_ROLES or n.endswith("Manager")]
         row["all_roles"] = [n for n in names if n not in ("Admin", "PlatformAdmin")]
@@ -59,7 +80,7 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
 
     def status(self, tid: str, who: Actor) -> Dict[str, Any]:
         s = self._settings(tid)
-        return {"connected": bool(s["key_sealed"]), "research_on": bool(s["research_on"]), "company_data_on": bool(s["company_data_on"]), "may_use": self._may_use(who, s), "about_business": s["about_business"], "topics": self.topics(who)}
+        return {"connected": bool(s["key_sealed"]), "provider": s["provider"], "research_on": bool(s["research_on"]), "company_data_on": bool(s["company_data_on"]), "may_use": self._may_use(who, s), "about_business": s["about_business"], "topics": self.topics(who)}
 
     def settings(self, tid: str) -> Dict[str, Any]:
         s = self._settings(tid)
@@ -71,7 +92,8 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
             mine["requests"] += 1
             mine["cost"] += Decimal(r["cost"])
         return {
-            "connected": bool(s["key_sealed"]), "key_saved_at": s["key_saved_at"], "model": s["model"], "models": [{"id": k, "label": m.label} for k, m in MODELS.items()],
+            "connected": bool(s["key_sealed"]), "key_saved_at": s["key_saved_at"], "provider": s["provider"], "model": s["model"],
+            "models": [{"id": k, "label": m.label} for k, m in MODELS.items() if m.provider == s["provider"]],
             "research_on": bool(s["research_on"]), "company_data_on": bool(s["company_data_on"]), "monthly_limit": float(s["monthly_limit"]), "roles": s["roles"], "all_roles": s["all_roles"], "about_business": s["about_business"],
             "used": float(sum((Decimal(r["cost"]) for r in rows), Decimal(0))), "searches": sum(r["searches"] for r in rows),
             "people": sorted(({**p, "cost": float(p["cost"])} for p in people.values()), key=lambda p: -p["cost"]),
@@ -80,7 +102,7 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
     def save_settings(self, tid: str, who: Actor, data: Dict[str, Any]) -> Dict[str, Any]:
         changes: Dict[str, Any] = {}
         if "model" in data:
-            changes["model"] = choice(data["model"], "Model", list(MODELS))
+            changes["model"] = choice(data["model"], "Model", [k for k, m in MODELS.items() if m.provider == self._settings(tid)["provider"]])
         changes.update({switch: bool(data[switch]) for switch in ("research_on", "company_data_on") if switch in data})
         if "monthly_limit" in data:
             changes["monthly_limit"] = number(data["monthly_limit"], "The monthly limit")
@@ -97,13 +119,16 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
     def connect(self, tid: str, who: Actor, data: Dict[str, Any]) -> Dict[str, Any]:
         """Keep a key once the provider has accepted it. The key is never sent back, logged or put in a message."""
         key = text(data.get("api_key"))
-        if not key.startswith("sk-ant-") or key.startswith("sk-ant-admin") or not key.isascii() or not key.isprintable() or " " in key or len(key) > 300:
-            raise ValueError("That doesn't look like an Anthropic API key. It starts with sk-ant-")
+        provider = provider_of(key)
+        if not provider:
+            raise ValueError("That doesn't look like an API key. Anthropic's start with sk-ant-, Google's with AIza or AQ.")
+        now = self._settings(tid)
+        model = now["model"] if now["provider"] == provider else DEFAULT_MODELS[provider]
         try:
-            self.provider.check(key, self._settings(tid)["model"])
+            self.provider.check(key, model)
         except ProviderError as exc:
             raise ValueError(f"{exc} The key was not saved.") from None
-        self._store_settings(tid, who, {"key_sealed": seal(self.config.jwt_secret, tid, key), "key_saved_at": utc_now_iso()}, "connected")
+        self._store_settings(tid, who, {"key_sealed": seal(self.config.jwt_secret, tid, key), "key_saved_at": utc_now_iso(), "provider": provider, "model": model}, "connected", {"provider": PROVIDERS[provider]})
         return self.settings(tid)
 
     def disconnect(self, tid: str, who: Actor) -> Dict[str, Any]:
@@ -151,6 +176,8 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
         for media, data in files:
             if media not in FILE_KINDS:
                 raise ValueError("AI can read PDF, JPEG, PNG, WebP and GIF files.")
+            if media == "image/gif" and model.provider == "google":
+                raise ValueError("Google's AI can't read GIF pictures. Save it as JPEG or PNG first.")
             pdf = media == "application/pdf"
             tokens += max(10, data.count(b"/Page")) * 3500 if pdf else 5000
             blocks.append({"type": "document" if pdf else "image", "source": {"type": "base64", "media_type": media, "data": base64.b64encode(data).decode()}})
