@@ -367,10 +367,16 @@ class PayrollTest(HRCase):
         self.assertEqual(D(d["tds"]), statutory.rupees(annual / (1 + d["tax"]["months_left"])))
 
     def test_missing_pan_costs_twenty_percent(self) -> None:
-        eid = self.employee(amount=300000, start="2020-01-01")
-        self.hr.save_profile(*self.ctx, eid, {"pan": ""}, self.actor)
-        d = self.run_month(self.last_month, approve=False)["slips"][0]["data"]
-        self.assertGreaterEqual(D(d["tax"]["annual_tax"]), statutory.rupees(D(d["tax"]["taxable_income"]) / 5))
+        # The tax year holds only the months from the first payroll on, so the salary is set for the same yearly income in any month.
+        months = (3 - int(self.last_month[5:])) % 12 + 1
+        for name, yearly, share in (("Above", 1800000, 20), ("Below", 900000, 0)):  # below the rebate limit no tax is due, with a PAN or without
+            eid = self.employee(name, amount=yearly // months, start="2020-01-01")
+            self.hr.save_profile(*self.ctx, eid, {"pan": ""}, self.actor)
+            slip = next(s for s in self.run_month(self.last_month, approve=False)["slips"] if s["employee_id"] == eid)
+            tax = slip["data"]["tax"]
+            self.assertEqual(D(tax["annual_tax"]), statutory.rupees(D(tax["taxable_income"]) * share / 100))
+            self.assertEqual(any("PAN is missing" in w for w in slip["data"]["warnings"]), share > 0)
+            self.hr.delete_run(*self.ctx, slip["run_id"], self.actor)
 
     def test_final_settlement(self) -> None:
         eid = self.employee(amount=52000, joined="2019-01-01")
