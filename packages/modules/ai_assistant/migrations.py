@@ -84,4 +84,11 @@ AI_MIGRATIONS: List[Tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_ai_questions_person ON ai_questions (tenant_id, company_id, created_by, created_at);
         """,
     ),
+    (
+        "ai_003_google",
+        """
+        ALTER TABLE ai_settings ADD COLUMN provider TEXT NOT NULL DEFAULT 'anthropic';
+        ALTER TABLE ai_research ADD COLUMN private INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
 ]
