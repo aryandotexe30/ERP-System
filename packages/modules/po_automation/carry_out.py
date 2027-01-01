@@ -119,7 +119,7 @@ class CarryOutMixin(OrdersMixin):
         for job in plan["make"]:
             made = self.mfg.create_work_order(tid, cid, {"item_id": job["item_id"], "qty": job["qty"], "planned_start": job["start"], "due_date": job["finish"], "sales_order_id": sale["id"], "notes": note}, actor)
             self._link(tid, oid, "work_order", made["id"], made["wo_no"], f"Make {qty_float(job['qty']):g} {job['uom']} of {job['name']}")
-            self.mfg.release_work_order(tid, cid, made["id"], {"allow_shortage": True}, actor)
+            self.put_names(tid, cid, oid, job, self.mfg.release_work_order(tid, cid, made["id"], {"allow_shortage": True}, actor), plan)
         for job in plan["outside"]:
             sent = self.mfg.create_subcontract_order(tid, cid, {"item_id": job["item_id"], "qty": job["qty"], "vendor_id": job["vendor_id"], "rate": job["unit_cost"], "due_date": job["finish"]}, actor)
             self._link(tid, oid, "subcontract_order", sent["id"], sent["sc_no"], f"Job work: {qty_float(job['qty']):g} {job['uom']} of {job['name']}")
@@ -197,6 +197,7 @@ class CarryOutMixin(OrdersMixin):
             for link in self._rows("poa_links", tid, "seq DESC", order_id=order_id):
                 self._cancel(tid, cid, link, why, actor)
             self.db.execute("DELETE FROM poa_claims WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
+            self.db.execute("DELETE FROM poa_work WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
             self.db.execute("DELETE FROM poa_links WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
             self._update("poa_orders", tid, order_id, {"status": "undone", "decided_by": actor, "decided_at": utc_now_iso()})
             self._event(tid, order_id, actor, "Undone, and everything it had set up was cancelled" + (f": {reason.strip()}" if reason.strip() else ""))
@@ -279,7 +280,7 @@ class CarryOutMixin(OrdersMixin):
                 sale = self.sales.get_sales_order(tid, ref)
                 finished = sale["status"] in ("delivered", "invoiced")
                 open_dates = [ln["promised_date"] for ln in sale["lines"] if ln["promised_date"] and to_decimal(ln["delivered_qty"]) < to_decimal(ln["qty"])]
-                row.update(status=sale["status"], due=min(open_dates, default=""))
+                row.update(status=sale["status"], due=min(open_dates, default=""), last=max(open_dates, default=""))
             if kind in done and row["status"] not in ("cancelled", "rejected"):
                 done[kind][0] += finished
                 done[kind][1] += 1
@@ -302,4 +303,4 @@ class CarryOutMixin(OrdersMixin):
             stage = "Being made"
         else:
             stage = "Ready to send"
-        return {"stage": stage, "links": links, "late": late, "due": sale_row["due"], "approvals": waiting, "made": done["work_order"], "bought": done["purchase_order"]}
+        return {"stage": stage, "links": links, "late": late, "due": sale_row["due"], "last": sale_row.get("last", ""), "approvals": waiting, "people": self.who_works(tid, cid, order["id"]), "made": done["work_order"], "bought": done["purchase_order"]}

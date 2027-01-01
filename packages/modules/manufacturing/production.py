@@ -469,6 +469,12 @@ class ProductionMixin(ManufacturingBase):
             self._mark_started(tid, wo)
         return self._card_view(tid, cid, card_id)
 
+    def name_operator(self, tid: str, cid: str, card_id: str, name: str) -> None:
+        """Say beforehand who will do a job. Whoever starts it can still enter another name."""
+        card = self._get("mfg_job_cards", tid, card_id, "Job card", cid)
+        if card["status"] == "pending":
+            self._update("mfg_job_cards", tid, card_id, {"operator_name": name[:200]})
+
     def pause_job_card(self, tid: str, cid: str, card_id: str, actor: str) -> Dict[str, Any]:
         with self.db.transaction(tid):
             card, wo = self._card(tid, cid, card_id)

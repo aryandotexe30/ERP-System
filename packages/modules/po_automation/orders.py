@@ -8,13 +8,14 @@ import re
 from decimal import Decimal
 from functools import partial
 from importlib.util import find_spec
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from packages.core.utils import new_id, round_money, round_qty, to_decimal, today_iso, utc_now_iso
-from packages.modules.po_automation import planner, reading
-from packages.modules.po_automation.catalogue import CatalogueMixin, picture_type
+from packages.modules.po_automation import looked, planner, reading
+from packages.modules.po_automation.catalogue import picture_type
 from packages.modules.po_automation.common import ROBOT, decimal
 from packages.modules.po_automation.matching import ItemMatcher, match_customer, plain
+from packages.modules.po_automation.people import PeopleMixin
 from packages.modules.po_automation.planner import long_date, num
 from packages.modules.reports.importer import read_rows as sheet_rows
 
@@ -28,7 +29,7 @@ def rupees(value: Any) -> str:
     return f"{'-' if amount < 0 else ''}₹{num(whole)}{'' if paise == '00' else '.' + paise}"
 
 
-class OrdersMixin(CatalogueMixin):
+class OrdersMixin(PeopleMixin):
     """Taking a customer's order in, understanding it, and checking it against the company's records and limits."""
 
     # ── Taking it in ──────────────────────────────────────────────────────
@@ -147,8 +148,8 @@ class OrdersMixin(CatalogueMixin):
         last = self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS n FROM poa_events WHERE tenant_id = ? AND order_id = ?", (tid, order_id))
         self._insert("poa_events", {"id": new_id("pae"), "tenant_id": tid, "order_id": order_id, "seq": int(last["n"]) + 1 if last else 1, "actor": actor, "what": what[:500], "created_at": utc_now_iso()})
 
-    def look(self, tid: str, cid: str, order: Dict[str, Any]) -> Dict[str, Any]:
-        """Check an order and plan it from the records as they are now. Changes nothing.
+    def look(self, tid: str, cid: str, order: Dict[str, Any], tell: Callable[[str, str], None] = lambda stage, found: None) -> Dict[str, Any]:
+        """Check an order and plan it from the records as they are now. Changes nothing. `tell` hears what each stage found.
 
         A check at level "stop" has to be put right first. At level "ask" a person may go ahead all the same.
         """
@@ -176,7 +177,14 @@ class OrdersMixin(CatalogueMixin):
         ready = bool(lines) and all(p["ok"] for p in priced)
         if ready:
             self._check_money(tid, cid, order, said, customer, priced, value, limits, note)
-        plan = self._plan(tid, cid, order, priced, limits, note) if ready else {"possible": False, "reason": "The plan is made once every line is clear", "words": [], "options": [], "make": [], "buy": [], "outside": [], "stock": [], "lines": [], "key": ""}
+        found: List[Dict[str, str]] = []
+
+        def hear(stage: str, what: str) -> None:
+            found.append({"stage": stage, "title": dict(looked.STAGES)[stage], "found": what})
+            tell(stage, what)
+        hear("order", looked.order(len(lines), sum(c["level"] in ("stop", "ask") for c in checks)))
+        plan = self._plan(tid, cid, order, priced, limits, note, hear) if ready else planner._impossible("The plan is made once every line is clear")
+        plan["looked"] = found
         return {"checks": checks, "plan": plan, "value": value, "priced": priced, "blocked": any(c["level"] == "stop" for c in checks), "waits": any(c["level"] in ("stop", "ask") for c in checks)}
 
     def _check_customer(self, tid: str, cid: str, order: Dict[str, Any], said: Dict[str, Any], customer: Optional[Dict[str, Any]], limits: Dict[str, Any], note: Any) -> None:
@@ -284,16 +292,26 @@ class OrdersMixin(CatalogueMixin):
             else:
                 note("ok", "credit", f"Within the credit limit: {rupees(reach)} of {rupees(limit)} with this order")
 
-    def _plan(self, tid: str, cid: str, order: Dict[str, Any], priced: List[Dict[str, Any]], limits: Dict[str, Any], note: Any) -> Dict[str, Any]:
+    def _plan(self, tid: str, cid: str, order: Dict[str, Any], priced: List[Dict[str, Any]], limits: Dict[str, Any], note: Any, hear: Callable[[str, str], None]) -> Dict[str, Any]:
         raw = self.mfg.planning_facts(tid, cid, [p["item"]["id"] for p in priced])
+        hear("sales", looked.sales(raw, list(dict.fromkeys(p["item"]["id"] for p in priced))))
         lines = [{"line_id": p["line"]["id"], "item_id": p["item"]["id"], "qty": p["qty"], "needed_by": p["line"]["needed_by"]} for p in priced]
-        plan = planner.make_plan(raw, self._requested(tid, cid, raw), lines, order["needed_by"], int(limits["pack_days"]), {i: self._where_to_buy(tid, i, row) for i, row in raw["items"].items() if row["supply_type"] != "make"})
+        plan = planner.make_plan(raw, self._requested(tid, cid, raw), lines, order["needed_by"], int(limits["pack_days"]), {i: self._where_to_buy(tid, i, row) for i, row in raw["items"].items() if row["supply_type"] != "make"}, self.crew(tid, cid, raw))
         if not plan["possible"]:
             note("stop", "plan", plan["reason"])
             return plan
+        people = plan["people"]
+        for text in people["short"]:
+            note("ask", "people", f"{text}, so this date may slip")
+        for text in self.leave_near(tid, cid, plan):
+            note("info", "people", text)
+        if people["asked"] and people["nobody_listed"]:
+            note("info", "people", f"Nobody is listed for {planner.join(people['nobody_listed'])} yet, so the plan counts only the machine's time there")
         if order["option_id"] in {o["id"] for o in plan["options"]}:
             plan["choice"] = order["option_id"]
             plan["words"] = planner.words_for(plan)
+        for stage, what in (("stock", looked.stock(plan)), ("floor", looked.floor(raw, plan)), ("people", looked.people(plan)), ("buy", looked.buy(plan)), ("plan", looked.dates(plan))):
+            hear(stage, what)
         chosen = next(o for o in plan["options"] if o["id"] == plan["choice"])
         if plan["needed_by"] and not chosen["on_time"]:
             note("info" if limits["late_orders"] else "ask", "late", f"It can go by {long_date(chosen['last'])}. The customer asked for {long_date(plan['needed_by'])}")

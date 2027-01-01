@@ -149,10 +149,11 @@ class _Floor:
         self.facts = facts
         self.taken: Dict[Tuple[str, str], List[Tuple[Decimal, Decimal]]] = {}
 
-    def place(self, step: Step, minutes: Decimal, start: Moment) -> Tuple[Moment, Moment]:
+    def place(self, step: Step, minutes: Decimal, start: Moment) -> Tuple[Moment, Moment, List[Tuple[str, Decimal]]]:
         """Fill the first gaps after `start`. A step may stop at the end of a day, or for a job placed before it, and go on."""
         assert step.centre
         day, part, left, began = start.day, start.part, minutes, None
+        used: Dict[str, Decimal] = {}
         for _ in range(HORIZON_DAYS):
             size = self.facts.minutes(step.centre, day)
             if size > 0:
@@ -164,13 +165,14 @@ class _Floor:
                         began = began or Moment(day, at / size)
                         if use > 0:
                             spans.append((at, at + use))
+                            used[day] = used.get(day, ZERO) + use
                         left -= use
                         if left <= 0:
-                            return began, Moment(day, (at + use) / size)
+                            return began, Moment(day, (at + use) / size), list(used.items())
                     at = max(at, b)
             day, part = after(day, 1), ZERO
         raise CannotPlan(f"{self.facts.centres.get(step.centre, 'A work centre')} has no free time for {step.name.lower()} in the next year. "
-                         "Check its shifts under Manufacturing")
+                         "Check its shifts under Manufacturing, and who can run it under People")
 
 
 def schedule(facts: Facts, netted: Dict[str, Dict[str, Any]], sequence: Sequence[str]) -> Dict[str, Dict[str, Any]]:
@@ -205,9 +207,9 @@ def schedule(facts: Facts, netted: Dict[str, Dict[str, Any]], sequence: Sequence
                         plan["steps"].append({"step": step, "minutes": None, "start": finish.day, "end": finish.day})
                         continue
                     minutes = step.setup + step.run * row["order"]
-                    began, finish = floor.place(step, minutes, finish)
+                    began, finish, days = floor.place(step, minutes, finish)
                     first = first or began
-                    plan["steps"].append({"step": step, "minutes": minutes, "start": began.day, "end": finish.day})
+                    plan["steps"].append({"step": step, "minutes": minutes, "start": began.day, "end": finish.day, "days": days})
                 start = first or start
             else:
                 plan["by_lead_time"] = True

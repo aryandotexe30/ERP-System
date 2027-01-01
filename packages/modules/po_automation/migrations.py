@@ -144,4 +144,42 @@ POA_MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "poa_002_people",
+        """
+        CREATE TABLE IF NOT EXISTS poa_crew (      -- who can run a work centre
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            work_center_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            UNIQUE (tenant_id, work_center_id, employee_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS poa_centres (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            work_center_id TEXT NOT NULL,
+            people INTEGER NOT NULL DEFAULT 1,     -- at one machine
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (tenant_id, work_center_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS poa_work (      -- who does a job card, by day
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            order_id TEXT NOT NULL,
+            job_card_id TEXT NOT NULL,
+            work_center_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            work_date TEXT NOT NULL,
+            minutes TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_poa_work_order ON poa_work (tenant_id, order_id);
+        CREATE INDEX IF NOT EXISTS idx_poa_work_card ON poa_work (tenant_id, job_card_id);
+        """,
+    ),
 ]

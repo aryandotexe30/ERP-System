@@ -52,6 +52,11 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     post("/orders/{id}/buy", "procurement.write", lambda t, c, i, d, u: svc.order_requested(t, c, i, d, u["id"]))
 
+    get("/people", READ, lambda t, c, r: svc.people_board(t, c))
+    post("/people/{id}", "manufacturing.write", lambda t, c, i, d, u: svc.set_crew(t, c, i, d, u["id"]), "PUT")
+    get("/orders/{id}/stand-ins", "manufacturing.write", lambda t, c, r: {"people": svc.stand_ins(t, c, r.path_params["id"], str(r.query.get("card") or ""), str(r.query.get("person") or ""))})
+    post("/orders/{id}/hand-over", "manufacturing.write", lambda t, c, i, d, u: svc.hand_over(t, c, i, d, u))
+
     get("/catalogue", READ, lambda t, c, r: {"items": svc.catalogue(t, c)})
     get("/catalogue/{id}", READ, lambda t, c, r: svc.catalogue_item(t, c, r.path_params["id"]))
     post("/catalogue/{id}/names", WRITE, lambda t, c, i, d, u: svc.add_name(t, c, i, d, u["id"]))

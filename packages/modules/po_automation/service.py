@@ -23,7 +23,7 @@ class PoAutomationService(AdviceMixin):
                    "value": float(order["order_value"]), "automatic": bool(order["automatic"]), "waits_for": [c["text"] for level in ("stop", "ask") for c in checks if c["level"] == level]}
             if order["status"] == "done":
                 track = self.track(tid, cid, order)
-                row.update(stage=track["stage"], due=track["due"], late=track["late"])
+                row.update(stage=track["stage"], due=track["due"], last=track["last"], late=track["late"])
             out.append(row)
         return {"orders": out, "settings": self.settings(tid, cid)}
 

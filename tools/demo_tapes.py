@@ -65,6 +65,12 @@ SUPPLIERS = {  # key: name, state, town, days to pay, advance %, days to come, w
     "silicone": ("Silvanya Chemicals", "24", "Ankleshwar, Gujarat", 15, 0, 45, ("RM-SIL",)), "core": ("Nalikaya Paper Tubes", "27", "Chakan, Pune", 30, 0, 6, ("PK-CORE", "PK-BOX")),
 }
 
+STAFF = [  # name, work, team, login, machines they can run
+    ("Meera Kulkarni", "Plant head", "Production", "plant", ()), ("Prakash Jadhav", "Coating operator", "Production", "", ("COAT",)), ("Ganesh Pawar", "Machine operator", "Production", "", ("COAT", "SLIT")),
+    ("Shabnam Mulla", "Slitting operator", "Production", "", ("SLIT",)), ("Farida Khan", "Store keeper", "Stores", "stores", ()), ("Lakshmi Iyer", "Buyer", "Purchase", "buyer", ()),
+    ("Kavita Rao", "Accountant", "Accounts", "accounts", ()), ("Nikhil Joshi", "Sales executive", "Sales", "sales", ()),
+]
+
 
 def wanted(rng: Any, n: int, month: int, left: int) -> List[Tuple[str, str, int]]:
     """What each customer orders in month `n` of the history. `left` full months follow it before today, -1 for the month that is still running."""
@@ -336,6 +342,40 @@ class Tapes(Demo):
             gone = sell.create_deal(*k, {"company_name": name, "source": "campaign", "application": "Carton sealing", "value": value}, who)
             sell.update_opportunity(*k, gone["id"], {"stage": "lost", "lost_reason": why}, who)
 
+    # ── People, and orders that customers have just sent ──────────────────
+    def staff(self) -> None:
+        """Who works here, who can run which machine, and who is away this week. Pay is left out."""
+        hr, k, who, today = self.app.services["hrms"], self.k, self.user["owner"], dt.date.today()
+        hr.ensure_defaults(*k, who)
+        shift = hr.save_shift(*k, {"name": "Works", "start_time": "08:00", "end_time": "16:30", "break_minutes": 30}, who)["id"]
+        teams = {name: hr.save_department(*k, {"name": name}, who)["id"] for name in dict.fromkeys(row[2] for row in STAFF)}
+        staff: Dict[str, str] = {}
+        for n, (name, job, team, login, _) in enumerate(STAFF):
+            staff[name] = hr.create_employee(*k, {"full_name": name, "designation": job, "department_id": teams[team], "shift_id": shift, "joined_on": dt.date(today.year - 2 - n % 5, 1 + n, 1).isoformat(), "track_attendance": False}, who)["id"]
+            if login in self.user:
+                hr.link_login(*k, staff[name], {"user_id": self.user[login]}, who)
+        for centre in self.mfg.list_work_centers(*k):
+            self.app.services["po_automation"].set_crew(*k, centre["id"], {"employee_ids": [staff[row[0]] for row in STAFF if centre["code"] in row[4]]}, who)
+        unpaid = next(t["id"] for t in hr.list_leave_types(*k) if t["code"] == "LWP")
+        first = today + dt.timedelta(days=1)
+        away = hr.request_leave(*k, staff["Prakash Jadhav"], {"leave_type_id": unpaid, "from_date": first.isoformat(), "to_date": (first + dt.timedelta(days=3)).isoformat()}, who)
+        hr.decide_leave(*k, away["id"], {"decision": "approved"}, who)
+
+    def customer_orders(self, incoming: Any) -> None:
+        """Three purchase orders: one set up, one with questions, one ready for the go-ahead."""
+        today, incoming.background = dt.date.today(), False
+        sales = self.app.auth.get_user(self.tid, self.user["sales"])
+        for buyer, number, days, *rows in (
+            ("shops", "SS/PO/118", 45, "FG-CLR24\tClear Tape 24mm x 65m\t1440\tRoll\t21"),
+            ("auto", "ABW-2291", 25, "AB-4410\tMasking tape 1 inch, 20 m\t600\tRoll\t15", "FG-DST24\tDouble-sided Tape 24mm x 25m\t60\tRoll\t25"),
+            ("paint", "RPS/26/077", 55, "FG-MSK24\tMasking Tape 24mm x 20m\t7200\tRoll\t15", "FG-BRN48\tBrown Packing Tape 48mm x 65m\t2400\tRoll\t40", "FG-DST24\tDouble-sided Tape 24mm x 25m\t1800\tRoll\t28"),
+        ):
+            c = self.buyers[buyer]
+            order = incoming.take_in(*self.k, {"text": "\n".join([c["name"], *([f"GSTIN: {c['gstin']}"] if c.get("gstin") else []), "PURCHASE ORDER", f"PO No: {number}", f"PO Date: {today:%d/%m/%Y}", f"Delivery date: {today + dt.timedelta(days=days):%d/%m/%Y}", "",
+                                                           "Sl\tItem code\tDescription\tQty\tUnit\tRate", *(f"{n}\t{row}" for n, row in enumerate(rows, 1)), "", "Freight extra. Payment as agreed."])}, sales)
+            if buyer == "shops":  # already accepted, so its people are taken when the next order is planned
+                incoming.go_ahead(*self.k, order["id"], order["plan"]["key"], self.app.auth.get_user(self.tid, self.user["owner"]))
+
 
 def build(db_path: str, today: Any = None, months: int = MONTHS) -> Dict[str, Any]:
     if os.path.exists(db_path):
@@ -352,6 +392,9 @@ def build(db_path: str, today: Any = None, months: int = MONTHS) -> Dict[str, An
             demo = Tapes(app, clock)
             with app.db.transaction(demo.tid):
                 demo.run(today, months)
+                if {"hrms", "po_automation"} <= set(app.services):
+                    demo.staff()
+                    demo.customer_orders(app.services["po_automation"])
         fin = app.services["finance"]
         held = sum(i["stock_value"] for i in app.services["inventory"].list_items(*demo.k))
         out = {"balanced": fin.trial_balance(*demo.k)["balanced"], "stock_account": fin.get_account_balance(*demo.k, "1200")["balance"], "stock_value": round(held, 2), "statements": fin.financial_statements(*demo.k), "late": len(demo.waiting)}

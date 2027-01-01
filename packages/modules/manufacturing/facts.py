@@ -18,9 +18,11 @@ class FactsMixin(ManufacturingBase):
         main = self._warehouse(tid, cid, None)
         today = today_iso()
         needs, supply = self._committed(tid, cid)
+        waiting_orders = set()
         for order, line in self._sales_lines(tid, cid):
             left = to_decimal(line["qty"]) - to_decimal(line["delivered_qty"])
             if left > 0:
+                waiting_orders.add(order["order_no"])
                 needs.setdefault(line["item_id"], []).append((max(line.get("promised_date") or today, today), left, order["order_no"]))
         items: Dict[str, Dict[str, Any]] = {}
         boms: Dict[str, Dict[str, Any]] = {}
@@ -68,5 +70,6 @@ class FactsMixin(ManufacturingBase):
         days = {n for c in centres.values() for n, m in c["by_weekday"].items() if m > 0} or {1, 2, 3, 4, 5, 6}
         return {
             "today": today, "warehouse_id": main, "items": items, "materials": materials, "centres": centres, "holidays": holidays,
+            "open_orders": len(waiting_orders), "open_work": sum(len(self._rows("mfg_work_orders", tid, company_id=cid, status=s)) for s in ("released", "in_progress")),
             "is_working": lambda day: day not in holidays and dt.date.fromisoformat(day).isoweekday() in days,
         }

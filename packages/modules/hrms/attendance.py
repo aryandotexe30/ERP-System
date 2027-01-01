@@ -387,6 +387,26 @@ class AttendanceMixin(HRBase):
             out.append(rec)
         return out
 
+    def working_time(self, tid: str, cid: str, employee_id: str, start: str, end: str) -> Dict[str, Tuple[int, str]]:
+        """For other modules that plan work: minutes a person is due to work on each day, and a word for a day they are not in.
+
+        The word never says why someone is on leave.
+        """
+        e = self._employee(tid, employee_id, cid)
+        sizes = {s["id"]: (_minutes(s["end_time"]) - _minutes(s["start_time"])) % 1440 - int(s["break_minutes"]) for s in self.list_shifts(tid, cid)}
+        words = {"out": "not employed", "holiday": "holiday", "weekly_off": "day off", "leave": "away", "unpaid_leave": "away", "absent": "away", "half_day": "half day", "half_leave": "half day"}
+        out = {}
+        for rec in self.day_records(tid, cid, e, dt.date.fromisoformat(start), dt.date.fromisoformat(end)):
+            full = 0 if rec["off"] else sizes.get(rec["shift_id"], 480)
+            word = words.get(rec["state"], "")
+            out[rec["date"]] = (full // 2 if word == "half day" else 0 if word else full, word)
+        return out
+
+    def leave_asked_for(self, tid: str, cid: str, start: str, end: str) -> List[Dict[str, str]]:
+        """Leave that is not decided yet, without the reason."""
+        return [{"employee_id": r["employee_id"], "from_date": max(r["from_date"], start), "to_date": min(r["to_date"], end)}
+                for r in self._rows("hrms_leave_requests", tid, "from_date", company_id=cid, status="pending") if r["from_date"] <= end and r["to_date"] >= start]
+
     def day_summary(self, tid: str, cid: str, e: Dict[str, Any], period: str) -> Dict[str, Any]:
         start, end = month_range(period)
         days = self.day_records(tid, cid, e, start, end)

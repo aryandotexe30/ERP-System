@@ -16,4 +16,8 @@ export const state = (order) => {
 /** How certain a match is, in a word and a figure. */
 export const sure = (score) => badge(score >= 95 ? "approved" : score >= 70 ? "pending" : "rejected", `${score}% sure`);
 
+/** Minutes as hours, to the nearest quarter. */
+export const hours = (minutes) => `${(Math.round(minutes / 15) / 4).toLocaleString("en-IN")} h`;
+export const shortDay = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
 export const list = (items) => html`<ul class="todo">${items}</ul>`;

@@ -415,6 +415,7 @@ class Demo:
     def customer_orders(self, incoming: Any) -> None:
         """Three purchase orders customers sent: one set up, one that needs a person's eye, one ready for the go-ahead."""
         user = {k: self.app.auth.get_user(self.tid, self.user[k]) for k in ("owner", "sales")}
+        incoming.background = False  # each order is planned before the next line runs
         today = dt.date.today()
 
         def add(who: Dict[str, Any], number: str, days: int, *rows: str) -> Dict[str, Any]:

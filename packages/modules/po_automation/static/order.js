@@ -2,8 +2,8 @@ import { can } from "/js/api.js";
 import { button, card, confirmAction, date, dateTime, empty, facts, html, icon, money, notesLink, openForm, qty, rupees, table, today } from "/js/ui.js";
 import { previewFile, saveFile } from "/modules/dms_portals/files.js";
 import { incomingTab } from "./incoming.js";
-import { planCards, trackCard } from "./plan.js";
-import { list, state, sure, writes } from "./shared.js";
+import { lookedCard, planCards, trackCard } from "./plan.js";
+import { hours, list, state, sure, writes } from "./shared.js";
 
 const OPEN = ["review", "unread"];
 
@@ -27,6 +27,7 @@ export async function orderScreen(view, id) {
     ${o.status === "unread" && html`<div class="note">${o.problem || "This file has not been read yet."} You can also add the lines by hand and compare them with the original below.</div>${o.has_file && !ai && writes() && html`<p class="mb-12">${button("Read it with AI", "read", {}, "primary")}</p>`}`}
     ${o.track && trackCard(o)}
     ${o.status === "review" && checksCard(o, open)}
+    ${o.status === "review" && lookedCard(o)}
     <div class="grid-main">${linesCard(o, open)}${originalCard(o)}</div>
     ${o.status !== "reading" && planCards(o, open, ai)}
     ${card("What has happened", table([["When", (e) => dateTime(e.at)], ["What", (e) => e.what], ["Who", (e) => e.who]], [...o.events].reverse()))}`);
@@ -59,6 +60,7 @@ export async function orderScreen(view, id) {
       view.toast("Everything is set up");
       await redo();
     }),
+    handOver: (a) => handOverForm(view, o, a),
     order: (a) => supplierForm(view, o, o.track.links.find((x) => x.id === a.id)),
   };
   showOriginal(view, o);
@@ -82,6 +84,7 @@ function fixes(c, o) {
   if (c.key === "match") return html`${c.level === "ask" && button("Yes", "sameItem", { id })}${button("Choose the item", "line", { id })}`;
   if (c.key === "price" && c.level === "stop" && o.lines.find((ln) => ln.id === id)?.our_price > 0) return html`${button("Use my price", "price", { id, use: "ours" })}${button("Use theirs", "price", { id, use: "theirs" })}`;
   if (c.key === "unit" && c.level === "stop") return html`${can("inventory.write") && button("Say how many", "pack", { id })}${button("Correct the line", "line", { id })}`;
+  if (c.key === "people") return html`<a class="btn sm" href="#/module/po_automation/people">Open People</a>`;
   if (id) return button("Correct the line", "line", { id });
   if (c.key === "credit" && c.level === "stop") return html`<a class="btn sm" href="#/sales/customers?q=${encodeURIComponent(o.customer)}">Open the customer</a>`;
   if (["plan", "job_work"].includes(c.key)) return html`<a class="btn sm" href="#/module/manufacturing">Open Manufacturing</a>`;
@@ -197,6 +200,17 @@ function packForm(view, o, ln) {
     title: `How many ${ln.uom} of ${ln.name} is one ${ln.unit}?`, note: "This is remembered for the item.",
     fields: [{ name: "holds", label: `${ln.uom} in one ${ln.unit}`, type: "number", required: true }],
     onSubmit: async (d) => { await view.post(`/catalogue/${ln.item_id}/packs`, { unit: ln.unit, holds: d.holds }); await view.post(`/orders/${o.id}/refresh`); await view.reload(); },
+  });
+}
+
+async function handOverForm(view, o, { card: jobCard, person }) {
+  const { people } = await view.get(`/orders/${o.id}/stand-ins?${new URLSearchParams({ card: jobCard, person })}`);
+  const now = o.track.people.find((w) => w.job_card_id === jobCard && w.employee_id === person);
+  if (!people.length) throw new Error("Nobody else is listed for this machine. Add them under People");
+  openForm({
+    title: `Who takes over from ${now.name}?`, submit: "Give it to them", note: `${now.step}, ${now.item}. Only the work still to come moves.`,
+    fields: [{ name: "to", label: "Person", type: "select", required: true, wide: true, options: people.map((x) => [x.id, `${x.name}: ${x.can + 1 >= x.need ? "has time for all of it" : `has time for ${hours(x.can)} of ${hours(x.need)}`}`]) }],
+    onSubmit: async (d) => { await view.post(`/orders/${o.id}/hand-over`, { job_card_id: jobCard, employee_id: person, to: d.to }); view.toast("Handed over"); await view.reload(); },
   });
 }
 

@@ -20,7 +20,7 @@ export async function incomingTab(view) {
       ["Order", (o) => button(o.ref_no, "open", { id: o.id })],
       ["Customer", (o) => html`${o.customer || "Not known yet"}<span class="sub">${o.po_number ? `PO ${o.po_number}` : "No PO number"}</span>`],
       ["Worth", (o) => (o.value ? rupees(o.value) : ""), "num"],
-      ["To go", (o) => { const day = o.due || o.needed_by; return day && html`${date(day)}${running.includes(o) && html`<span class="sub">${dueNote(day)}</span>`}`; }],
+      ["To go", (o) => { const day = o.due || o.needed_by; return day && html`${date(day)}${running.includes(o) && html`<span class="sub">${o.last > day ? `First part. The rest ${date(o.last)}` : dueNote(day)}</span>`}`; }],
       ["What is happening", (o) => html`${state(o)}${note(o) && html`<span class="sub ${o.late?.length && "late"}">${note(o)}</span>`}`],
       ["Came in", (o) => html`${date(o.created_at)}<span class="sub">${FROM[o.source]}</span>`],
     ], orders, {
