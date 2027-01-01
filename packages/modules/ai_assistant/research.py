@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
-from packages.modules.ai_assistant.provider import MODELS, PRICE_PER_SEARCH, ProviderError
+from packages.modules.ai_assistant.provider import MODELS, ProviderError
 from packages.modules.dms_portals.common import Actor, DmsBase, dt, json, new_id, text, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -93,14 +93,14 @@ class ResearchMixin(DmsBase):
             running = [r for r in self._rows("ai_research", tid, status="running") if not self._stuck(r)]
             if len(running) >= AT_ONCE:
                 raise ValueError("Other research is still running. Wait for it to finish, then try again.")
-            self._insert("ai_research", {"id": research_id, "tenant_id": tid, "company_id": cid, "topic": text(data["topic"]), "question": question, "status": "running", "created_by": who.id, "created_at": utc_now_iso()})
+            self._insert("ai_research", {"id": research_id, "tenant_id": tid, "company_id": cid, "topic": text(data["topic"]), "question": question, "status": "running", "private": int(MODELS[settings["model"]].provider == "google"), "created_by": who.id, "created_at": utc_now_iso()})
             self._log(tid, who.id, "research_started", "ai_research", research_id, {"topic": text(data["topic"]), "question": question, "with_business": bool(about)})
         threading.Thread(target=self._run, args=(tid, who.id, research_id, topic, question, about, MODELS[settings["model"]]), name="ai-research", daemon=True).start()
         return {"id": research_id}
 
     def _run(self, tid: str, user_id: str, research_id: str, topic: Topic, question: str, about: str, model: Any) -> None:
         try:
-            done = {"status": "done", "result_json": self._look_up(tid, user_id, topic, question, about, model)}
+            done = {"status": "done", "result_json": self._look_up(tid, user_id, topic.task, question, about, model)}
         except (ProviderError, ValueError) as exc:
             done = {"status": "failed", "error": str(exc)}
         except Exception:
@@ -108,8 +108,36 @@ class ResearchMixin(DmsBase):
             done = {"status": "failed", "error": "Something went wrong while reading the answer. Try again."}
         self._update("ai_research", tid, research_id, {**done, "finished_at": utc_now_iso()})
 
-    def _look_up(self, tid: str, user_id: str, topic: Topic, question: str, about: str, model: Any) -> Dict[str, Any]:
-        lines = [f"Today is {dt.date.today().isoformat()}.", topic.task, f"The question: {question}"]
+    # ── For other modules ─────────────────────────────────────────────────
+    def why_not_web(self, tid: str, who: Actor) -> str:
+        """Why this person can't have another module search the web now, in words to show, or "" when it is ready."""
+        try:
+            settings = self._ready(tid, who, "research_on")
+        except (ValueError, PermissionError) as exc:
+            return str(exc)
+        if MODELS[settings["model"]].provider == "google":
+            return "Google's terms don't allow collecting its search results into the ERP's records. This needs an Anthropic key under Advice and AI, Settings. Market research works with Google."
+        return ""
+
+    def look_up(self, tid: str, who: Actor, purpose: str, task: str, question: str, about: str = "") -> Dict[str, Any]:
+        """Search the public web for another module. `task` is ours. `question` and `about` leave the company, so never put records in them.
+
+        Returns what read_answer gives, and "cut_short". It takes minutes: call it from a background thread, never inside a
+        database transaction. Problems are raised as ValueError or PermissionError with a message for the person.
+        """
+        if self.db._tx_depth():
+            raise RuntimeError("Do not wait for the AI provider inside a database transaction")
+        settings = self._ready(tid, who, "research_on")
+        reason = self.why_not_web(tid, who)
+        if reason:
+            raise ValueError(reason)
+        try:
+            return self._look_up(tid, who.id, task, question, about, MODELS[settings["model"]], purpose)
+        except ProviderError as exc:
+            raise ValueError(str(exc)) from None
+
+    def _look_up(self, tid: str, user_id: str, task: str, question: str, about: str, model: Any, purpose: str = "research") -> Dict[str, Any]:
+        lines = [f"Today is {dt.date.today().isoformat()}.", task, f"The question: {question}"]
         if about:
             lines.append(f"The business that asks: {about}")
         messages: List[Dict[str, Any]] = [{"role": "user", "content": "\n\n".join(lines)}]
@@ -120,10 +148,10 @@ class ResearchMixin(DmsBase):
                        "user_location": {"type": "approximate", "country": "IN", "timezone": "Asia/Kolkata"},
                        "blocked_domains": ["facebook.com", "instagram.com", "linkedin.com"]}],
         }
-        at_most = (model.price_in * READ_TOKENS + model.price_out * MAX_TOKENS) / Decimal(1_000_000) + MAX_SEARCHES * PRICE_PER_SEARCH
+        at_most = (model.price_in * READ_TOKENS + model.price_out * MAX_TOKENS) / Decimal(1_000_000) + MAX_SEARCHES * model.price_search
         content: List[Dict[str, Any]] = []
         for _ in range(MAX_ROUNDS):
-            answer = self._ask(tid, user_id, "research", {**body, "messages": messages}, at_most)
+            answer = self._ask(tid, user_id, purpose, {**body, "messages": messages}, at_most)
             content += answer.get("content") or []
             if answer.get("stop_reason") != "pause_turn":
                 break
@@ -133,7 +161,9 @@ class ResearchMixin(DmsBase):
             raise ValueError("The AI declined to answer this. Try asking it in another way.")
         if stop not in ("end_turn", "max_tokens"):
             raise ValueError("The AI did not finish the search. Try a narrower question.")
-        return {**read_answer(content), "cut_short": stop == "max_tokens"}
+        own = model.provider == "google"
+        return {**read_answer(content, as_is=own), "cut_short": stop == "max_tokens",
+                "suggestions": [b["html"] for b in content if b.get("type") == "search_suggestions"]}
 
     # ── Reading and keeping it ────────────────────────────────────────────
     @staticmethod
@@ -143,7 +173,7 @@ class ResearchMixin(DmsBase):
     def _show(self, row: Dict[str, Any], names: Dict[str, str]) -> Dict[str, Any]:
         stuck = self._stuck(row)
         return {"id": row["id"], "topic": row["topic"], "topic_label": TOPICS[row["topic"]].label, "question": row["question"], "status": "failed" if stuck else row["status"],
-                "error": "The ERP was restarted before this finished. Ask again." if stuck else row["error"], "is_example": bool(row["is_example"]), "by": names.get(row["created_by"], "Someone who left"), "created_at": row["created_at"]}
+                "error": "The ERP was restarted before this finished. Ask again." if stuck else row["error"], "is_example": bool(row["is_example"]), "private": bool(row["private"]), "by": names.get(row["created_by"], "Someone who left"), "created_at": row["created_at"]}
 
     def _need_use(self, tid: str, who: Actor) -> None:
         if not self._may_use(who, self._settings(tid)):
@@ -152,12 +182,19 @@ class ResearchMixin(DmsBase):
     def list_research(self, tid: str, cid: str, who: Actor) -> List[Dict[str, Any]]:
         self._need_use(tid, who)
         names = self._names(tid)
-        return [self._show(r, names) for r in self._rows("ai_research", tid, "created_at DESC, id", company_id=cid) if who.can(TOPICS[r["topic"]].permission)]
+        return [self._show(r, names) for r in self._rows("ai_research", tid, "created_at DESC, id", company_id=cid) if who.can(TOPICS[r["topic"]].permission) and self._visible(r, who)]
+
+    @staticmethod
+    def _visible(row: Dict[str, Any], who: Actor) -> bool:
+        """Google lets its search results be shown only to the person who asked, so those are not shared with the team."""
+        return not row["private"] or row["created_by"] == who.id
 
     def _research(self, tid: str, cid: str, who: Actor, research_id: str) -> Dict[str, Any]:
         self._need_use(tid, who)
         row = self._get("ai_research", tid, cid, research_id, "Research")
         who.need(TOPICS[row["topic"]].permission)
+        if not self._visible(row, who):
+            raise KeyError("Research not found")
         return row
 
     def get_research(self, tid: str, cid: str, who: Actor, research_id: str) -> Dict[str, Any]:
@@ -168,13 +205,15 @@ class ResearchMixin(DmsBase):
                 saved.append(self.services["dms"].record(tid, cid, who, link["record_type"], link["record_id"]))
             except (KeyError, ValueError, PermissionError):
                 continue
-        return {**self._show(row, self._names(tid)), "finished_at": row["finished_at"], **{"findings": [], "sources": [], **json.loads(row["result_json"])}, "saved_to": saved}
+        return {**self._show(row, self._names(tid)), "finished_at": row["finished_at"], **{"findings": [], "sources": [], "suggestions": [], **json.loads(row["result_json"])}, "saved_to": saved}
 
     def save_to_record(self, tid: str, cid: str, who: Actor, research_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Put the findings among the notes of a customer, supplier, item and so on, where the rest of the team sees them."""
         row = self._research(tid, cid, who, research_id)
         if row["status"] != "done":
             raise ValueError("This research has no findings to save")
+        if row["private"]:
+            raise ValueError("Google's terms don't allow saving its search results among shared records. Write down what matters in your own words.")
         kind, record_id = text(data.get("record_type")), text(data.get("record_id"))
         if self._row("ai_research_links", tid, research_id=row["id"], record_type=kind, record_id=record_id):
             raise ValueError("It is already saved there")
@@ -207,11 +246,13 @@ def without_personal(value: Any) -> str:
     return PERSONAL.sub("[contact removed]", str(value or ""))
 
 
-def read_answer(content: List[Dict[str, Any]]) -> Dict[str, Any]:
+def read_answer(content: List[Dict[str, Any]], as_is: bool = False) -> Dict[str, Any]:
     """Split the answer into lines and tie each to the pages the provider cites for it.
 
     The links and dates come from the search results themselves and never from what the model wrote.
+    Personal contacts are taken out, unless `as_is`: Google's terms don't allow changing the words of its results.
     """
+    clean = str if as_is else without_personal
     pages: Dict[str, Dict[str, Any]] = {}
     searched, failed = 0, 0
     lines: List[Dict[str, Any]] = [{"text": "", "urls": []}]
@@ -227,7 +268,7 @@ def read_answer(content: List[Dict[str, Any]]) -> Dict[str, Any]:
             for r in results:
                 link = safe_link(r.get("url"))
                 if link:
-                    pages[link] = {"title": without_personal(r.get("title"))[:200] or link, "dated": page_date(r.get("page_age"))}
+                    pages[link] = {"title": clean(r.get("title") or "")[:200] or link, "site": r.get("site") or urlparse(link).hostname, "dated": page_date(r.get("page_age"))}
         elif kind == "text":
             urls = [u for u in (safe_link(c.get("url")) for c in block.get("citations") or []) if u in pages]
             for n, piece in enumerate(str(block.get("text") or "").split("\n")):
@@ -241,7 +282,7 @@ def read_answer(content: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     findings, used, kind, heading = [], [], "finding", ""
     for line in lines:
-        words = without_personal(line["text"]).replace("**", "").strip()
+        words = clean(line["text"]).replace("**", "").strip()
         if not words:
             continue
         if words.startswith("#"):
@@ -257,7 +298,7 @@ def read_answer(content: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not findings:
         raise ValueError("The AI found nothing it could report. Try a narrower question.")
     today = dt.date.today()
-    sources = [{"url": u, "site": urlparse(u).hostname, "title": pages[u]["title"], "dated": pages[u]["dated"].isoformat() if pages[u]["dated"] else "",
+    sources = [{"url": u, "site": pages[u]["site"], "title": pages[u]["title"], "dated": pages[u]["dated"].isoformat() if pages[u]["dated"] else "",
                 "old": bool(pages[u]["dated"] and today - pages[u]["dated"] > OLD_AFTER)} for u in used]
     return {"findings": findings, "sources": sources}
 
