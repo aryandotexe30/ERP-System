@@ -38,7 +38,7 @@ def floor(raw: Dict[str, Any], plan: Dict[str, Any]) -> str:
         size = sum(centre["by_weekday"].values()) * 2
         if wc in used and size > 0:
             busy.append(f"{centre['name']} is {min(100, round(sum(m for _, m in centre['load'][:2]) / size * 100))}% taken")
-    return f"{_count(raw['open_work'], 'work order is', 'work orders are')} on the floor" + (f". {join(busy[:3])} this week and next" if busy else "")
+    return f"{_count(raw['open_work'], 'work order is', 'work orders are')} on the floor" + (f", and {_count(raw['to_raise'], 'more is', 'more are')} still to be raised for orders already taken" if raw.get("to_raise") else "") + (f". {join(busy[:3])} this week and next" if busy else "")
 
 
 def people(plan: Dict[str, Any]) -> str:

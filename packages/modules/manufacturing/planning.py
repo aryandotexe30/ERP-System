@@ -443,7 +443,7 @@ class PlanningMixin(ManufacturingBase):
         return {"type": kind, "id": made["id"], "number": made[number_key]}
 
     # ── Capacity ───────────────────────────────────────────────────────────
-    def capacity_plan(self, tid: str, cid: str, weeks: Any = 6) -> Dict[str, Any]:
+    def capacity_plan(self, tid: str, cid: str, weeks: Any = 6, suggestions: bool = True) -> Dict[str, Any]:
         """Minutes needed against minutes available per work center and week.
 
         Counts open job cards, unreleased work orders and the latest MRP suggestions. Each operation
@@ -477,7 +477,7 @@ class PlanningMixin(ManufacturingBase):
                     done = (to_decimal(card["qty_good"]) + to_decimal(card["qty_rejected"])) / planned
                     if card["status"] != "completed":
                         place(card["work_center_id"], i, len(cards), wo["planned_start"], wo["due_date"], to_decimal(card["std_minutes"]) * (1 - done))
-        for order in self.get_mrp(tid, cid)["orders"]:
+        for order in self.get_mrp(tid, cid)["orders"] if suggestions else []:
             if order["status"] == "suggested" and order["supply_type"] == "make":
                 bom = self._active_bom(tid, cid, order["item_id"], order["start_date"])
                 place_routing(bom and bom["routing_id"], to_decimal(order["qty"]), order["start_date"], order["due_date"])

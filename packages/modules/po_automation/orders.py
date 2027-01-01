@@ -305,7 +305,7 @@ class OrdersMixin(PeopleMixin):
                 note("ok", "credit", f"Within the credit limit: {rupees(reach)} of {rupees(limit)} with this order")
 
     def _plan(self, tid: str, cid: str, order: Dict[str, Any], priced: List[Dict[str, Any]], limits: Dict[str, Any], note: Any, hear: Callable[[str, str], None]) -> Dict[str, Any]:
-        raw = self.mfg.planning_facts(tid, cid, [p["item"]["id"] for p in priced])
+        raw = self.mfg.planning_facts(tid, cid, [p["item"]["id"] for p in priced], others_first=True)
         hear("sales", looked.sales(raw, list(dict.fromkeys(p["item"]["id"] for p in priced))))
         lines = [{"line_id": p["line"]["id"], "item_id": p["item"]["id"], "qty": p["qty"], "needed_by": p["line"]["needed_by"]} for p in priced]
         plan = planner.make_plan(raw, self._requested(tid, cid, raw), lines, order["needed_by"], int(limits["pack_days"]), {i: self._where_to_buy(tid, i, row) for i, row in raw["items"].items() if row["supply_type"] != "make"}, self.crew(tid, cid, raw))

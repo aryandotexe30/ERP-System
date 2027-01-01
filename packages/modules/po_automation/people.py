@@ -68,7 +68,7 @@ class PeopleMixin(CatalogueMixin):
     def people_board(self, tid: str, cid: str) -> Dict[str, Any]:
         """Who runs what, and how much time each of them has on the coming working days."""
         staff, (listed, needed) = self._staff(tid, cid), self._centre_rows(tid, cid)
-        raw = self.mfg.planning_facts(tid, cid, [], 4)
+        raw = self.mfg.planning_facts(tid, cid, [], 4, others_first=True)
         crew = self.crew(tid, cid, raw)
         past = self._has_worked(tid, cid, staff)
         centres = [{"id": wc, "name": c["name"], "machines": c["units"], "people": needed.get(wc, 1), "listed": [{"id": e, "name": staff[e]["full_name"]} for e in listed.get(wc, []) if e in staff],
@@ -197,7 +197,7 @@ class PeopleMixin(CatalogueMixin):
         rows = [r for r in self._rows("poa_work", tid, "work_date", order_id=order_id, job_card_id=job_card_id, employee_id=employee_id) if r["work_date"] >= today_iso()]
         if not rows:
             raise ValueError("There is no work to come on this step")
-        raw = self.mfg.planning_facts(tid, cid, [])
+        raw = self.mfg.planning_facts(tid, cid, [], others_first=True)
         crew = self.crew(tid, cid, raw)
         centre = crew.centres.get(rows[0]["work_center_id"]) if crew else None
         need = sum(float(r["minutes"]) for r in rows)

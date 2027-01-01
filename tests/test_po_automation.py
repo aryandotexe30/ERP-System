@@ -12,7 +12,8 @@ from decimal import Decimal as D
 
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
-from packages.modules.po_automation import matching, reading, scheduling
+from packages.modules.manufacturing.facts import add_load
+from packages.modules.po_automation import looked, matching, reading, scheduling
 from packages.modules.po_automation.advice import check_advice, from_ai, plan_text
 
 MONDAY = "2027-01-04"
@@ -324,6 +325,42 @@ class TestFlow(Case):
         self.assertEqual({b["name"]: b["qty"] for b in second["buy"]}, {"Motor": 5})
         # The bench is busy with the first order, and the plan knows its load.
         self.assertGreaterEqual(second["options"][0]["last"], day(7))
+
+    def test_orders_without_work_orders_keep_their_machine_time_and_materials(self) -> None:
+        free = self.add(("PUMP", "Pump", 5, "Nos", 5000), number="B-1")["plan"]
+        # Taken by phone, and nobody has raised its work orders: 199 more pumps at 20 min and 199 cases at 10 min, 5,970 min on a bench of 480 a day.
+        self.sales.create_sales_order(*self.k, self.sales.create_customer(*self.k, "C2", "Example Mills")["id"], [{"item_id": self.pump, "qty": 202, "promised_date": day(20)}], self.main, reserve_stock=False)
+        raw = self.mfg.planning_facts(*self.k, [self.pump], others_first=True)
+        self.assertEqual((sum(m for _, m in raw["centres"][self.bench]["load"]), raw["to_raise"]), (5970, 2))
+        self.assertEqual(sum(q for _, q, _ in raw["items"][self.motor]["demand"]), 199)
+        # It was promised first and for later, so it leaves the days it does not need, and its motors are not given away.
+        second = self.add(("PUMP", "Pump", 5, "Nos", 5000), number="B-2")
+        self.assertEqual({b["name"]: b["qty"] for b in second["plan"]["buy"]}, {"Motor": 5})
+        self.assertEqual({b["name"]: b["qty"] for b in free["buy"]}, {})
+        self.assertEqual(looked.floor(raw, second["plan"]).split(". ")[0], "No work orders are on the floor, and 2 more are still to be raised for orders already taken")
+        # Once the work orders are there, the same work is not counted again.
+        self.mfg.create_work_order(*self.k, {"item_id": self.pump, "qty": 199, "due_date": day(20)}, self.boss["id"])
+        raw = self.mfg.planning_facts(*self.k, [self.pump], others_first=True)
+        self.assertEqual((sum(m for _, m in raw["centres"][self.bench]["load"]), raw["to_raise"]), (5970, 1))
+
+    def test_an_order_waits_behind_a_full_machine(self) -> None:
+        before = self.add(("PUMP", "Pump", 5, "Nos", 5000), number="B-1")
+        self.sales.create_sales_order(*self.k, self.sales.create_customer(*self.k, "C2", "Example Mills")["id"], [{"item_id": self.pump, "qty": 202, "promised_date": day(6)}], self.main, reserve_stock=False)
+        after = self.add(("PUMP", "Pump", 5, "Nos", 5000), number="B-2")
+        self.assertLess(before["plan"]["options"][0]["last"], day(6))
+        # Its motors come in 5 days, but the bench has 5,970 minutes to do first: all of this week and the next.
+        self.assertGreater(after["plan"]["options"][0]["last"], day(7))
+
+
+class TestRoom(unittest.TestCase):
+    def test_minutes_go_just_before_they_are_due_and_run_on_when_there_is_no_room(self) -> None:
+        weeks = ["2027-01-04", "2027-01-11", "2027-01-18"]
+        size = {w: D(100) for w in weeks}
+        load = [(weeks[0], D(0)), (weeks[1], D(70)), (weeks[2], D(0))]
+        # 50 due on Monday 18: 30 fit in the week before, 20 in the week before that. Nothing is put on the 18th itself.
+        self.assertEqual([m for _, m in add_load(load, size, [("2027-01-18", D(50))])], [20, 100, 0])
+        # 400 due on the 18th: both weeks are full and the other 270 run on.
+        self.assertEqual([m for _, m in add_load(load, size, [("2027-01-18", D(400))])], [100, 370, 0])
 
 
 class TestLimits(Case):
