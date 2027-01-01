@@ -26,18 +26,21 @@ const needFields = (items) => [
 // ── All deals ───────────────────────────────────────────────────────────
 export const dealScreens = (screens) => {
   async function dealsTab(view) {
+    if (view.query.deal) return view.go(dealScreen, view.query.deal); // from the Leads module
     const [{ leads }, { pipeline, summary }] = await Promise.all([view.get("/crm/leads"), view.get("/crm/pipeline")]);
     const stages = Object.keys(STAGES).map((s) => [s, pipeline[s] || []]);
     const open = OPEN.flatMap((s) => pipeline[s] || []);
-    const waiting = leads.filter((l) => l.status !== "converted");
+    const waiting = leads.filter((l) => !["converted", "lost"].includes(l.status));
+    const planned = (state.bootstrap.nav_items || []).some((n) => n.id === "leads"); // the Leads module follows each one with a plan
     const due = summary.waiting.filter(overdue);
     view.show(html`
       ${figures([["In play", open.length, rupees(open.reduce((s, d) => s + Number(d.value), 0))], ["Samples and trials to ask about", due.length, summary.waiting.length ? `${summary.waiting.length} waiting for an answer` : "None waiting", due.length > 0], ["Won", summary.won, summary.won + summary.lost ? `${Math.round((summary.won / (summary.won + summary.lost)) * 100)}% of closed deals` : ""], ["Lost", summary.lost, summary.reasons[0] && `Most for: ${summary.reasons[0].reason}`]])}
-      ${card("Deals", html`<div class="board">${stages.map(([stage, deals]) => html`<section><h4>${STAGES[stage]}<span>${deals.length}</span></h4>${deals.map((d) => html`<article role="button" tabindex="0" data-act="deal" data-args="${JSON.stringify({ id: d.id })}"><b>${title(d)}</b><span class="sub">${rupees(d.value)}${OPEN.includes(stage) && `, ${d.probability_pct}% likely`}${stage === "lost" && d.lost_reason && html`<br>${d.lost_reason}`}${OPEN.includes(stage) && d.needed_by && html`<br>Needed by ${date(d.needed_by)}`}</span></article>`)}</section>`)}</div>`,
+      ${card("Deals", html`<div class="board">${stages.map(([stage, deals]) => html`<section><h4>${STAGES[stage]}<span>${deals.length}</span></h4>${deals.slice(0, OPEN.includes(stage) ? deals.length : 8).map((d) => html`<article role="button" tabindex="0" data-act="deal" data-args="${JSON.stringify({ id: d.id })}"><b>${title(d)}</b><span class="sub">${rupees(d.value)}${OPEN.includes(stage) && `, ${d.probability_pct}% likely`}${stage === "lost" && d.lost_reason && html`<br>${d.lost_reason}`}${OPEN.includes(stage) && d.needed_by && html`<br>Needed by ${date(d.needed_by)}`}</span></article>`)}${!OPEN.includes(stage) && deals.length > 8 && html`<p class="muted small">and ${deals.length - 8} earlier</p>`}</section>`)}</div>`,
         { note: "Open a deal to note samples, quote, or enter the purchase order", actions: write() && button("New enquiry", "create", {}, "primary") })}
       ${summary.waiting.length > 0 && card("Waiting for an answer", table([["Customer", (t) => button(title(t), "deal", { id: t.opportunity_id })], ["What", (t) => html`${t.description}<span class="sub">${KINDS[t.kind]}</span>`], ["Sent", (t) => date(t.sent_on)], ["Ask on", (t) => html`<span class="${overdue(t) && "late"}">${date(t.follow_up_on) || "–"}</span>`]], summary.waiting, ""))}
       ${summary.reasons.length > 0 && card("Why deals were lost", table([["Reason", (r) => r.reason], ["Deals", (r) => r.deals, "num"], ["Worth", (r) => rupees(r.value), "num"]], summary.reasons, ""))}
-      ${waiting.length > 0 && card("Enquiries that are not deals yet", table([
+      ${waiting.length > 0 && planned && html`<p class="muted"><a href="#/module/leads">${waiting.length} ${waiting.length === 1 ? "lead is" : "leads are"} not a deal yet</a></p>`}
+      ${waiting.length > 0 && !planned && card("Enquiries that are not deals yet", table([
         ["Name", (l) => html`<b>${l.name}</b><span class="sub">${l.company_name}</span>`], ["Contact", (l) => html`${l.phone && html`<a href="tel:${l.phone}">${l.phone}</a>`}<span class="sub">${l.email}</span>`], ["Came from", (l) => sentence(l.source)], ["Worth about", (l) => rupees(l.estimated_value), "num"], ["", (l) => write() && button("Make it a deal", "convert", { id: l.id }), "do"],
       ], waiting, { search: "Find an enquiry", export: "Enquiries" }))}`);
     view.actions = {
