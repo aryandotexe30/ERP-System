@@ -40,7 +40,7 @@ export async function findTab(view) {
     addKind: (known) => create(view, { source: "found", ...known }),
     ideas: () => openForm({ title: "Who could buy this?", submit: "Ask AI", note: "AI gets the names of the products you sell and the place you type. No prices or customers.", fields: [{ name: "where", label: "Where do you want customers?", required: true, wide: true, placeholder: "For example: Pune" }], values: { where: ideas?.result.where }, onSubmit: (d) => view.post("/ideas", d).then(view.reload) }),
     paste: () => openForm({
-      title: "Paste an enquiry", submit: "Read it", note: "Phone numbers and email addresses are picked out here and are not sent to the AI. You check the form before anything is saved.",
+      title: "Paste an enquiry", submit: "Read it", note: "Phone numbers and email addresses are picked out here and are not sent to the AI. The rest of the text is sent, with any names in it. You check the form before anything is saved.",
       fields: [{ name: "text", label: "Their email, chat or the text of their website", type: "textarea", required: true, wide: true }],
       onSubmit: async (d) => {
         const { id } = await view.post("/read", d);

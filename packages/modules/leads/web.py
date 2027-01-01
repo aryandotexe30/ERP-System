@@ -29,7 +29,7 @@ READ_UP = """Report what is published about this business, for a salesperson who
 
 ADVICE = """You help a salesperson at a small Indian manufacturer or trader prepare to talk to one possible customer. The material holds the lead, sometimes findings from public web pages, and the names of products the company sells.
 
-Write short, plain sentences a busy person can use on the phone. Base them on the material. Where you assume something, start with "Probably". Do not state prices, discounts, delivery dates, certificates, sizes or abilities of the company: the salesperson adds them. Do not claim the two businesses have met before. The messages are at most 60 words, polite, honest about who is writing, and ask one question."""
+Write short, plain sentences a busy person can use on the phone. Base them on the material. Where you assume something, start with "Probably". Do not state prices, discounts, delivery dates, certificates, sizes or abilities of the company: the salesperson adds them. Do not claim the two businesses have met before. The messages are at most 60 words, polite, honest about who is writing, and ask one question. Write [NAME] exactly like that where the salesperson's name belongs. Do not ask for what the lead already says. In Hindi, choose wording that does not show whether the writer or the reader is a man or a woman."""
 
 IDEAS = """You help a small Indian manufacturer or trader think of who could buy its products. The material holds the names of its products and where it sells.
 
@@ -53,6 +53,17 @@ READ_FIELDS = ("business", "contact", "town", "state", "website", "product", "th
 READ_SHAPE: Dict[str, Any] = {"type": "object", "additionalProperties": False, "required": list(READ_FIELDS), "properties": {k: {"type": "string"} for k in READ_FIELDS}}
 PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?([6-9]\d{4}[\s-]?\d{5})(?!\d)")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+SENDER = "[NAME]"  # stands for the salesperson, whose name is put in here and not sent
+
+
+def one_quantity(words: str) -> str:
+    """1500 from "approx 1,500 rolls of 48mm". Empty when it could be two quantities, or is written in a way that needs a person to read it."""
+    if re.search(r"lakh|lac\b|thousand|hazaa?r|crore|dozen|\dk\b", words, re.IGNORECASE):
+        return ""
+    without_sizes = re.sub(r"\d[\d,.]*\s*(?:mm|microns?|inch(?:es)?|\")", " ", words, flags=re.IGNORECASE)
+    numbers = {n.replace(",", "") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", without_sizes)}
+    return numbers.pop() if len(numbers) == 1 else ""
 
 
 def businesses(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -209,8 +220,7 @@ class WebMixin:
             said = {k: re.sub(r"\s+", " ", str(v)).strip() for k, v in ai.ask(tid, ai.actor(user), "read_lead", READ, material, schema=READ_SHAPE).items()}
             out = {"company_name": said["business"][:200], "name": said["contact"][:200], "city": said["town"][:100], "website": said["website"][:300], "product_name": said["their_words"][:200], "need": said["need"][:1000],
                    "item_id": products.get(said["product"], ""), "phone": re.sub(r"\D", "", phone[1]) if phone else "", "email": email[0] if email else ""}
-            quantity = re.fullmatch(r"(\d[\d,]*(?:\.\d+)?)\D*", said["quantity"])
-            out["qty"] = quantity[1].replace(",", "") if quantity else ""
+            out["qty"] = one_quantity(said["quantity"])
             out["state_code"] = next((c for c, n in GST_STATES.items() if n.lower() == said["state"].lower()), "")
             try:
                 out["needed_by"] = dt.date.fromisoformat(said["needed_by"]).isoformat()
@@ -255,15 +265,16 @@ class WebMixin:
         known = self._job_of(tid, cid, lead_id, "research")
         findings = [f["text"] for f in known["result"].get("findings", []) if f["kind"] == "finding"] if known and known["status"] == "done" else []
         material = {
-            "company": self._company(tid, cid), "salesperson": str(user.get("full_name") or ""),  # type: ignore[attr-defined]
+            "company": self._company(tid, cid), "salesperson": SENDER,  # type: ignore[attr-defined]
             "products": list(self._products(tid, cid)),
-            "lead": {"business": lead["company_name"] or "not given", "town": lead["city"], "came_from": lead["source"], "already_a_customer": bool(lead["customer_id"]), "needs": without_personal(lead["need"]), "product": lead["item_name"] or lead["product_name"], "why_it_is_a_lead": lead["reason"]},
+            "lead": {"business": lead["company_name"] or "not given", "town": lead["city"], "came_from": lead["source"], "already_a_customer": bool(lead["customer_id"]), "needs": without_personal(lead["need"]), "product": lead["item_name"] or lead["product_name"], "quantity": lead["qty"] if float(lead["qty"] or 0) > 0 else "", "needed_by": lead["needed_by"], "why_it_is_a_lead": lead["reason"]},
             "public_findings": findings,
         }
 
         def work(_: str) -> Dict[str, Any]:
             said = ai.ask(tid, ai.actor(user), "lead_advice", ADVICE, json.dumps(material, ensure_ascii=False), schema=ADVICE_SHAPE)
-            line = lambda v: re.sub(r"\s+", " ", str(v)).strip()[:600]  # noqa: E731
+            name = str(user.get("full_name") or "")
+            line = lambda v: re.sub(r"\s+", " ", re.sub(r"\[NAME\]", lambda _: name, str(v), flags=re.IGNORECASE)).strip()[:600]  # noqa: E731
             out = {"why": [line(v) for v in said["why"][:3]], "offer": line(said["offer"]), "questions": [line(v) for v in said["questions"][:5]],
                    "objections": [{"they_say": line(o["they_say"]), "you_say": line(o["you_say"])} for o in said["objections"][:4]], "message_en": line(said["message_en"]), "message_hi": line(said["message_hi"]), "with_research": bool(findings)}
             return {**out, "unknown": unknown_figures(json.dumps(out, ensure_ascii=False), material)}

@@ -8,7 +8,7 @@ from typing import Any, Dict, List
 
 from packages.modules.leads import engines
 from packages.modules.leads.service import same_name
-from packages.modules.leads.web import businesses
+from packages.modules.leads.web import businesses, one_quantity
 from tests.test_manufacturing import ManufacturingCase
 
 TODAY = dt.date.today()
@@ -245,22 +245,24 @@ class TestLeads(ManufacturingCase):
         self.call("POST", f"/found/{found['id']}", {"add": True}, status=400)
 
     def test_only_the_business_goes_to_the_web_and_no_contact_to_the_advice(self) -> None:
-        lead = self.leads.create(*self.ctx, {"company_name": "Asha Plastics", "name": "R. Kadam", "phone": "9820011223", "email": "r@asha.in", "city": "Pune", "need": "Ask R on 98200 11223 about boxes"}, self.maker)["id"]
+        lead = self.leads.create(*self.ctx, {"company_name": "Asha Plastics", "name": "R. Kadam", "phone": "9820011223", "email": "r@asha.in", "city": "Pune", "need": "Ask R on 98200 11223 about boxes", "qty": 1500, "needed_by": ago(-9)}, self.maker)["id"]
         self.ai.result = {"sources": [], "cut_short": False, "findings": [page("It makes pipes")]}
         self.call("POST", f"/one/{lead}/research")
         self.assertEqual(self.wait(lambda: self.one(lead)["research"])["result"]["findings"][0]["text"], "It makes pipes")
-        self.ai.result = {"why": ["Probably packs"], "offer": "A sample at ₹777", "questions": ["How much?"], "objections": [{"they_say": "No", "you_say": "Why?"}], "message_en": "Hello", "message_hi": "नमस्ते"}
+        self.ai.result = {"why": ["Probably packs"], "offer": "A sample at ₹777", "questions": ["How much?"], "objections": [{"they_say": "No", "you_say": "Why?"}], "message_en": "Hello, this is [NAME]", "message_hi": "नमस्ते"}
         self.call("POST", f"/one/{lead}/advice")
         advice = self.wait(lambda: self.one(lead)["advice"])
         self.assertEqual((advice["result"]["unknown"], advice["result"]["with_research"]), (["₹777"], True))
         self.assertEqual(self.ai.sent[0], ("research_lead", "Asha Plastics, Pune"))
-        for private in ("11223", "r@asha.in", "Kadam", "selling_price"):
+        self.assertEqual(advice["result"]["message_en"], "Hello, this is Maker")
+        self.assertIn('"quantity": "1500", "needed_by": "' + ago(-9), self.ai.sent[1][1])
+        for private in ("Maker", "11223", "r@asha.in", "Kadam", "selling_price"):
             self.assertNotIn(private, self.ai.sent[1][1])
         person = self.leads.create(*self.ctx, {"name": "Only A Person"}, self.maker)["id"]
         self.call("POST", f"/one/{person}/research", status=400)
 
     def test_a_pasted_enquiry_fills_the_form_and_ideas_name_your_products(self) -> None:
-        self.ai.result = {"business": "Bela Foods", "contact": "S. Iyer", "town": "Surat", "state": "Gujarat", "website": "", "product": "FG", "their_words": "box tape", "quantity": "1,200 rolls", "needed_by": "next week", "need": "Closing boxes"}
+        self.ai.result = {"business": "Bela Foods", "contact": "S. Iyer", "town": "Surat", "state": "Gujarat", "website": "", "product": "FG", "their_words": "box tape", "quantity": "approx 1,200 rolls of 48mm", "needed_by": "next week", "need": "Closing boxes"}
         job = self.call("POST", "/read", {"text": "We need 1,200 rolls for closing boxes. S. Iyer, 98200 11223, iyer@bela.in"})["id"]
         got = self.wait(lambda: self.call("GET", f"/jobs/{job}"))["result"]
         self.assertEqual((got["item_id"], got["qty"], got["state_code"], got["needed_by"], got["phone"], got["email"]), (self.fg, "1200", "24", "", "9820011223", "iyer@bela.in"))
@@ -271,6 +273,10 @@ class TestLeads(ManufacturingCase):
         self.ai.result = {"kinds": [{"kind": "Packers", "product": "FG", "why": "x", "search": "packers"}, {"kind": "Y", "product": "Invented", "why": "x", "search": "y"}]}
         self.call("POST", "/ideas", {"where": "Pune"})
         self.assertEqual([k["kind"] for k in self.wait(lambda: self.leads.found(*self.ctx)["ideas"])["result"]["kinds"]], ["Packers"])
+
+    def test_a_quantity_is_read_only_when_there_is_one(self) -> None:
+        said = {"approx 1,500 rolls": "1500", "1500 rolls of 48mm x 65": "", "48 mm": "", "500 to 600": "", "1.5 lakh": "", "2.5 kg": "2.5", "1,500 rolls, 1500 a month": "1500", "": ""}
+        self.assertEqual({k: one_quantity(k) for k in said}, said)
 
     def test_without_ai_everything_else_works_and_failures_are_told(self) -> None:
         self.ai.off = "AI isn't connected yet."
