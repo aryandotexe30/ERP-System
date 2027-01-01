@@ -113,6 +113,24 @@ class TestOutlook(PlanningCase):
         self.assertEqual((risk["chance"], risk["cost"], risk["expected"]), (1.0, 1440, 1440))
         self.assertEqual(look["received_30"]["high"], 0)  # it comes after 70 days
 
+    def test_an_open_invoice_later_than_ever_counts_before_any_money_comes(self) -> None:
+        for n in range(3):
+            self.invoice(self.regular, 1000, -100 - n, paid_after=5)
+        late = lambda: self.plan._world(*self.ctx, self.plan.plan(*self.ctx))["world"].buyers[self.regular].late  # noqa: E731
+        self.assertNotIn(40, late())
+        self.invoice(self.regular, 1000, -40)
+        self.assertIn(40, late())
+
+    def test_own_bills_are_expected_when_they_are_usually_paid(self) -> None:
+        fin, today = self.app.services["finance"], dt.date.today()
+        for n in range(11):
+            due = today - dt.timedelta(days=40 + n)
+            bill = fin.create_ap_bill(*self.ctx, self.regular, "X", [{"description": "Glue", "qty": 1, "unit_price": 100, "tax_rate": 0}], bill_date=due.isoformat(), due_date=due.isoformat())
+            if n < 10:
+                fin.record_payment(*self.ctx, "outbound", "vendor", self.regular, 100, bill_id=bill["id"], payment_date=(due + dt.timedelta(days=12)).isoformat())
+        world = self.plan._world(*self.ctx, self.plan.plan(*self.ctx))["world"]
+        self.assertEqual(world.bills, [(-50.0 + 12, 100.0)])
+
     def test_large_order_risk_goes_when_it_is_firm(self) -> None:
         self.year(qty=10)
         self.ordered(self.irregular, self.fg, 500, 0, deliver=False)

@@ -199,7 +199,7 @@ class Tapes(Demo):
                 self.deliver(order, self.buyers[buyer])
 
     def buy(self, key: str, bill_in: int = 2) -> None:
-        name, _, _, _, advance, days, sells = SUPPLIERS[key]
+        days, sells = SUPPLIERS[key][5:]
         lines = []
         for sku in sells:
             use = self.used.get(sku, 0.0)  # a month, on the way things have gone lately
@@ -211,10 +211,17 @@ class Tapes(Demo):
                 qty = max(1, round(cover - self.free(sku) - self.coming.get(sku, 0.0)))
                 self.coming[sku] = self.coming.get(sku, 0.0) + qty
                 lines.append({"item_id": self.items[sku], "description": next(i[1] for i in ITEMS if i[0] == sku), "qty": qty, "unit_cost": round(self.cost[sku] * self.rng.uniform(0.97, 1.04), 2), "tax_rate": 18})
-        if not lines:
-            return
-        due = days + (0 if key == "import" else self.rng.randint(-round(days * 0.12), round(days * 0.2)))
-        po = self.proc.create_po(*self.k, self.vendors[key]["id"], lines, expected_date=(dt.date.today() + dt.timedelta(days=days)).isoformat(), actor_id=self.user["owner"])
+        if lines:
+            self.purchase(key, lines, bill_in)
+
+    def takes(self, key: str) -> int:
+        """Days until an order from this supplier is at the gate."""
+        days = SUPPLIERS[key][5]
+        return days + (0 if key == "import" else self.rng.randint(-round(days * 0.12), round(days * 0.2)))
+
+    def purchase(self, key: str, lines: List[Dict[str, Any]], bill_in: int = 2) -> None:
+        due = self.takes(key)
+        po = self.proc.create_po(*self.k, self.vendors[key]["id"], lines, expected_date=(dt.date.today() + dt.timedelta(days=SUPPLIERS[key][5])).isoformat(), actor_id=self.user["owner"])
 
         def arrive() -> None:
             for line in lines:
@@ -234,7 +241,7 @@ class Tapes(Demo):
         self.company()
         self.catalogue()
         self.factory()
-        monthly = {"FG-CLR48": 21500, "FG-BRN48": 17000, "FG-CLR72": 1300, "FG-MSK24": 2700, "FG-DST24": 100}
+        self.monthly = monthly = {"FG-CLR48": 21500, "FG-BRN48": 17000, "FG-CLR72": 1300, "FG-MSK24": 2700, "FG-DST24": 100}
         plan: Dict[Any, List[Tuple[str, str, int]]] = {}
         day, n = first, 0
         while day <= today:

@@ -64,4 +64,16 @@ MIGRATIONS: List[Tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "plan_003_simulation",
+        """
+        CREATE TABLE IF NOT EXISTS plan_simulations (
+            tenant_id TEXT NOT NULL,
+            company_id TEXT NOT NULL,
+            values_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, company_id)
+        );
+        """,
+    ),
 ]

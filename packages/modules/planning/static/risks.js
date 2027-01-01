@@ -106,6 +106,16 @@ function difference([, key], { now, then }) {
   return d === 0 ? "None" : `${d > 0 ? "+" : "−"}${share ? `${Math.abs(d)} points` : rupees(Math.abs(d))}`;
 }
 
+async function situations(view) {
+  const box = view.root.querySelector("[data-situations]");
+  const r = await view.get("/situations");
+  const list = (rows) => table([
+    ["What if", (s) => html`<b>${s.title}</b><span class="sub">${s.seen}</span>`], ["Sales sent out", (s) => html`${rupeesShort(s.sales)}<span class="sub">now ${rupeesShort(r.now.sales)}</span>`, "num"], ["Sales late", (s) => html`${rupeesShort(s.late)}<span class="sub">now ${rupeesShort(r.now.late)}</span>`, "num"],
+    ["Lowest cash", (s) => html`${red(rupeesShort(s.lowest), s.lowest < r.floor)}<span class="sub">now ${rupeesShort(r.now.lowest)}</span>`, "num"], ["Cash after 13 weeks", (s) => html`${red(rupeesShort(s.cash_end), s.cash_end < r.floor)}<span class="sub">now ${rupeesShort(r.now.cash_end)}</span>`, "num"], ["Prepare", (s) => s.do],
+  ], rows, "");
+  box.innerHTML = r.single.length ? html`${list(r.single)}${r.pairs.length > 0 && html`<h4>Two at once</h4>${list(r.pairs)}`}<p class="muted small">${r.tried} situations were played. These hurt most: the largest loss of cash and of sales in time comes first.</p>` : html`<p class="muted">${r.tried} situations were played, and none would hurt much.</p>`;
+}
+
 export async function whatIfTab(view) {
   const { choices } = await view.get("/outlook");
   const values = start;
@@ -120,7 +130,9 @@ export async function whatIfTab(view) {
       ${number("wait_days", "Deliveries take longer by, days")}${pick("material", "Of", choices.materials, "Every material")}${choices.orders.length > 0 && pick("order", "Cancelled order", choices.orders, "None")}
       ${number("down_weeks", "Machine stands still, weeks")}${pick("centre", "Which", choices.centres, "All of them")}</form>
       <div class="actions">${button("Work it out", "run", {}, "primary")}</div>`)}
-    <div data-result role="status"></div>`);
+    <div data-result role="status"></div>
+    ${card("Situations nobody has asked about", html`<div data-situations role="status"><p class="muted">Thinking up situations and playing each one. This takes a few seconds.</p></div>`, { note: "Made up from your own customers, suppliers, machines and orders, and calculated without AI. They are not predictions: they show where you would be hurt most" })}`);
+  situations(view).catch((error) => { const box = view.root.querySelector("[data-situations]"); if (box) box.innerHTML = html`<p class="late">${error.message}</p>`; });
   const form = view.root.querySelector("[data-what-if]");
   const box = view.root.querySelector("[data-result]");
   const run = async () => {

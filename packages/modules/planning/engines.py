@@ -212,3 +212,20 @@ def minimum(coming: Sequence[float], spread: float, days: float, varies: float =
     safety = Z_SERVICE * math.sqrt(months * spread ** 2 + (rate * varies / DAYS_IN_MONTH) ** 2)
     new = rate * new_share
     return {"per_month": rate, "during": during, "safety": safety, "for_new": new, "minimum": safety + new, "order_at": during + safety + new}
+
+
+def gap(on_hand: float, arrivals: Sequence[Tuple[float, float]], orders: float, per_month: float, least: float, lead: float) -> float:
+    """What is missing because goods on the way come too late, though there is enough of them in all. Zero when nothing is missing.
+
+    Anything ordered today is here after the lead time, so the week after that is looked at. If it falls below the minimum then, the
+    largest gap of the month that follows is ordered. Open orders are used up at twice the usual pace at most: a factory can't do more.
+    """
+    a_day = per_month / DAYS_IN_MONTH
+
+    def missing(day: int) -> float:
+        need = max(a_day * day, min(orders, 2 * a_day * day))
+        return least + need - on_hand - sum(q for when, q in arrivals if when <= day)
+    first = math.ceil(lead)
+    if max(missing(d) for d in range(first, first + 8)) <= 1e-6:
+        return 0.0
+    return max(missing(d) for d in range(first, first + 31))

@@ -1,7 +1,8 @@
-import { can } from "/js/api.js";
+import { api, can } from "/js/api.js";
 import { badge, button, card, columnChart, confirmAction, date, empty, facts, figures, html, openForm, qty, screens, table } from "/js/ui.js";
 import { productionTab } from "./production.js";
 import { recordTab, risksTab, whatIfTab } from "./risks.js";
+import { simulationTab } from "./simulation.js";
 
 const BASE = "/api/v1/planning";
 const month = (key) => new Date(`${key}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
@@ -156,6 +157,10 @@ async function itemScreen(view, id) {
 }
 
 const money = (rows) => (can("finance.read") ? rows : []);
-const tabs = () => [...money([["risks", "Risks and cash", risksTab]]), ["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["production", "Production order", productionTab], ["customers", "Customers", customersTab], ...money([["whatif", "What if", whatIfTab], ["record", "How often right", recordTab]])];
+let played = false;
+const tabs = () => [...(played ? [["simulation", "Simulation", simulationTab]] : []), ...money([["risks", "Risks and cash", risksTab]]), ["products", "Products", productsTab], ["materials", "Materials", materialsTab], ["production", "Production order", productionTab], ["customers", "Customers", customersTab], ...money([["whatif", "What if", whatIfTab], ["record", "How often right", recordTab]])];
 
-export const render = (container, ctx) => screens({ base: BASE, tabs: tabs() })(container, ctx);
+export const render = async (container, ctx) => {
+  played = can("finance.read") && (await api(`${BASE}/simulated`).catch(() => ({ played: false }))).played; // only a company that was simulated has this tab
+  return screens({ base: BASE, tabs: tabs() })(container, ctx);
+};

@@ -9,7 +9,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from packages.core.utils import utc_now_iso
-from packages.modules.planning import chance, engines, history
+from packages.modules.planning import chance, engines, history, scenarios
 
 INTEREST = 0.12         # a year, on money that is tied up
 LATE = 30               # days after the due date that count as very late
@@ -80,6 +80,10 @@ class OutlookMixin:
         iso = plan["today"]
         invoices, paid = self._payments(tid, cid)
         delays = self._delays(invoices, paid)
+        for i in invoices:  # an open invoice that is later than they ever were says something too, before any money comes
+            waits, past = days_between(i["due_date"], iso), delays.get(i["customer_id"], [])
+            if i["invoice_type"] != "credit_note" and float(i["grand_total"]) - float(i["paid_amount"]) > 0.5 and past and waits > max(past[-chance.OWN:]):
+                delays[i["customer_id"]] = [*past, waits]
         everyone = [d for rows in delays.values() for d in rows]
         customers = {c["id"]: c for c in self.db.fetchall("SELECT id, name, payment_terms_days FROM sales_customers WHERE tenant_id = ? AND company_id = ?", (tid, cid))}
         buyers = {c: chance.Buyer(float(row["payment_terms_days"] or 0), chance.blend(delays.get(c, []), everyone) or [0.0]) for c, row in customers.items()}
@@ -97,7 +101,9 @@ class OutlookMixin:
             if left > used:
                 buyers.setdefault(i["customer_id"], chance.Buyer(30.0, chance.blend([], everyone) or [0.0]))
                 owed.append(chance.Owed(i["customer_id"], left - used, days_between(iso, i["due_date"])))
-        bills = [(float(days_between(iso, b["due_date"])), float(b["grand_total"]) - float(b["paid_amount"])) for b in self.db.fetchall("SELECT due_date, grand_total, paid_amount, status, bill_type FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ?", (tid, cid))
+        own = sorted(days_between(r["due_date"], r["payment_date"]) for r in self.db.fetchall("SELECT b.due_date, p.payment_date FROM fin_payments p JOIN fin_ap_bills b ON b.tenant_id = p.tenant_id AND b.id = p.bill_id WHERE p.tenant_id = ? AND p.company_id = ? AND p.direction = 'outbound' AND p.status = 'cleared' ORDER BY p.payment_date DESC LIMIT 60", (tid, cid)))
+        habit = statistics.median(own) if len(own) >= 10 else 0.0  # days before or after the due date on which you pay your own bills
+        bills = [(float(days_between(iso, b["due_date"])) + habit, float(b["grand_total"]) - float(b["paid_amount"])) for b in self.db.fetchall("SELECT due_date, grand_total, paid_amount, status, bill_type FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ?", (tid, cid))
                  if b["status"] not in ("draft", "cancelled") and b["bill_type"] != "debit_note" and float(b["grand_total"]) > float(b["paid_amount"])]
 
         # Products, with everything below them turned into bought materials and minutes of work.
@@ -350,23 +356,10 @@ class OutlookMixin:
         for key, known in (("customer", w.buyers), ("stops", w.buyers), ("material", {m.id for m in w.materials}), ("centre", w.minutes), ("order", {o.number for o in w.orders})):
             if pick[key] and pick[key] not in known:
                 raise ValueError("Choose from the lists")
-        gone = pick["stops"]
-
-        def product(p: chance.Product) -> chance.Product:
-            share = sum(s for c, s in p.buyers if c == gone) if gone else 0.0
-            rest = [(c, s / (1 - share)) for c, s in p.buyers if c != gone] if share < 1 else []
-            return p._replace(weekly=[q * (1 + sales) * (1 - share) for q in p.weekly], price=p.price * (1 + prices), buyers=rest if gone else p.buyers)
-
-        def material(m: chance.Material) -> chance.Material:
-            m = m._replace(cost=m.cost * (1 + costs))
-            hit = wait and (not pick["material"] or m.id == pick["material"])
-            return m._replace(coming=[(d + wait, q) for d, q in m.coming], takes=[d + wait for d in m.takes]) if hit else m
-
-        changed = w._replace(
-            products=[product(p) for p in w.products], materials=[material(m) for m in w.materials],
-            buyers={c: b._replace(late=[d + late for d in b.late]) if late and pick["customer"] in ("", c) else b for c, b in w.buyers.items()},
-            orders=[o._replace(cancel=1.0) if o.number == pick["order"] or (gone and o.buyer == gone) else o for o in w.orders],
-            down={c: int(down) for c in w.minutes if pick["centre"] in ("", c)})
+        changed = scenarios.alter(w, sales=sales, prices=prices, costs=costs, stops=pick["stops"], order=pick["order"])
+        changed = scenarios.alter(changed, late=late, customer=pick["customer"])
+        changed = scenarios.alter(changed, wait=wait, material=pick["material"])
+        changed = scenarios.alter(changed, down=int(down), centre=pick["centre"])
         out = {}
         for key, world in (("now", w), ("then", changed)):
             r = chance.play(world)
@@ -374,6 +367,14 @@ class OutlookMixin:
                         "weeks": [round(c["middle"]) for c in r["cash"]],
                         "short": sorted(({"name": base["items"][m]["name"], "chance": round(f["chance"], 3)} for m, f in r["materials"].items() if f["chance"] >= SHOWN), key=lambda s: -s["chance"])}
         return {"today": plan["today"], "floor": floor, **out}
+
+    def situations(self, tid: str, cid: str) -> Dict[str, Any]:
+        """What could happen that nobody has asked about yet, and how much each would hurt."""
+        plan = self.plan(tid, cid)
+        base = self._world(tid, cid, plan)
+        vendors = {v["id"]: v["name"] for v in self.db.fetchall("SELECT id, name FROM proc_vendors WHERE tenant_id = ? AND company_id = ?", (tid, cid))}
+        names = {**{i: f["name"] for i, f in base["items"].items()}, **{c: r["name"] for c, r in base["customers"].items()}, **vendors, **{c: v["name"] for c, v in base["centres"].items()}}
+        return {"today": plan["today"], "floor": plan["settings"]["cash_floor"], **scenarios.imagine(base["world"], names)}
 
     # ── What was predicted on earlier days ─────────────────────────────────
     def _remember(self, tid: str, cid: str, plan: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:

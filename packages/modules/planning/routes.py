@@ -30,6 +30,9 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
 
     see("/outlook", lambda req: {**svc.outlook(req.tenant_id, company(req)), "ai": svc.ai_state(req.tenant_id, req.require_user())})
     see("/what-if", lambda req: svc.what_if(req.tenant_id, company(req), req.query))
+    see("/simulated", lambda req: svc.was_simulated(req.tenant_id, company(req)))
+    see("/simulation", lambda req: svc.simulation(req.tenant_id, company(req)))
+    see("/situations", lambda req: svc.situations(req.tenant_id, company(req)))
     see("/record", lambda req: svc.record(req.tenant_id, company(req)))
     see("/answers/{answer_id}", lambda req: svc.answer(req.tenant_id, company(req), req.require_user()["id"], req.path_params["answer_id"]))
     router.add("POST", BASE + "/ask", lambda req: svc.ask(req.tenant_id, company(req), req.require_user(), req.json_dict()), permission="finance.read", tags=["Planning"])

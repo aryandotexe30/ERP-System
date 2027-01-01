@@ -16,13 +16,14 @@ from packages.modules.planning.explain import ExplainMixin
 from packages.modules.planning.history import Order, by_month, month_after
 from packages.modules.planning.outlook import OutlookMixin
 from packages.modules.planning.production import NO_LOSS, ProductionMixin
+from packages.modules.planning.simulation import SimulationMixin
 
 DEFAULTS = {"months_needed": 10, "new_customer_pct": 10, "cash_floor": 0}
 WEEKS = 13
 COUNTER = "Counter sales"
 
 
-class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
+class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin, SimulationMixin):
     """What to keep in stock, how much and why. It proposes levels and changes nothing until a person applies them."""
 
     def __init__(self, services: Dict[str, Any]) -> None:
@@ -157,7 +158,12 @@ class PlanningService(OutlookMixin, ProductionMixin, ExplainMixin):
             free = float(f["on_hand"]) + on_way - waiting - for_orders[item]
             is_held = item in held
             short = free < keep["order_at"] if is_held else item not in products and free < -1e-6  # a material that is only bought to order, for an order that is there
-            more = float(f["lot"](round_qty(keep["order_at"] + keep["per_month"] - free))) if short else 0.0
+            missing = keep["order_at"] + keep["per_month"] - free
+            if is_held and not short:  # enough in all, but is it enough in time? Agreed deliveries can be spread over months
+                arrivals = [(max(0, (dt.date.fromisoformat(day[:10]) - today).days), float(q)) for day, q, _ in f["supply"]]
+                missing = engines.gap(float(f["on_hand"]), arrivals, waiting + for_orders[item], keep["per_month"], keep["minimum"], source["days"])
+                short = missing > 0
+            more = float(f["lot"](round_qty(missing))) if short else 0.0
             return {
                 "id": item, "sku": f["sku"], "name": f["name"], "uom": f["uom"], "how": f["supply_type"], "stocked": is_held, "in_store": float(f["on_hand"]), "on_way": on_way, "waiting": waiting, "for_orders": for_orders[item], "free": free, **keep,
                 "lead": now, "lead_full": engines.lead_time(full, item, use_stock=False), "supply": source, "more": math.ceil(more - 1e-9) if f["uom"] in ("PCS", "NOS", "ROLL", "BOX") else round(more, 3),
