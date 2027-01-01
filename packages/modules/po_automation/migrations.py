@@ -185,13 +185,15 @@ POA_MIGRATIONS: List[Tuple[str, str]] = [
     (
         "poa_003_work",
         """
-        ALTER TABLE poa_orders ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}';  -- what the background work has found so far
+        -- what the background work has found so far
+        ALTER TABLE poa_orders ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}';
         """,
     ),
     (
         "poa_004_messages",
         """
-        ALTER TABLE poa_orders ADD COLUMN sender TEXT NOT NULL DEFAULT '';  -- who mailed it, when it came by email
+        -- who mailed it, when it came by email
+        ALTER TABLE poa_orders ADD COLUMN sender TEXT NOT NULL DEFAULT '';
 
         CREATE TABLE IF NOT EXISTS poa_teams (     -- who is told when an order is approved
             id TEXT PRIMARY KEY,
