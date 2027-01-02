@@ -3,11 +3,11 @@ from __future__ import annotations
 import ast
 import logging
 import re
-import threading
 from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
+from packages.core import background
 from packages.modules.ai_assistant.advice import plain_day
 from packages.modules.ai_assistant.provider import MODELS, ProviderError
 from packages.modules.dms_portals.common import Actor, DmsBase, dt, json, new_id, text, to_decimal, utc_now_iso
@@ -157,7 +157,7 @@ class AssistantMixin(DmsBase):
                 raise ValueError("Other questions are still being answered. Wait a moment, then try again.")
             self._insert("ai_questions", {"id": question_id, "tenant_id": tid, "company_id": cid, "question": question, "status": "running", "created_by": who.id, "created_at": utc_now_iso()})
             self._log(tid, who.id, "question_asked", "ai_questions", question_id)
-        threading.Thread(target=self._answer, args=(tid, cid, who, question_id, question, before, MODELS[settings["model"]]), name="ai-question", daemon=True).start()
+        background.start(self._answer, (tid, cid, who, question_id, question, before, MODELS[settings["model"]]), "ai-question")
         return {"id": question_id}
 
     def _answer(self, tid: str, cid: str, who: Actor, question_id: str, question: str, before: Optional[Dict[str, Any]], model: Any) -> None:

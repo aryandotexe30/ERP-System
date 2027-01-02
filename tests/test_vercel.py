@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+from apps.api.server import SAFETY_HEADERS
+from packages.core import background
+from packages.core.config import AppConfig
+from packages.core.db.sqlite_adapter import SQLiteAdapter
+from packages.core.storage import DatabaseStorageAdapter
+
+try:
+    import psycopg2
+    from api import index
+except ImportError:  # the ordinary installation has no PostgreSQL driver
+    psycopg2 = index = None  # type: ignore[assignment]
+
+SERVER = os.environ.get("TEST_POSTGRES_URL", "")  # such as postgresql://postgres@127.0.0.1:5432/postgres
+OWNER = {"company_name": "Shree Pumps", "gstin": "", "state_code": "24", "full_name": "Meera Shah", "email": "meera@example.in", "password": "Own-Pass-1"}
+CODE, CRON = "a-long-setup-code", "c" * 20
+
+
+class PartsTests(unittest.TestCase):
+    def test_files_in_the_database(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SQLiteAdapter(os.path.join(tmp, "x.db"))
+            files = DatabaseStorageAdapter(db)
+            files.put("t1", "a/one.pdf", b"\x00\xff1")
+            files.put("t1", "a/one.pdf", b"\x00\xff2")
+            files.put("t2", "a/one.pdf", b"other")
+            self.assertEqual(files.get("t1", "a/one.pdf"), b"\x00\xff2")
+            self.assertEqual(files.list_keys("t1", "a/"), ["a/one.pdf"])
+            self.assertTrue(files.delete("t1", "a/one.pdf"))
+            self.assertFalse(files.delete("t1", "a/one.pdf"))
+            self.assertRaises(FileNotFoundError, files.get, "t1", "a/one.pdf")
+            self.assertEqual(files.get("t2", "a/one.pdf"), b"other")
+            db.close()
+
+    def test_waits_for_work_begun_by_work(self) -> None:
+        done = []
+        def inner() -> None:
+            time.sleep(0.05)
+            done.append("inner")
+        with background.collected() as began:
+            background.start(lambda: background.start(inner))
+        background.wait(began)
+        self.assertEqual(done, ["inner"])
+
+    def test_pages_from_vercel_carry_the_same_safety_headers(self) -> None:
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "vercel.json"), encoding="utf-8") as fh:
+            rules = json.load(fh)["headers"]
+        self.assertEqual({h["key"]: h["value"] for h in rules[0]["headers"]}, SAFETY_HEADERS)
+
+    def test_setup_code(self) -> None:
+        from apps.api.app import ERPApplication
+        with tempfile.TemporaryDirectory() as tmp:
+            app = ERPApplication(AppConfig.from_env(db_path=os.path.join(tmp, "x.db"), storage_dir=tmp, setup_code=CODE))
+            ask = lambda body, place="1.1.1.1": app.handle_api("POST", "/api/v1/setup", {}, {}, body, place)[0]  # noqa: E731
+            self.assertTrue(json.loads(app.handle_api("GET", "/api/v1/setup", {}, {}, None)[2])["code_needed"])
+            self.assertEqual([ask(OWNER), ask({**OWNER, "setup_code": "wrong"})], [403, 403])
+            self.assertEqual([ask({**OWNER, "setup_code": "wrong"}) for _ in range(5)][-1], 429)
+            self.assertEqual(ask({**OWNER, "setup_code": CODE}, "2.2.2.2"), 200)
+            app.db.close()
+
+    @unittest.skipUnless(index, "needs psycopg2")
+    def test_says_what_is_missing(self) -> None:
+        with self.assertRaises(index.NotReady) as caught:
+            index.settings({"DATABASE_URL": "postgres://x/y", "JWT_SECRET": "short"})
+        self.assertNotIn("TARASAI_DATABASE_URL:", str(caught.exception))
+        self.assertIn("JWT_SECRET:", str(caught.exception))
+        self.assertIn("SETUP_CODE:", str(caught.exception))
+
+
+@unittest.skipUnless(index and SERVER, "needs psycopg2 and TEST_POSTGRES_URL")
+class OnPostgresTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.name = "t" + uuid.uuid4().hex[:12]
+        self.admin = psycopg2.connect(SERVER)
+        self.admin.autocommit = True
+        self.admin.cursor().execute(f"CREATE DATABASE {self.name}")
+        self.url = SERVER.rsplit("/", 1)[0] + "/" + self.name
+        self.env = mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://old-site", "TARASAI_DATABASE_URL": self.url, "JWT_SECRET": "k9-Xq" * 10, "SETUP_CODE": CODE, "CRON_SECRET": CRON})
+        self.env.start()
+        index.running = index.Running()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), index.handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.cookie = ""
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        if index.running._app:
+            index.running._app.db.close()
+        background.after_each.clear()
+        self.env.stop()
+        self.admin.cursor().execute(f"DROP DATABASE {self.name} WITH (FORCE)")
+        self.admin.close()
+
+    def call(self, method, path, body=None, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=60)
+        conn.request(method, path, json.dumps(body) if body is not None else None, {"X-TarasAI-App": "1", "X-Forwarded-Proto": "https", "X-Real-IP": "9.9.9.9", "Cookie": self.cookie, **headers})
+        res = conn.getresponse()
+        raw = res.read()
+        if res.getheader("Set-Cookie"):
+            self.assertIn("Secure", res.getheader("Set-Cookie"))
+            self.cookie = res.getheader("Set-Cookie").split(";")[0]
+        conn.close()
+        return res.status, json.loads(raw) if raw[:1] in b"{[" else raw
+
+    def set_up(self) -> None:
+        self.assertEqual(self.call("POST", "/api/v1/setup", OWNER)[0], 403)
+        self.assertEqual(self.call("POST", "/api/v1/setup", {**OWNER, "setup_code": CODE})[0], 200)
+
+    def test_a_company_from_first_visit_to_second_start(self) -> None:
+        self.set_up()
+        status, boot = self.call("GET", "/api/v1/core/bootstrap")
+        self.assertEqual((status, boot["company"]["name"], boot["storage_backend"]), (200, "Shree Pumps", "database"))
+        self.assertEqual(self.call("POST", "/api/v1/control-plane/backup", {})[0], 400)
+        index.running = index.Running()  # Vercel starts another copy
+        self.assertEqual(self.call("GET", "/api/v1/core/bootstrap")[1]["user"]["email"], "meera@example.in")
+
+    def test_many_at_once_share_connections_and_start_once(self) -> None:
+        answers = []
+        threads = [threading.Thread(target=lambda: answers.append(self.call("GET", "/api/v1/setup")[0])) for _ in range(20)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(answers, [200] * 20)
+        for _ in range(20):
+            self.call("GET", "/api/v1/setup")
+        cur = self.admin.cursor()
+        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s", (self.name,))
+        self.assertLessEqual(cur.fetchone()[0], 20)
+
+    def test_two_copies_starting_on_an_empty_database(self) -> None:
+        problems = []
+        def go() -> None:
+            try:
+                index.start(index.settings(dict(os.environ))).db.close()
+            except Exception as exc:
+                problems.append(exc)
+        threads = [threading.Thread(target=go) for _ in range(3)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(problems, [])
+
+    def test_daily_run_needs_its_secret(self) -> None:
+        self.assertEqual(self.call("GET", index.DAILY)[0], 401)
+        self.assertEqual(self.call("GET", index.DAILY, Authorization=f"Bearer {CRON}"), (200, {"done": True}))
+
+    def test_refuses_another_apps_database(self) -> None:
+        other = psycopg2.connect(self.url)
+        other.cursor().execute('CREATE TABLE "User" (id TEXT)')
+        other.commit()
+        other.close()
+        status, answer = self.call("GET", "/api/v1/setup")
+        self.assertEqual(status, 503)
+        self.assertIn("another app already uses", answer["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

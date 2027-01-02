@@ -63,7 +63,12 @@ class ControlPlaneService:
             "measured_at": utc_now_iso(),
         }
 
+    def _needs_a_disk(self, what: str) -> None:
+        if self.config.hosted_function:
+            raise ValueError(f"{what} from your database provider's own page. This online copy has no disk of its own to keep a file on.")
+
     def backup_database(self, destination_dir: str = "./backups") -> Dict[str, Any]:
+        self._needs_a_disk("Back up")
         os.makedirs(destination_dir, exist_ok=True)
         stamp = utc_now_iso().replace(":", "-").replace("+", "_")
         dest = os.path.join(destination_dir, f"erp_backup_{stamp}.db")
@@ -71,6 +76,7 @@ class ControlPlaneService:
         return {"backup_path": dest, "size_bytes": os.path.getsize(dest), "created_at": utc_now_iso()}
 
     def export_tenant(self, tenant_id: str, output_dir: str = "./backups") -> Dict[str, Any]:
+        self._needs_a_disk("Export")
         os.makedirs(output_dir, exist_ok=True)
         stamp = utc_now_iso().replace(":", "-").replace("+", "_")
         path = os.path.join(output_dir, f"tenant_{tenant_id}_{stamp}.zip")

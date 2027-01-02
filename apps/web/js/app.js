@@ -218,7 +218,7 @@ function choosePassword(old) {
 }
 
 /** A new installation has no users yet: ask for the business and its owner, then open the app. */
-function setUpCompany() {
+function setUpCompany(codeNeeded) {
   $("sign-in-card").classList.add("hidden");
   $("setup-card").classList.remove("hidden");
   const form = $("setup-form");
@@ -229,6 +229,8 @@ function setUpCompany() {
     if (STATES.some(([code]) => code === gstin.value.slice(0, 2))) stateField.value = gstin.value.slice(0, 2);
   };
   $("setup-show").onchange = (e) => { password.type = e.target.checked ? "text" : "password"; };
+  $("setup-code").classList.toggle("hidden", !codeNeeded);
+  form.elements.setup_code.disabled = !codeNeeded;
   form.elements.company_name.focus();
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -284,7 +286,7 @@ async function openSignIn() {
   const { google } = await api("/api/v1/auth/options").catch(() => ({}));
   $("google-btn").disabled = !google;
   $("google-note").classList.toggle("hidden", Boolean(google));
-  if (setup.needed) setUpCompany();
+  if (setup.needed) setUpCompany(setup.code_needed);
 }
 
 async function bootApp() {

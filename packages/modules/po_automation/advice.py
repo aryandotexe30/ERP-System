@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-import threading
 from typing import Any, Dict, List
 
+from packages.core import background
 from packages.core.utils import utc_now_iso
 from packages.modules.po_automation import reading
 from packages.modules.po_automation.carry_out import CarryOutMixin
@@ -55,7 +55,7 @@ class AdviceMixin(CarryOutMixin):
 
     def _run(self, job: Any, *args: Any) -> None:
         if self.background:
-            threading.Thread(target=job, args=args, daemon=True).start()
+            background.start(job, args)
         else:
             job(*args)
 

@@ -203,9 +203,9 @@ class TestOutlook(PlanningCase):
         self.invoice(self.regular, 5000, 10)
         reply = {"answer": "Customers owe ₹5,000, and ₹9,999 is lost.", "points": [], "first_steps": ["Call them"], "what_ifs": [{"title": "Late", "sales": 0, "prices": 0, "costs": 0, "late_days": 900, "wait_days": 0, "down_weeks": 0}]}
         fake = mock.Mock(why_not=lambda *_: "", ask=lambda *_, **__: reply)
-        with mock.patch.dict(self.app.services, {"ai": fake}), mock.patch("packages.modules.planning.explain.threading.Thread") as thread:
+        with mock.patch.dict(self.app.services, {"ai": fake}), mock.patch("packages.modules.planning.explain.background.start") as thread:
             started = self.plan.ask(*self.ctx, user, {"question": "Why?"})
-            self.plan._run(*thread.call_args.kwargs["args"])
+            self.plan._run(*thread.call_args.args[1])
         done = self.plan.answer(*self.ctx, user["id"], started["id"])
         self.assertEqual((done["status"], done["result"]["answer"]["unknown"], done["result"]["what_ifs"][0]["values"]["late_days"]), ("done", ["₹9,999"], 365))
         with self.assertRaises(KeyError):

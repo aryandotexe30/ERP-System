@@ -27,3 +27,7 @@ backups/
 .vscode/
 .idea/
 *.log
+
+# Vercel
+.vercel
+.env*

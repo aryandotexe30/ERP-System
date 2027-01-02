@@ -4,9 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import threading
 from typing import Any, Dict
 
+from packages.core import background
 from packages.core.utils import new_id, utc_now_iso
 from packages.modules.insights.explain import STUCK_AFTER, unknown_figures
 
@@ -61,7 +61,7 @@ class ExplainMixin:
         answer_id = new_id("ans")
         with self.db.transaction(tid):
             self.db.execute("INSERT INTO plan_answers (id, tenant_id, company_id, user_id, question, status, created_at) VALUES (?, ?, ?, ?, ?, 'running', ?)", (answer_id, tid, cid, user["id"], question, utc_now_iso()))
-        threading.Thread(target=self._run, args=(tid, answer_id, user, question, facts), name="planning-ask", daemon=True).start()
+        background.start(self._run, (tid, answer_id, user, question, facts), "planning-ask")
         return {"id": answer_id}
 
     def _run(self, tid: str, answer_id: str, user: Dict[str, Any], question: str, facts: Dict[str, Any]) -> None:

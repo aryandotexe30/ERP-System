@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import os
 import re
 import sqlite3
@@ -24,7 +25,7 @@ from packages.core.licensing import LicenseService
 from packages.core.module_registry import ModuleRegistry
 from packages.core.queue import InProcessJobQueue, PersistentJobQueue
 from packages.core.sign_in_pace import SignInPace
-from packages.core.storage import LocalStorageAdapter, S3StorageAdapter
+from packages.core.storage import DatabaseStorageAdapter, LocalStorageAdapter, S3StorageAdapter
 from packages.core.tenancy import TenancyService
 from packages.core.workflow import ApprovalService
 
@@ -149,6 +150,8 @@ class ERPApplication:
     def _build_storage(self) -> Any:
         if self.config.storage_backend == "s3":
             return S3StorageAdapter(self.config.s3_bucket, self.config.s3_region)
+        if self.config.storage_backend == "database":
+            return DatabaseStorageAdapter(self.db)
         return LocalStorageAdapter(self.config.storage_dir)
 
     def _register_core_routes(self) -> None:
@@ -165,10 +168,12 @@ class ERPApplication:
         @r.get("/api/v1/setup", require_auth=False, tags=["Setup"])
         def setup_status(req: Request) -> Any:
             sample = self.db.fetchone("SELECT id FROM core_users WHERE email = 'admin@msme-erp.local' AND must_change_password = 1")
-            return {"needed": self._needs_setup(), "sample_company": bool(sample) and not self.config.is_saas}
+            asks = {"code_needed": True} if self.config.setup_code else {}
+            return {"needed": self._needs_setup(), "sample_company": bool(sample) and not self.config.is_saas, **asks}
 
         @r.post("/api/v1/setup", require_auth=False, tags=["Setup"])
         def run_setup(req: Request) -> Any:
+            self._check_setup_code(str(req.json_dict().get("setup_code") or "").strip(), req.ip_address)
             return hand_over(self, req, self._set_up_company(req.json_dict()))
 
         register_sign_in_routes(self)
@@ -310,6 +315,17 @@ class ERPApplication:
     def _needs_setup(self) -> bool:
         """An on-premise installation without any user. Cloud accounts are created by the provider instead."""
         return not self.config.is_saas and not self.db.fetchone("SELECT id FROM core_users LIMIT 1")
+
+    def _check_setup_code(self, given: str, place: str) -> None:
+        """Where strangers can open the address, only whoever installed it may make the first administrator."""
+        if not self.config.setup_code:
+            return
+        wait = self.sign_in_pace.begin("setup", "setup", place)
+        if wait:
+            raise HTTPError(429, f"Too many wrong tries. Try again in {wait} second{'' if wait == 1 else 's'}.")
+        if not hmac.compare_digest(given.encode("utf-8"), self.config.setup_code.encode("utf-8")):
+            raise HTTPError(403, "That setup code isn't right. It is the SETUP_CODE you chose where this is hosted.")
+        self.sign_in_pace.succeeded("setup", "setup", place)
 
     def _set_up_company(self, d: Dict[str, Any]) -> Dict[str, Any]:
         """Create the company and its first administrator, and sign them in. Works only while there are no users."""

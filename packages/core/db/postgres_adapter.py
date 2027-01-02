@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
@@ -32,6 +33,9 @@ def _translate_placeholders(sql: str) -> str:
     return "".join(out)
 
 
+IDLE_SECONDS = 20  # an unused connection older than this may have been cut off at the other end
+
+
 class PostgresAdapter(DatabaseAdapter):
     backend_name = "postgres"
 
@@ -49,18 +53,51 @@ class PostgresAdapter(DatabaseAdapter):
         self._local = threading.local()
         self._conns_lock = threading.Lock()
         self._all_conns: List[Any] = []
+        self._idle: List[Any] = []  # (connection, when it was handed back)
         # Verify connectivity eagerly on startup
         self._conn()
 
     def _conn(self) -> Any:
         conn = getattr(self._local, "conn", None)
         if conn is None or getattr(conn, "closed", 0):
-            conn = self._psycopg2.connect(self.database_url)
+            conn = self._take_idle() or self._psycopg2.connect(self.database_url)
             self._local.conn = conn
             self._local.tx_depth = 0
             with self._conns_lock:
-                self._all_conns.append(conn)
+                if conn not in self._all_conns:
+                    self._all_conns.append(conn)
         return conn
+
+    def _take_idle(self) -> Any:
+        with self._conns_lock:
+            while self._idle:
+                conn, since = self._idle.pop()
+                if time.time() - since < IDLE_SECONDS and not conn.closed:
+                    return conn
+                self._all_conns.remove(conn)
+                conn.close()
+        return None
+
+    def hand_back(self) -> None:
+        """This thread is done with its connection, so another one may use it. Without this, each thread keeps one open."""
+        conn = getattr(self._local, "conn", None)
+        self._local.conn, self._local.tx_depth = None, 0
+        if conn is None or conn.closed:
+            return
+        conn.rollback()
+        with self._conns_lock:
+            self._idle.append((conn, time.time()))
+
+    @contextmanager
+    def only_one(self, name: str, wait: bool = True) -> Iterator[bool]:
+        """Hold a named lock that all servers on this database share. Without `wait`, says at once whether it was free."""
+        conn = self._psycopg2.connect(self.database_url)  # of its own, since the work inside commits
+        try:
+            cur = conn.cursor()
+            cur.execute(f"SELECT {'pg_advisory_xact_lock' if wait else 'pg_try_advisory_xact_lock'}(hashtext(%s))", (name,))
+            yield wait or bool(cur.fetchone()[0])
+        finally:
+            conn.close()
 
     def _tx_depth(self) -> int:
         return int(getattr(self._local, "tx_depth", 0))
@@ -172,5 +209,6 @@ class PostgresAdapter(DatabaseAdapter):
                 except Exception:
                     pass
             self._all_conns.clear()
+            self._idle.clear()
         self._local.conn = None
         self._local.tx_depth = 0

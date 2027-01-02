@@ -40,6 +40,7 @@ export async function api(path, options = {}) {
     throw Object.assign(new Error("Can't reach the server. Check the connection and try again."), { status: 0 });
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 413) throw Object.assign(new Error("That is too large to send. Files can be up to about 3 MB here."), { status: 413 });
   if (!res.ok) throw Object.assign(new Error(data.error || `The server answered with an error (${res.status}).`), { status: res.status });
   return data;
 }

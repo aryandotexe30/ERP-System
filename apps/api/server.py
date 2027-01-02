@@ -74,7 +74,7 @@ def make_handler(erp_app: ERPApplication):
                         self._send(400, {"Content-Type": "application/json"}, b'{"error":"Invalid JSON body"}')
                         return
                 hdrs = {k: v for k, v in self.headers.items() if k.lower() != "x-erp-https"}
-                if self.server.https:  # type: ignore[attr-defined]
+                if getattr(self.server, "https", False):
                     hdrs["X-ERP-HTTPS"] = "1"
                 status, res_hdrs, res_body = erp_app.handle_api(self.command, path, query, hdrs, body, self.client_address[0])
                 self._send(status, res_hdrs, res_body)

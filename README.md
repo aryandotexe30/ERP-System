@@ -37,7 +37,21 @@ DEPLOYMENT_MODE=saas DB_BACKEND=postgres DATABASE_URL=postgresql://... STORAGE_B
 ```
 Or use `deploy/docker-compose.saas.yml`, `deploy/docker-compose.onprem.yml`, or `deploy/helm/erp-system/`.
 
+## On Vercel
+`vercel.json` and `api/index.py` run the whole app there. Pages come from `apps/web`, and everything under `/api` and `/modules` runs in Python.
+Files go in the database, because Vercel has no disk that lasts. Add these under Settings > Environment Variables, then deploy:
+
+| Name | What it is |
+|---|---|
+| `TARASAI_DATABASE_URL` | A PostgreSQL database used by nothing else. Best in Singapore, next to the app (`regions` in `vercel.json`) |
+| `JWT_SECRET` | 32 or more random characters. Never change it: saved email and AI keys are sealed with it |
+| `SETUP_CODE` | 12 or more characters. Asked for once, when the first company is made, so a stranger can't do it first |
+| `CRON_SECRET` | 16 or more random characters. Lets the daily run in |
+
+Differences from a normal installation: one upload can be about 3 MB, backups are made on the database provider's page, and waiting messages
+and new mail are handled while somebody uses the app, and once a day otherwise.
+
 ## Running Tests
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests  # set TEST_POSTGRES_URL to include the ones that need a PostgreSQL server
 ```

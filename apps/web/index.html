@@ -144,6 +144,10 @@
             <span class="help" id="setup-password-help">At least 8 characters</span>
           </label>
           <label class="check"><input type="checkbox" id="setup-show">Show what I type</label>
+          <label class="hidden" id="setup-code">Setup code
+            <input type="password" name="setup_code" autocomplete="off" disabled required aria-describedby="setup-code-help">
+            <span class="help" id="setup-code-help">The SETUP_CODE you chose where this is hosted</span>
+          </label>
           <div id="setup-error" class="error-box hidden" role="alert"></div>
           <button type="submit" class="btn btn-primary w-full">Create my company</button>
         </form>

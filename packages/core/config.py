@@ -74,6 +74,8 @@ class AppConfig:
     default_language: str = "en"
     enforce_license: bool = False
     license_file: Optional[str] = None
+    setup_code: str = ""              # asked for before the first company is made; needed where strangers can open the address
+    hosted_function: bool = False     # runs per request (Vercel): no disk that lasts, and nothing goes on between requests
     extra: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -119,6 +121,7 @@ class AppConfig:
             "default_language": os.environ.get("DEFAULT_LANGUAGE", "en"),
             "enforce_license": os.environ.get("ENFORCE_LICENSE", "false").lower() in ("1", "true", "yes"),
             "license_file": os.environ.get("LICENSE_FILE") or None,
+            "setup_code": os.environ.get("SETUP_CODE", "").strip(),
         }
         for key, value in overrides.items():
             if value is not None:

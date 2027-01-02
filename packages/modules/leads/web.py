@@ -9,9 +9,9 @@ import datetime as dt
 import json
 import logging
 import re
-import threading
 from typing import Any, Callable, Dict, List
 
+from packages.core import background
 from packages.modules.ai_assistant.research import without_personal
 from packages.modules.dms_portals.common import new_id, text, utc_now_iso
 from packages.modules.documents.india import GST_STATES
@@ -138,7 +138,7 @@ class WebMixin:
                 done = {"status": "failed", "error": "Something went wrong while reading the answer. Try again."}
             self._update("lead_jobs", tid, job, done)
 
-        threading.Thread(target=run, name=f"leads-{kind}", daemon=True).start()
+        background.start(run, name=f"leads-{kind}")
         return {"id": job}
 
     # ── Finding businesses ────────────────────────────────────────────────

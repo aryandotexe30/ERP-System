@@ -114,7 +114,7 @@ class MailAccountMixin:
 
     def start_sending(self) -> None:
         """Begin sending and reading in the background, once there is something to send with."""
-        if self.send_in_background and not self.__dict__.get("_sending"):
+        if self.send_in_background and not self.services["config"].hosted_function and not self.__dict__.get("_sending"):  # type: ignore[attr-defined]
             self._sending = True
             channels.start_worker(self.tick)  # type: ignore[attr-defined]
 

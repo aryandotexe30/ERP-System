@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import re
-import threading
 from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
+from packages.core import background
 from packages.modules.ai_assistant.provider import MODELS, SEARCH_MODELS, SEARCH_ONLY, ProviderError
 from packages.modules.dms_portals.common import Actor, DmsBase, dt, json, new_id, text, utc_now_iso
 
@@ -95,7 +95,7 @@ class ResearchMixin(DmsBase):
                 raise ValueError("Other research is still running. Wait for it to finish, then try again.")
             self._insert("ai_research", {"id": research_id, "tenant_id": tid, "company_id": cid, "topic": text(data["topic"]), "question": question, "status": "running", "private": int(MODELS[settings["model"]].provider == "google"), "created_by": who.id, "created_at": utc_now_iso()})
             self._log(tid, who.id, "research_started", "ai_research", research_id, {"topic": text(data["topic"]), "question": question, "with_business": bool(about)})
-        threading.Thread(target=self._run, args=(tid, who.id, research_id, topic, question, about, MODELS[settings["model"]]), name="ai-research", daemon=True).start()
+        background.start(self._run, (tid, who.id, research_id, topic, question, about, MODELS[settings["model"]]), "ai-research")
         return {"id": research_id}
 
     def _run(self, tid: str, user_id: str, research_id: str, topic: Topic, question: str, about: str, model: Any) -> None:

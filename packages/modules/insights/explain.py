@@ -5,10 +5,10 @@ import datetime as dt
 import json
 import logging
 import re
-import threading
 from decimal import Decimal
 from typing import Any, Dict, List, Set
 
+from packages.core import background
 from packages.core.utils import new_id, to_decimal, utc_now_iso
 
 logger = logging.getLogger("erp.insights")
@@ -89,7 +89,7 @@ class ExplainMixin:
             self.db.execute(
                 "INSERT INTO insights_answers (id, tenant_id, company_id, user_id, start_date, end_date, question, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)",
                 (answer_id, tid, cid, user["id"], start, end, question, utc_now_iso()))
-        threading.Thread(target=self._run, args=(tid, answer_id, user, material), name="insights-ask", daemon=True).start()
+        background.start(self._run, (tid, answer_id, user, material), "insights-ask")
         return {"id": answer_id}
 
     def _run(self, tid: str, answer_id: str, user: Dict[str, Any], material: Dict[str, Any]) -> None:
