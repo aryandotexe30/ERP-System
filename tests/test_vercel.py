@@ -71,12 +71,11 @@ class PartsTests(unittest.TestCase):
             app.db.close()
 
     @unittest.skipUnless(index, "needs psycopg2")
-    def test_says_what_is_missing(self) -> None:
-        with self.assertRaises(index.NotReady) as caught:
-            index.settings({"DATABASE_URL": "postgres://x/y", "JWT_SECRET": "short"})
-        self.assertNotIn("TARASAI_DATABASE_URL:", str(caught.exception))
-        self.assertIn("JWT_SECRET:", str(caught.exception))
-        self.assertIn("SETUP_CODE:", str(caught.exception))
+    def test_finds_the_database(self) -> None:
+        self.assertRaises(index.NotReady, index.database, {"DATABASE_URL": "file:x"})
+        old = "postgresql://u:p%40@h:6543/postgres?pgbouncer=true&sslmode=require&connection_limit=1"
+        self.assertEqual(index.database({"DATABASE_URL": old}), ("postgresql://u:p%40@h:6543/postgres?sslmode=require", "tarasai"))
+        self.assertEqual(index.database({"DATABASE_URL": old, "TARASAI_DATABASE_URL": "postgres://new/x", "VERCEL_ENV": "preview"}), ("postgres://new/x", "tarasai_preview"))
 
 
 @unittest.skipUnless(index and SERVER, "needs psycopg2 and TEST_POSTGRES_URL")
@@ -87,7 +86,7 @@ class OnPostgresTests(unittest.TestCase):
         self.admin.autocommit = True
         self.admin.cursor().execute(f"CREATE DATABASE {self.name}")
         self.url = SERVER.rsplit("/", 1)[0] + "/" + self.name
-        self.env = mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://old-site", "TARASAI_DATABASE_URL": self.url, "JWT_SECRET": "k9-Xq" * 10, "SETUP_CODE": CODE, "CRON_SECRET": CRON})
+        self.env = mock.patch.dict(os.environ, {"DATABASE_URL": self.url + "?pgbouncer=true", "SETUP_CODE": CODE, "CRON_SECRET": CRON})
         self.env.start()
         index.running = index.Running()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), index.handler)
@@ -144,7 +143,7 @@ class OnPostgresTests(unittest.TestCase):
         problems = []
         def go() -> None:
             try:
-                index.start(index.settings(dict(os.environ))).db.close()
+                index.start(dict(os.environ)).db.close()
             except Exception as exc:
                 problems.append(exc)
         threads = [threading.Thread(target=go) for _ in range(3)]
@@ -156,14 +155,26 @@ class OnPostgresTests(unittest.TestCase):
         self.assertEqual(self.call("GET", index.DAILY)[0], 401)
         self.assertEqual(self.call("GET", index.DAILY, Authorization=f"Bearer {CRON}"), (200, {"done": True}))
 
-    def test_refuses_another_apps_database(self) -> None:
+    def test_shares_a_database_without_touching_the_other_app(self) -> None:
         other = psycopg2.connect(self.url)
-        other.cursor().execute('CREATE TABLE "User" (id TEXT)')
-        other.commit()
+        other.autocommit = True
+        cur = other.cursor()
+        cur.execute("CREATE TABLE \"User\" (id TEXT); INSERT INTO \"User\" VALUES ('keep'); CREATE TABLE core_users (theirs TEXT)")
+        self.set_up()
+        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
+        self.assertEqual([r[0] for r in cur.fetchall()], ["User", "core_users"])
+        cur.execute("SELECT (SELECT count(*) FROM \"User\"), (SELECT count(*) FROM core_users), (SELECT count(*) FROM tarasai.core_users)")
+        self.assertEqual(cur.fetchone(), (1, 0, 1))
         other.close()
-        status, answer = self.call("GET", "/api/v1/setup")
-        self.assertEqual(status, 503)
-        self.assertIn("another app already uses", answer["error"])
+
+    def test_makes_and_keeps_its_own_secrets(self) -> None:
+        del os.environ["SETUP_CODE"]
+        first, second = (index.start(dict(os.environ)) for _ in range(2))
+        self.assertEqual((first.config.jwt_secret, first.config.setup_code), (second.config.jwt_secret, second.config.setup_code))
+        self.assertRegex(first.config.setup_code, r"^(\w{4}-){3}\w{4}$")
+        self.assertGreaterEqual(len(first.config.jwt_secret), 60)
+        first.db.close()
+        second.db.close()
 
 
 if __name__ == "__main__":

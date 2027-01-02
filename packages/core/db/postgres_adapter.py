@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -39,7 +40,10 @@ IDLE_SECONDS = 20  # an unused connection older than this may have been cut off 
 class PostgresAdapter(DatabaseAdapter):
     backend_name = "postgres"
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, schema: str = "") -> None:
+        """`schema` keeps all tables in an area of their own, so that a database can be shared with another app."""
+        if schema and not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
+            raise ValueError("A schema name may have small letters, digits and underscores")
         self.database_url = database_url
         try:
             import psycopg2  # type: ignore
@@ -54,8 +58,25 @@ class PostgresAdapter(DatabaseAdapter):
         self._conns_lock = threading.Lock()
         self._all_conns: List[Any] = []
         self._idle: List[Any] = []  # (connection, when it was handed back)
+        self._plain, self._by_name = psycopg2.extensions.cursor, psycopg2.extras.RealDictCursor
+        if schema:
+            self._plain, self._by_name = self._inside(schema, self._plain), self._inside(schema, self._by_name)
         # Verify connectivity eagerly on startup
         self._conn()
+        if schema:
+            self.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+
+    def _inside(self, schema: str, base: Any) -> Any:
+        """A cursor that names the schema at the start of each transaction. A shared connection pool forgets it in between."""
+        idle = self._psycopg2.extensions.TRANSACTION_STATUS_IDLE
+
+        class Inside(base):  # type: ignore[misc, valid-type]
+            def execute(self, query: str, vars: Any = None) -> Any:  # noqa: A002
+                if self.connection.info.transaction_status == idle:
+                    query = f"SET LOCAL search_path TO {schema}; {query}"
+                return super().execute(query, vars)
+
+        return Inside
 
     def _conn(self) -> Any:
         conn = getattr(self._local, "conn", None)
@@ -106,7 +127,7 @@ class PostgresAdapter(DatabaseAdapter):
         # With values to fill in, the driver reads % as the start of one, so a % of our own (LIKE 'a%') is doubled.
         pg_sql = _translate_placeholders(sql.replace("%", "%%") if params else sql)
         conn = self._conn()
-        cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+        cur = conn.cursor(cursor_factory=self._by_name)
         try:
             cur.execute(pg_sql, tuple(params) or None)
         except Exception:
@@ -120,7 +141,7 @@ class PostgresAdapter(DatabaseAdapter):
     def executescript(self, script: str) -> None:
         conn = self._conn()
         statements = [s.strip() for s in script.split(";") if s.strip()]
-        cur = conn.cursor()
+        cur = conn.cursor(cursor_factory=self._plain)
         for stmt in statements:
             cur.execute(_translate_placeholders(stmt))
         conn.commit()
@@ -136,14 +157,14 @@ class PostgresAdapter(DatabaseAdapter):
 
     def list_tables(self) -> List[str]:
         rows = self.fetchall(
-            "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
+            "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename"
         )
         return [str(r["name"]) for r in rows]
 
     def table_columns(self, table_name: str) -> List[str]:
         rows = self.fetchall(
             "SELECT column_name AS name FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position",
+            "WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
             (table_name,),
         )
         return [str(r["name"]) for r in rows]
@@ -175,7 +196,7 @@ class PostgresAdapter(DatabaseAdapter):
 
     def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
         safe_table = table.replace('"', '""')
-        cur = self._conn().cursor()
+        cur = self._conn().cursor(cursor_factory=self._plain)
         if table == "core_tenants":
             cur.execute(f'SELECT id FROM "{safe_table}" WHERE id = %s FOR UPDATE', (row_id,))
         else:
@@ -185,7 +206,7 @@ class PostgresAdapter(DatabaseAdapter):
             )
 
     def ensure_tenant_rls_context(self, tenant_id: str) -> None:
-        cur = self._conn().cursor()
+        cur = self._conn().cursor(cursor_factory=self._plain)
         cur.execute("SELECT set_config('app.current_tenant_id', %s, true)", (tenant_id,))
 
     def backup_to(self, destination_path: str) -> str:

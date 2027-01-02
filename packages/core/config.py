@@ -57,6 +57,7 @@ class AppConfig:
     db_backend: str = "sqlite"       # "sqlite" | "postgres"
     db_path: str = "./data/erp.db"
     database_url: str = ""
+    db_schema: str = ""              # PostgreSQL only: an area of its own in a database that another app uses too
     storage_backend: str = "local"   # "local" | "s3"
     storage_dir: str = "./data/storage"
     s3_bucket: str = ""
@@ -104,6 +105,7 @@ class AppConfig:
             "db_backend": os.environ.get("DB_BACKEND", "sqlite").lower(),
             "db_path": os.environ.get("DB_PATH", "./data/erp.db"),
             "database_url": os.environ.get("DATABASE_URL", ""),
+            "db_schema": os.environ.get("DB_SCHEMA", ""),
             "storage_backend": os.environ.get("STORAGE_BACKEND", "local").lower(),
             "storage_dir": os.environ.get("STORAGE_DIR", "./data/storage"),
             "s3_bucket": os.environ.get("S3_BUCKET", ""),

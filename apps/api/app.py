@@ -144,7 +144,7 @@ class ERPApplication:
 
     def _build_db(self) -> DatabaseAdapter:
         if self.config.db_backend == "postgres":
-            return PostgresAdapter(self.config.database_url)
+            return PostgresAdapter(self.config.database_url, self.config.db_schema)
         return SQLiteAdapter(self.config.db_path)
 
     def _build_storage(self) -> Any:
@@ -324,7 +324,7 @@ class ERPApplication:
         if wait:
             raise HTTPError(429, f"Too many wrong tries. Try again in {wait} second{'' if wait == 1 else 's'}.")
         if not hmac.compare_digest(given.encode("utf-8"), self.config.setup_code.encode("utf-8")):
-            raise HTTPError(403, "That setup code isn't right. It is the SETUP_CODE you chose where this is hosted.")
+            raise HTTPError(403, "That setup code isn't right. Whoever hosts TarasAI finds it in the server's log.")
         self.sign_in_pace.succeeded("setup", "setup", place)
 
     def _set_up_company(self, d: Dict[str, Any]) -> Dict[str, Any]:

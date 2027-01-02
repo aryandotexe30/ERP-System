@@ -1,24 +1,24 @@
 """TarasAI on Vercel. Each request runs here; pages, styles and pictures come straight from apps/web.
 
-Settings, in Vercel under Settings > Environment Variables:
-  TARASAI_DATABASE_URL  a PostgreSQL database used by nothing else (DATABASE_URL is used when this is missing)
-  JWT_SECRET    32 or more random characters; never change it, because saved passwords for email and AI are sealed with it
-  SETUP_CODE    12 or more characters; asked for once, when the first company is made
-  CRON_SECRET   16 or more random characters; lets Vercel's daily run in
+It needs one setting, DATABASE_URL (or TARASAI_DATABASE_URL, which goes first): a PostgreSQL database. Another app may use the
+same one, because TarasAI keeps its tables in a schema of its own: `tarasai`, or `tarasai_preview` for previews.
+
+Its secrets are made at the first start and kept in that schema, as an ordinary installation keeps them in a file next to
+its database. JWT_SECRET, SETUP_CODE and CRON_SECRET replace them when set.
 """
 from __future__ import annotations
 
-import hashlib
 import hmac
 import html
 import json
 import logging
 import os
+import secrets
 import sys
 import threading
 import time
-from typing import Any, Dict
-from urllib.parse import urlparse
+from typing import Any, Dict, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -39,36 +39,46 @@ class NotReady(Exception):
     """What the person hosting this still has to do, in words for them."""
 
 
-def settings(env: Dict[str, str]) -> AppConfig:
-    url, secret, code = (env.get(name, "").strip() for name in ("TARASAI_DATABASE_URL", "JWT_SECRET", "SETUP_CODE"))
-    # A database added on Vercel's Storage page with the prefix TARASAI gets one of these names, depending on who provides it
-    url = url or next((env[n].strip() for n in ("TARASAI_POSTGRES_URL", "TARASAI_URL", "DATABASE_URL") if env.get(n, "").strip()), "")
-    todo = []
+LIBPQ = ("sslmode", "connect_timeout", "options", "application_name", "channel_binding")  # others in the address are for other drivers
+
+
+def database(env: Dict[str, str]) -> Tuple[str, str]:
+    """The address of the database, and the schema to use in it."""
+    url = next((env[n].strip().strip('"') for n in ("TARASAI_DATABASE_URL", "DATABASE_URL") if env.get(n, "").strip()), "")
     if not url.startswith(("postgres://", "postgresql://")):
-        todo.append("TARASAI_DATABASE_URL: the address of a PostgreSQL database that nothing else uses.")
-    if len(secret) < 32:
-        todo.append("JWT_SECRET: 32 or more random characters.")
-    if len(code) < 12:
-        todo.append("SETUP_CODE: 12 or more characters. Only someone who knows it can create the first company.")
-    if todo:
-        raise NotReady("Add these under Settings > Environment Variables in Vercel, then deploy again:\n" + "\n".join(todo))
-    return AppConfig.from_env(
-        deployment_mode="onprem", db_backend="postgres", database_url=url, storage_backend="database", setup_code=code, hosted_function=True,
-        jwt_secret=secret, license_secret=env.get("LICENSE_SECRET", "") or hashlib.sha256(b"license" + secret.encode()).hexdigest(),
-    )
+        raise NotReady("Add TARASAI_DATABASE_URL, the address of a PostgreSQL database, under Environment Variables in Vercel. Then deploy again.")
+    parts = urlparse(url)
+    url = parts._replace(query=urlencode([(k, v) for k, v in parse_qsl(parts.query) if k in LIBPQ])).geturl()
+    return url, "tarasai_preview" if env.get("VERCEL_ENV") == "preview" else "tarasai"
 
 
-def start(config: AppConfig) -> ERPApplication:
-    db = PostgresAdapter(config.database_url)
+def own_secrets(db: PostgresAdapter) -> Dict[str, str]:
+    db.execute("CREATE TABLE IF NOT EXISTS hosting_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    code = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(4)) for _ in range(4))
+    for name, value in (("JWT_SECRET", secrets.token_urlsafe(48)), ("LICENSE_SECRET", secrets.token_urlsafe(48)), ("SETUP_CODE", code)):
+        db.execute("INSERT INTO hosting_secrets (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING", (name, value))
+    return {r["name"]: r["value"] for r in db.fetchall("SELECT name, value FROM hosting_secrets")}
+
+
+def start(env: Dict[str, str]) -> ERPApplication:
+    url, schema = database(env)
+    lock = PostgresAdapter(url)
     try:
-        tables = set(db.list_tables())
-        if tables and "core_migrations" not in tables:
-            # Another app's update could remove our tables, and a mix-up could harm its data
-            raise NotReady("The database address points to a database that another app already uses. Create a new, empty one and put its address in TARASAI_DATABASE_URL.")
-        with db.only_one("tarasai-start"):  # several copies can start at once, and only one may bring the tables up to date
-            return ERPApplication(config)
+        with lock.only_one(f"{schema}-start"):  # several copies can start at once, and only one may bring the tables up to date
+            db = PostgresAdapter(url, schema)
+            try:
+                kept = own_secrets(db)
+            finally:
+                db.close()
+            kept.update({name: env[name].strip() for name in kept if env.get(name, "").strip()})
+            app = ERPApplication(AppConfig.from_env(
+                deployment_mode="onprem", db_backend="postgres", database_url=url, db_schema=schema, storage_backend="database", hosted_function=True,
+                jwt_secret=kept["JWT_SECRET"], license_secret=kept["LICENSE_SECRET"], setup_code=kept["SETUP_CODE"],
+            ))
+        print(f"TarasAI started in schema {schema}", flush=True)
+        return app
     finally:
-        db.close()
+        lock.close()
 
 
 class Running:
@@ -81,7 +91,7 @@ class Running:
     def app(self) -> ERPApplication:
         with self._lock:
             if self._app is None:
-                app = start(settings(dict(os.environ)))
+                app = start(dict(os.environ))
                 background.after_each[:] = [app.db.hand_back]  # type: ignore[attr-defined]
                 self._app, self._pages = app, make_handler(app)
             return self._app
@@ -101,7 +111,7 @@ class Running:
         """Send waiting messages and read new mail, unless another copy is doing it now."""
         app = self.app()
         dms = app.services.get("dms")
-        with app.db.only_one("tarasai-round", wait=False) as free:  # type: ignore[attr-defined]
+        with app.db.only_one(f"{app.config.db_schema}-round", wait=False) as free:  # type: ignore[attr-defined]
             if free and dms:
                 dms.tick()
             return free
@@ -124,7 +134,7 @@ class handler(make_handler(None)):  # type: ignore[misc, arg-type]
             return
         except Exception:
             logger.exception("TarasAI could not start")
-            self._explain("TarasAI could not start. Check that TARASAI_DATABASE_URL is right and that the database is running. Vercel's Logs page has the details.")
+            self._explain("TarasAI could not start. The database may be paused or its address may be wrong. Vercel's Logs page has the details.")
             return
         # Vercel writes this header itself, so a visitor can't make one up
         self.client_address = (self.headers.get("X-Real-IP") or self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or self.client_address[0], 0)
@@ -136,6 +146,8 @@ class handler(make_handler(None)):  # type: ignore[misc, arg-type]
             with background.collected() as began:
                 pages._dispatch(self)
             self.wfile.flush()
+            if path == "/api/v1/setup" and self.command == "GET" and app._needs_setup():
+                print(f"TarasAI setup code: {app.config.setup_code}", flush=True)  # Vercel shows its log only to the people of this project
             if path.startswith("/api/") and self._signed_in() and running.round_is_due():
                 began.append(background.start(running.round, name="round"))
             background.wait(began)  # the answer is on its way; Vercel stops us when we return
@@ -147,8 +159,11 @@ class handler(make_handler(None)):  # type: ignore[misc, arg-type]
 
     def _daily(self) -> None:
         secret = os.environ.get("CRON_SECRET", "")
-        if len(secret) < 16 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()):
+        if secret and not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()):
             self._send(401, {"Content-Type": "application/json"}, b'{"error":"Not allowed"}')
+            return
+        if not running.round_is_due():  # without a secret anybody may ask, and gets no more than the app does by itself
+            self._send(200, {"Content-Type": "application/json"}, b'{"done": false}')
             return
         self._send(200, {"Content-Type": "application/json"}, json.dumps({"done": running.round()}).encode())
 

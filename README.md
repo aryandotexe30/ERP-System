@@ -39,14 +39,11 @@ Or use `deploy/docker-compose.saas.yml`, `deploy/docker-compose.onprem.yml`, or 
 
 ## On Vercel
 `vercel.json` and `api/index.py` run the whole app there. Pages come from `apps/web`, and everything under `/api` and `/modules` runs in Python.
-Files go in the database, because Vercel has no disk that lasts. Add these under Settings > Environment Variables, then deploy:
+Files go in the database, because Vercel has no disk that lasts. The only setting it needs is `DATABASE_URL` (or `TARASAI_DATABASE_URL`), a
+PostgreSQL database, best in Singapore next to the app (`regions` in `vercel.json`). Another app may use the same database: TarasAI stays in
+a schema of its own, `tarasai`, and previews use `tarasai_preview`. It makes its own secrets at the first start and keeps them in that schema.
 
-| Name | What it is |
-|---|---|
-| `TARASAI_DATABASE_URL` | A PostgreSQL database used by nothing else. Best in Singapore, next to the app (`regions` in `vercel.json`) |
-| `JWT_SECRET` | 32 or more random characters. Never change it: saved email and AI keys are sealed with it |
-| `SETUP_CODE` | 12 or more characters. Asked for once, when the first company is made, so a stranger can't do it first |
-| `CRON_SECRET` | 16 or more random characters. Lets the daily run in |
+The first company needs a setup code, so that a stranger can't make it first. Open the site, then look for "TarasAI setup code" on Vercel's Logs page.
 
 Differences from a normal installation: one upload can be about 3 MB, backups are made on the database provider's page, and waiting messages
 and new mail are handled while somebody uses the app, and once a day otherwise.
