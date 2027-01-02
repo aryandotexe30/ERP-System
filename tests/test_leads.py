@@ -230,19 +230,43 @@ class TestLeads(ManufacturingCase):
     def test_web_businesses_need_a_page_and_a_persons_yes(self) -> None:
         sources = [{"url": "https://a.example/x", "site": "a.example", "title": "About", "dated": "2026-11-01", "old": False}]
         self.ai.result = {"sources": sources, "cut_short": False, "findings": [
-            page("Chitra Foods | Pune | Packs snacks | Needs cartons closed", 0), page("No Page Ltd | Pune | Packs | Maybe"), page("Just a sentence about tape", 0),
-            page("Asha Plastics Ltd | Pune | Makes pipes | Maybe", 0), page("chitra foods pvt ltd | Pune | Packs | Again", 0), page("Nothing in Satara", kind="gap")]}
+            page("Chitra Foods (Pune): Packs snacks. Probable need: Needs cartons closed", 0), page("No Page Ltd (Pune): Packs. Probable need: Maybe"), page("Just a sentence about tape", 0),
+            page("Asha Plastics Ltd (Pune): Makes pipes. Probable need: Maybe", 0), page("chitra foods pvt ltd (Pune): Packs. Probable need: Again", 0), page("Nothing in Satara", kind="gap")]}
         self.assertEqual(len(businesses(self.ai.result)), 3)
         self.new()
-        self.call("POST", "/found", {"what": "packing tape", "where": "Pune"})
-        job = self.wait(lambda: self.leads.found(*self.ctx)["searches"][0])
+        self.call("POST", "/found", {"what": "packing tape", "where": "Pune", "who_buys": "exporters"})
+        job = self.wait(lambda: self.leads.found(*self.ctx, self.maker)["search"])
         self.assertEqual((job["result"]["found"], job["result"]["known"], job["result"]["left_out"]), (1, 2, 2))
-        self.assertEqual(self.ai.sent, [("find_leads", "Who buys packing tape in Pune?")])
+        self.assertEqual(self.ai.sent, [("find_leads", "Which businesses in Pune use packing tape in their own work? Look at: exporters.")])
         self.assertEqual(len(self.leads.list_leads(*self.ctx)), 1)  # nothing is a lead yet
-        found = self.leads.found(*self.ctx)["found"][0]
+        found = self.leads.found(*self.ctx, self.maker)["found"][0]
         lead = self.one(self.call("POST", f"/found/{found['id']}", {"add": True})["id"])
         self.assertEqual((lead["title"], lead["by_ai"], lead["source_url"], lead["source_dated"], lead["found_on"], lead["phone"]), ("Chitra Foods", True, "https://a.example/x", "2026-11-01", found["created_at"][:10], ""))
         self.call("POST", f"/found/{found['id']}", {"add": True}, status=400)
+
+    def test_what_google_finds_is_only_shown_and_added_one_by_one(self) -> None:
+        self.ai.result = {"private": True, "cut_short": False, "suggestions": ["<b>chips</b>"], "sources": [{"url": "https://g.example/1", "site": "chitra.example", "title": "chitra.example", "dated": "", "old": False}],
+                          "findings": [page("Chitra Foods (Pune): packs snacks. Probable need: cartons", 0), page("No Page (Pune): x. Probable need: y")]}
+        for _ in range(2):  # the second search replaces the first
+            self.call("POST", "/found", {"what": "packing tape", "where": "Pune", "who_buys": "exporters"})
+            job = self.wait(lambda: self.leads.found(*self.ctx, self.maker)["search"])
+        self.assertEqual(len(self.app.db.fetchall("SELECT id FROM lead_jobs WHERE kind = 'find'")), 1)
+        self.assertEqual((job["result"]["findings"][0]["text"], self.leads.found(*self.ctx, self.maker)["found"], self.leads.list_leads(*self.ctx)), ("Chitra Foods (Pune): packs snacks. Probable need: cartons", [], []))
+        self.assertIsNone(self.leads.found(*self.ctx, self.checker)["search"])
+        self.assertIsNone(self.call("GET", "/found", who="SalesManager")["search"])
+        pick = {"company_name": "Chitra Foods", "source": "found", "job_id": job["id"], "line": 0}
+        self.call("POST", "/picked", pick, who="SalesManager", status=404)
+        self.call("POST", "/picked", {**pick, "line": 1}, status=400)
+        lead = self.call("POST", "/picked", pick)["id"]
+        got = self.one(lead)
+        self.assertEqual((got["source_title"], got["source_url"], got["by_ai"], got["found_on"]), ("chitra.example", "", True, job["created_at"][:10]))
+        self.call("POST", f"/one/{lead}/research")
+        self.wait(lambda: self.one(lead)["research"])
+        self.assertIsNone(self.leads.get_lead(*self.ctx, lead, self.app.auth.get_user(self.tid, self.checker))["research"])
+        self.ai.result = {"why": [], "offer": "x", "questions": [], "objections": [], "message_en": "a", "message_hi": "b"}
+        self.call("POST", f"/one/{lead}/advice")
+        self.wait(lambda: self.one(lead)["advice"])
+        self.assertNotIn("packs snacks", self.ai.sent[-1][1])  # Google's results go into no other request
 
     def test_only_the_business_goes_to_the_web_and_no_contact_to_the_advice(self) -> None:
         lead = self.leads.create(*self.ctx, {"company_name": "Asha Plastics", "name": "R. Kadam", "phone": "9820011223", "email": "r@asha.in", "city": "Pune", "need": "Ask R on 98200 11223 about boxes", "qty": 1500, "needed_by": ago(-9)}, self.maker)["id"]
@@ -272,7 +296,7 @@ class TestLeads(ManufacturingCase):
         self.call("GET", f"/jobs/{job}", who="Viewer", status=404)
         self.ai.result = {"kinds": [{"kind": "Packers", "product": "FG", "why": "x", "search": "packers"}, {"kind": "Y", "product": "Invented", "why": "x", "search": "y"}]}
         self.call("POST", "/ideas", {"where": "Pune"})
-        self.assertEqual([k["kind"] for k in self.wait(lambda: self.leads.found(*self.ctx)["ideas"])["result"]["kinds"]], ["Packers"])
+        self.assertEqual([k["kind"] for k in self.wait(lambda: self.leads.found(*self.ctx, self.maker)["ideas"])["result"]["kinds"]], ["Packers"])
 
     def test_a_quantity_is_read_only_when_there_is_one(self) -> None:
         said = {"approx 1,500 rolls": "1500", "1500 rolls of 48mm x 65": "", "48 mm": "", "500 to 600": "", "1.5 lakh": "", "2.5 kg": "2.5", "1,500 rolls, 1500 a month": "1500", "": ""}
@@ -282,10 +306,10 @@ class TestLeads(ManufacturingCase):
         self.ai.off = "AI isn't connected yet."
         lead = self.new()
         self.assertEqual(self.one(lead)["ai"], {"web": self.ai.off, "advice": self.ai.off})
-        self.call("POST", "/found", {"what": "tape", "where": "Pune"}, status=400)
+        self.call("POST", "/found", {"what": "tape", "where": "Pune", "who_buys": "exporters"}, status=400)
         self.ai.off, self.ai.result = "", ValueError("The limit is reached")
-        self.call("POST", "/found", {"what": "tape", "where": "Pune"})
-        self.assertEqual(self.wait(lambda: self.leads.found(*self.ctx)["searches"][0])["error"], "The limit is reached")
+        self.call("POST", "/found", {"what": "tape", "where": "Pune", "who_buys": "exporters"})
+        self.assertEqual(self.wait(lambda: self.leads.found(*self.ctx, self.maker)["search"])["error"], "The limit is reached")
         del self.app.services["ai"]
         self.assertEqual(self.one(lead)["ai"]["web"], "AI is not installed.")
 

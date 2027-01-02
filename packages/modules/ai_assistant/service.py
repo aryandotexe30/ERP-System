@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from packages.modules.ai_assistant.advice import AdviceMixin
 from packages.modules.ai_assistant.assistant import AssistantMixin
 from packages.modules.ai_assistant.google import Google
-from packages.modules.ai_assistant.provider import DEFAULT_MODELS, MODELS, PROVIDERS, Anthropic, ProviderError, cost_of, searches_in
+from packages.modules.ai_assistant.provider import DEFAULT_MODELS, MODELS, PROVIDERS, Anthropic, ProviderError, cost_of, known, searches_in
 from packages.modules.ai_assistant.research import ResearchMixin
 from packages.modules.ai_assistant.sealing import seal, unseal
 from packages.modules.dms_portals.common import Actor, choice, dt, json, new_id, number, text, utc_now_iso
@@ -27,7 +27,7 @@ class Providers:
         self.by_name[MODELS[model].provider].check(key, model)
 
     def create(self, key: str, body: Dict[str, Any], timeout: int = 300) -> Dict[str, Any]:
-        return self.by_name[MODELS[body["model"]].provider].create(key, body, timeout)
+        return self.by_name[known(body["model"]).provider].create(key, body, timeout)
 
 
 def provider_of(key: str) -> str:
@@ -212,6 +212,7 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
     def _ask(self, tid: str, user_id: str, purpose: str, body: Dict[str, Any], at_most: Decimal) -> Dict[str, Any]:
         """One paid request. Its likely highest cost is set aside first, so requests at the same moment can't pass the limit together."""
         settings = self._settings(tid)
+        model = body.get("model") or settings["model"]
         key = self._key(tid, settings)
         usage_id = new_id("aiu")
         with self.db.transaction(tid):
@@ -221,16 +222,16 @@ class AssistantService(AssistantMixin, AdviceMixin, ResearchMixin):
             limit = Decimal(settings["monthly_limit"])
             if used + at_most > limit:
                 raise ValueError(f"This could pass the monthly AI limit of ${limit:.2f}. ${used:.2f} is used and this may need up to ${at_most:.2f}. An administrator can raise the limit.")
-            self._insert("ai_usage", {"id": usage_id, "tenant_id": tid, "user_id": user_id, "month": month, "purpose": purpose, "model": settings["model"], "status": "reserved", "cost": at_most, "created_at": utc_now_iso()})
+            self._insert("ai_usage", {"id": usage_id, "tenant_id": tid, "user_id": user_id, "month": month, "purpose": purpose, "model": model, "status": "reserved", "cost": at_most, "created_at": utc_now_iso()})
         try:
-            answer = self.provider.create(key, {"model": settings["model"], **body})
+            answer = self.provider.create(key, {"model": model, **body})
         except ProviderError as exc:
             # When it is unknown whether the provider will bill it, the amount set aside stays counted.
             self._update("ai_usage", tid, usage_id, {"status": "unknown"} if exc.charged else {"status": "failed", "cost": "0"})
             raise
         usage = answer.get("usage") or {}
         self._update("ai_usage", tid, usage_id, {
-            "status": "done", "cost": cost_of(settings["model"], usage), "searches": searches_in(usage), "tokens_out": int(usage.get("output_tokens") or 0),
+            "status": "done", "cost": cost_of(model, usage), "searches": searches_in(usage), "tokens_out": int(usage.get("output_tokens") or 0),
             "tokens_in": sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))})
         return answer
 

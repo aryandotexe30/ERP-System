@@ -17,7 +17,7 @@ def explain_google(status: int, error: Dict[str, Any]) -> str:
     if status == 429 and "free_tier" in words and "limit: 0," in words:
         return "Google's free use doesn't include this model. Choose another one under Settings, or switch on billing for this key in Google AI Studio."
     if status == 429:
-        return "Google is limiting this key for now. Its free use has small daily limits and no web search. Try again later, or switch on billing for this key in Google AI Studio."
+        return "Google is limiting this key for now. Its free use has small daily limits. Try again later, or switch on billing for this key in Google AI Studio."
     if status == 400:
         return "Google refused the request. For a file, check that it opens and has no password."
     return explain(status, error)
@@ -32,14 +32,18 @@ class Google:
         self.http.send(key, f"/v1beta/models/{model}", None, timeout=20)
 
     def create(self, key: str, body: Dict[str, Any], timeout: int = 300) -> Dict[str, Any]:
-        return from_google(self.http.send(key, f"/v1beta/models/{body['model']}:generateContent", to_google(body), timeout))
+        answer = from_google(self.http.send(key, f"/v1beta/models/{body['model']}:generateContent", to_google(body), timeout))
+        if body["model"].startswith("gemini-2.5"):  # one search is billed for the request, however many queries it made
+            asked = answer["usage"]["server_tool_use"]
+            asked["web_search_requests"] = min(1, asked["web_search_requests"])
+        return answer
 
 
 def to_google(body: Dict[str, Any]) -> Dict[str, Any]:
     config: Dict[str, Any] = {"maxOutputTokens": body["max_tokens"]}
     wishes = body.get("output_config") or {}
     if "effort" in wishes:
-        config["thinkingConfig"] = {"thinkingLevel": wishes["effort"]}
+        config["thinkingConfig"] = {"thinkingBudget": 2048} if str(body.get("model")).startswith("gemini-2.5") else {"thinkingLevel": wishes["effort"]}
     if "format" in wishes:
         config.update(responseMimeType="application/json", responseJsonSchema=wishes["format"]["schema"])
     names: Dict[str, str] = {}  # which tool each call was for: Google wants the name with the result

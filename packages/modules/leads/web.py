@@ -20,12 +20,13 @@ from packages.modules.insights.explain import unknown_figures
 logger = logging.getLogger("erp.leads")
 STUCK_AFTER = dt.timedelta(minutes=20)
 
-FIND = """Find businesses in India that probably buy this and could become customers. Look for makers, traders and service businesses whose own work needs it. Leave out businesses that make or sell the same thing, marketplaces, lists that ask for payment, and private people.
-Write each business as one finding, on one line, in exactly this form, with the bar between the parts:
-Name of the business | town | what they do, from the page | why they probably need this
-The first three parts must be on the page you cite. The fourth is your own judgement. At most 12 businesses. Give no phone numbers, email addresses or names of people."""
+FIND = """Find businesses in India that use this up in their own daily work and could become customers of the company that sells it. First think of which kinds of businesses use it, then search for businesses of those kinds in that place. Do not search for the product itself: that finds its sellers, who are competitors. Leave out every business that makes, sells, supplies or trades in it or in similar goods, even if it may also use some. Leave out marketplaces, lists that ask for payment, and private people.
+Write each business as one finding, on one line, in exactly this form:
+- Name of the business (town): what they do, from the page. Probable need: what they would use it for in their work
+Each finding is one business with its own name, never a kind or a group of businesses. The name, the town and what they do must be on a page you found in the search. The need is your own judgement. At most 12 businesses; a few that fit are better than many that don't. Give no phone numbers, email addresses or names of people."""
+LINE = re.compile(r"(.{2,150}?) ?\(([^()]{2,100})\): (.+?)\.? *Probable need: (.+)")
 
-READ_UP = """Report what is published about this business, for a salesperson who will call it: what it makes or sells, where, how large it is, how long it has existed, what it seems to buy, recent news, and any notice about insolvency or unpaid debts. Several businesses can share a name: say which one each finding is about, and say so when that is unclear. Do not write about people."""
+READ_UP = """Report what is published about this business, for a salesperson who will call it: what it makes or sells, where, how large it is, how long it has existed, what it seems to buy, recent news, and any notice about insolvency or unpaid debts. Several businesses can share a name: say which one each finding is about, and say so when that is unclear. At most 12 findings, the most useful for a first sales call. Leave out share prices. Never name a person, not even a founder, director or member of staff."""
 
 ADVICE = """You help a salesperson at a small Indian manufacturer or trader prepare to talk to one possible customer. The material holds the lead, sometimes findings from public web pages, and the names of products the company sells.
 
@@ -70,9 +71,10 @@ def businesses(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The lines that name a business and have a page behind them. Anything else is not a lead."""
     out = []
     for f in result.get("findings", []):
-        parts = [p.strip(" *") for p in str(f["text"]).split("|")]
-        if f["kind"] != "finding" or len(parts) != 4 or not f["sources"] or not 2 <= len(parts[0]) <= 150:
+        line = LINE.fullmatch(str(f["text"]))
+        if f["kind"] != "finding" or not line or not f["sources"]:
             continue
+        parts = [p.strip(" *") for p in line.groups()]
         page = result["sources"][f["sources"][0]]
         out.append({"name": parts[0], "city": parts[1][:100], "what": parts[2][:500], "reason": parts[3][:500], "unsure": bool(f["unsure"]), "source_url": page["url"], "source_title": page["title"][:200], "source_dated": page["dated"] or ""})
     return out
@@ -106,9 +108,13 @@ class WebMixin:
         return {"id": row["id"], "kind": row["kind"], "question": row["question"], "status": "failed" if stuck else row["status"], "error": "The ERP was restarted before this finished. Start it again." if stuck else row["error"],
                 "created_at": row["created_at"], "result": json.loads(row["result_json"])}
 
-    def _job_of(self, tid: str, cid: str, lead_id: str, kind: str) -> Any:
-        rows = self._rows("lead_jobs", tid, "created_at DESC, id", company_id=cid, lead_id=lead_id, kind=kind)
-        return self._show_job(rows[0]) if rows else None
+    def _job_of(self, tid: str, cid: str, lead_id: str, kind: str, user_id: str) -> Any:
+        """The latest this person may see. What Google found is only for the one who asked."""
+        for row in self._rows("lead_jobs", tid, "created_at DESC, id", company_id=cid, lead_id=lead_id, kind=kind):
+            job = self._show_job(row)
+            if row["created_by"] == user_id or not job["result"].get("private"):
+                return job
+        return None
 
     def _start(self, tid: str, cid: str, user: Dict[str, Any], kind: str, question: str, lead_id: str, work: Callable[[str], Dict[str, Any]]) -> Dict[str, Any]:
         job = new_id("ljb")
@@ -121,7 +127,10 @@ class WebMixin:
 
         def run() -> None:
             try:
-                done = {"status": "done", "result_json": json.dumps(work(job), ensure_ascii=False)}
+                result = work(job)
+                done = {"status": "done", "result_json": json.dumps(result, ensure_ascii=False)}
+                if result.get("private"):  # only the latest is kept, for the person who asked
+                    self.db.execute("DELETE FROM lead_jobs WHERE tenant_id = ? AND company_id = ? AND lead_id = ? AND kind = ? AND created_by = ? AND status <> 'running'", (tid, cid, lead_id, kind, user["id"]))
             except (ValueError, PermissionError) as exc:
                 done = {"status": "failed", "error": str(exc)}
             except Exception:
@@ -137,11 +146,15 @@ class WebMixin:
         what, where, who_buys = text(data.get("what"), 200), text(data.get("where"), 100), text(data.get("who_buys"), 200)
         if len(what) < 3 or len(where) < 2:
             raise ValueError("Write what you sell, and where you want customers")
+        if len(who_buys) < 3:
+            raise ValueError("Write what kind of business buys it. Without that, the search mostly finds others who sell the same")
         ai = self._web(tid, user)
-        question = f"Who buys {what} in {where}?" + (f" Look at: {who_buys}." if who_buys else "")
+        question = f"Which businesses in {where} use {what} in their own work? Look at: {who_buys}."
 
         def work(job: str) -> Dict[str, Any]:
             result = ai.look_up(tid, ai.actor(user), "find_leads", FIND, question)
+            if result.get("private"):  # Google's: shown as it came. A person adds single ones, nothing is collected or compared here
+                return {"private": True, "what": what, "findings": result["findings"], "sources": result["sources"], "suggestions": result["suggestions"]}
             found = businesses(result)
             have = {self._same(r["title"]) for r in self._load(tid, cid)} | {self._same(c["name"]) for c in self._rows("sales_customers", tid, company_id=cid)} | {self._same(r["name"]) for r in self._rows("lead_found", tid, company_id=cid)}
             new = []
@@ -167,11 +180,22 @@ class WebMixin:
             raise ValueError(reason)
         return self.services["ai"]
 
-    def found(self, tid: str, cid: str) -> Dict[str, Any]:
+    def found(self, tid: str, cid: str, user_id: str) -> Dict[str, Any]:
         rows = self._rows("lead_found", tid, "created_at DESC, id", company_id=cid, origin="web", status="new")
-        jobs = [self._show_job(r) for r in self._rows("lead_jobs", tid, "created_at DESC, id", company_id=cid, kind="find")[:5]]
+        latest = self._job_of(tid, cid, "", "find", user_id)
         keep = ("id", "name", "city", "what", "reason", "source_url", "source_title", "source_dated", "created_at")
-        return {"found": [{**{k: r[k] for k in keep}, "unsure": bool(r["unsure"])} for r in rows], "searches": jobs, "ideas": self._job_of(tid, cid, "", "ideas")}
+        return {"found": [{**{k: r[k] for k in keep}, "unsure": bool(r["unsure"])} for r in rows], "search": latest, "ideas": self._job_of(tid, cid, "", "ideas", user_id)}
+
+    def copy_found(self, tid: str, cid: str, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """One business the person picked from what Google showed them, as they filled in and saved the form. Of Google's result only the names of the sites are kept with it."""
+        data = dict(data)
+        job = self.job(tid, cid, user_id, text(data.pop("job_id", "")))
+        line = data.pop("line", None)
+        findings = job["result"].get("findings") or []
+        if not job["result"].get("private") or not isinstance(line, int) or not 0 <= line < len(findings) or not findings[line]["sources"]:
+            raise ValueError("Choose a business from your last search")
+        sites = dict.fromkeys(job["result"]["sources"][i]["site"] for i in findings[line]["sources"])
+        return self.create(tid, cid, data, user_id, {"origin": "web", "by_ai": 1, "found_on": job["created_at"][:10], "source_title": ", ".join(sites)[:200]})  # type: ignore[no-any-return]
 
     def decide(self, tid: str, cid: str, found_id: str, add: bool, actor: str, anyway: bool = False) -> Dict[str, Any]:
         """A business from the web becomes a lead only when a person says so."""
@@ -253,7 +277,7 @@ class WebMixin:
 
         def work(_: str) -> Dict[str, Any]:
             result = ai.look_up(tid, ai.actor(user), "research_lead", READ_UP, question)
-            return {"findings": result["findings"], "sources": result["sources"], "cut_short": bool(result.get("cut_short"))}
+            return {"findings": result["findings"], "sources": result["sources"], "cut_short": bool(result.get("cut_short")), "private": bool(result.get("private")), "suggestions": result.get("suggestions") or []}
 
         return self._start(tid, cid, user, "research", question, lead_id, work)
 
@@ -262,8 +286,8 @@ class WebMixin:
         lead, _ = self._one(tid, cid, lead_id)
         if lead["no_contact"]:
             raise ValueError("They asked you not to contact them")
-        known = self._job_of(tid, cid, lead_id, "research")
-        findings = [f["text"] for f in known["result"].get("findings", []) if f["kind"] == "finding"] if known and known["status"] == "done" else []
+        known = self._job_of(tid, cid, lead_id, "research", user["id"])
+        findings = [f["text"] for f in known["result"].get("findings", []) if f["kind"] == "finding"] if known and known["status"] == "done" and not known["result"].get("private") else []
         material = {
             "company": self._company(tid, cid), "salesperson": SENDER,  # type: ignore[attr-defined]
             "products": list(self._products(tid, cid)),

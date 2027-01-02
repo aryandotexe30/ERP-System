@@ -4,7 +4,7 @@ const PROVIDER = {
   anthropic: { name: "Anthropic", home: "a company in the United States", rules: "https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data" },
   google: { name: "Google", home: "a company in the United States", rules: "https://ai.google.dev/gemini-api/terms" },
 };
-const FREE = html`<div class="note"><b>Google's free use is only for trying this out.</b> On a free key, Google may use what you send to improve its products, and its reviewers may read it. Free use also has small daily limits and no market research. Before you send your real company's records, switch on billing for the key in <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. The ERP can't see which kind of key you have.</div>`;
+const FREE = html`<div class="note"><b>Google's free use is only for trying this out.</b> On a free key, Google may use what you send to improve its products, and its reviewers may read it. Free use also has small daily limits. Before you send your real company's records, switch on billing for the key in <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. The ERP can't see which kind of key you have.</div>`;
 const link = (url, label) => html`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 
 const dollars = (v) => `$${Number(v).toFixed(2)}`;

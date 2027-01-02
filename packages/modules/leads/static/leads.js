@@ -1,7 +1,7 @@
 // What to do today, every lead, and one lead with its plan.
 import { STATES, stateName, whatsApp } from "/js/india.js";
 import { badge, button, card, changed, date, empty, facts, figures, html, openForm, qty, rupees, sentence, table, today } from "/js/ui.js";
-import { again, due, level, page, pct, product, sample, worth, write } from "./kit.js";
+import { again, due, level, page, pct, product, sample, suggestions, worth, write } from "./kit.js";
 
 const DID = [["call", "Called"], ["message", "Sent a message"], ["email", "Sent an email"], ["meeting", "Met them"], ["note", "Just a note"]];
 const WENT = [["interested", "Interested"], ["reached", "Spoke, nothing decided"], ["no_answer", "No answer"], ["not_now", "Not now"]];
@@ -54,13 +54,14 @@ const fields = (s) => [
   { name: "estimated_value", label: "Worth about ₹", type: "number", help: "Left empty: quantity times your price" }, { name: "assigned_to", label: "Who looks after it", type: "select", options: s.people, blank: "You" }, { name: "need", label: "What will they use it for?", type: "textarea", wide: true },
 ];
 
-export async function create(view, known = {}) {
+/** `save` sends the form elsewhere than to the usual address. */
+export async function create(view, known = {}, save = (d) => view.post("/list", d)) {
   const s = await view.get("/setup");
   openForm({
     title: "New lead", submit: "Save lead", fields: [...fields(s), { name: "received_on", label: "They asked on", type: "date", value: today() }, { name: "anyway", label: "Add it anyway, even if it looks like one you have", type: "checkbox", wide: true }], values: { source: "manual", ...known },
     onSubmit: async (d) => {
       if (!d.company_name && !d.name) throw new Error("Type the business or the contact person.");
-      view.go(leadScreen, { id: (await view.post("/list", d)).id });
+      view.go(leadScreen, { id: (await save(d)).id });
     },
   });
 }
@@ -85,7 +86,8 @@ export async function leadScreen(view, { id, tab }) {
       ${facts([["Contact", l.name !== l.title && l.name], ["Phone", l.phone && !l.no_contact && html`<a href="tel:${l.phone}">${l.phone}</a>`], ["Email", l.email && !l.no_contact && html`<a href="mailto:${l.email}">${l.email}</a>`], ["Where", [l.city, stateName(l.state_code)].filter(Boolean).join(", ")], ["Website", l.website && html`<a href="${l.website}" target="_blank" rel="noopener noreferrer nofollow">${l.website}</a>`],
         ["Came from", `${l.source_name}, ${date(l.received_on)}`], ["Already a customer", l.customer], ["Wants", l.item_name || l.product_name], ["For", l.need], ["Quantity", Number(l.qty) > 0 && qty(l.qty)], ["Needed by", date(l.needed_by)], ["Worth", Number(l.value) > 0 && rupees(l.value)], ["With", l.person], ["Why it was lost", l.lost_reason]])}
       ${l.reason && html`<p><b>Why it is a lead.</b> ${l.reason} ${l.by_ai && badge("low", "AI's guess")}</p>`}
-      ${l.source_url && html`<p class="muted small">Found by AI on ${date(l.found_on)}: ${page(l)}. Open the page and check it before you call.</p>`}</section>
+      ${l.source_url && html`<p class="muted small">Found by AI on ${date(l.found_on)}: ${page(l)}. Open the page and check it before you call.</p>`}
+      ${!l.source_url && l.found_on && html`<p class="muted small">Found with AI's web search on ${date(l.found_on)}, on ${l.source_title}. Look at their own website before you call.</p>`}</section>
     <div class="grid-main"><div>
       ${open && card("The plan", html`<ul class="todo">${l.plan.map((s) => html`<li><span class="what"><b>${s.title}</b> ${badge(...MARK[s.state])}<span class="sub ${s.late && "late"}">${s.state === "done" ? date(s.done_on) : s.due_on ? `${s.state === "next" ? "By" : "Around"} ${date(s.due_on)}` : ""}</span>
           ${s.state !== "done" && s.state !== "skipped" && s.how.slice(0, s.state === "next" ? 9 : 1).map((h) => html`<span class="sub">${h}</span>`)}</span>
@@ -180,5 +182,5 @@ function researchCard(l, own) {
   const of = (kind) => r.result.findings.filter((f) => f.kind === kind);
   const list = (rows) => html`<ul class="plain">${rows.map((f) => html`<li>${f.text} ${f.unsure && badge("low", "Not certain")} ${f.kind === "finding" && !f.sources.length && badge("low", "No source, check it yourself")}
     ${f.sources.map((i) => r.result.sources[i]).map((s) => html`<span class="sub"><a href="${s.url}" target="_blank" rel="noopener noreferrer nofollow">${s.title}</a>, ${s.site}, ${s.dated ? html`${date(s.dated)}${s.old && html` <span class="late">over a year old</span>`}` : "the page gives no date"}</span>`)}</li>`)}</ul>`;
-  return card(title, html`${list(of("finding"))}${of("gap").length > 0 && html`<h4>Could not confirm</h4>${list(of("gap"))}`}${of("idea").length > 0 && html`<h4>${sentence("AI's opinion")}</h4>${list(of("idea"))}`}`, { actions: start, note: `Looked up by AI on ${date(r.created_at)}: ${r.question}. Check anything important at its page` });
+  return card(title, html`${list(of("finding"))}${of("gap").length > 0 && html`<h4>Could not confirm</h4>${list(of("gap"))}`}${of("idea").length > 0 && html`<h4>${sentence("AI's opinion")}</h4>${list(of("idea"))}`}${suggestions(r.result)}`, { actions: start, note: `Looked up by AI on ${date(r.created_at)}: ${r.question}. Check anything important at its page${r.result.private ? ". Found by Google, so only you see it" : ""}` });
 }

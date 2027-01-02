@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
-from packages.modules.ai_assistant.provider import MODELS, ProviderError
+from packages.modules.ai_assistant.provider import MODELS, SEARCH_MODELS, SEARCH_ONLY, ProviderError
 from packages.modules.dms_portals.common import Actor, DmsBase, dt, json, new_id, text, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -112,25 +112,22 @@ class ResearchMixin(DmsBase):
     def why_not_web(self, tid: str, who: Actor) -> str:
         """Why this person can't have another module search the web now, in words to show, or "" when it is ready."""
         try:
-            settings = self._ready(tid, who, "research_on")
+            self._ready(tid, who, "research_on")
         except (ValueError, PermissionError) as exc:
             return str(exc)
-        if MODELS[settings["model"]].provider == "google":
-            return "Google's terms don't allow collecting its search results into the ERP's records. This needs an Anthropic key under Advice and AI, Settings. Market research works with Google."
         return ""
 
     def look_up(self, tid: str, who: Actor, purpose: str, task: str, question: str, about: str = "") -> Dict[str, Any]:
         """Search the public web for another module. `task` is ours. `question` and `about` leave the company, so never put records in them.
 
-        Returns what read_answer gives, and "cut_short". It takes minutes: call it from a background thread, never inside a
+        Returns what read_answer gives, "cut_short", "suggestions" and "private". A private result comes from Google, whose terms bind the caller: show it
+        unchanged and only to the person who asked, together with its links and suggestions. Never collect, analyse or send it on by program. A person
+        may copy single results. It takes minutes: call it from a background thread, never inside a
         database transaction. Problems are raised as ValueError or PermissionError with a message for the person.
         """
         if self.db._tx_depth():
             raise RuntimeError("Do not wait for the AI provider inside a database transaction")
         settings = self._ready(tid, who, "research_on")
-        reason = self.why_not_web(tid, who)
-        if reason:
-            raise ValueError(reason)
         try:
             return self._look_up(tid, who.id, task, question, about, MODELS[settings["model"]], purpose)
         except ProviderError as exc:
@@ -141,8 +138,12 @@ class ResearchMixin(DmsBase):
         if about:
             lines.append(f"The business that asks: {about}")
         messages: List[Dict[str, Any]] = [{"role": "user", "content": "\n\n".join(lines)}]
-        body = {
-            "max_tokens": MAX_TOKENS, "system": SYSTEM, "output_config": {"effort": "medium"},
+        own = model.provider == "google"
+        if own:
+            model = SEARCH_ONLY[SEARCH_MODELS["google"]]
+            messages[0]["content"] = f"Search the web before you answer. Then write the answer once, as plain lines that start with \"- \", with no tables and no draft before it.\n\n{messages[0]['content']}"
+        body: Dict[str, Any] = {
+            **({"model": SEARCH_MODELS["google"]} if own else {}), "max_tokens": MAX_TOKENS, "system": SYSTEM, "output_config": {"effort": "medium"},
             # Called directly, not from code the model writes, so that every finding keeps its link to a page.
             "tools": [{"type": "web_search_20260318", "name": "web_search", "allowed_callers": ["direct"], "max_uses": MAX_SEARCHES,
                        "user_location": {"type": "approximate", "country": "IN", "timezone": "Asia/Kolkata"},
@@ -153,6 +154,9 @@ class ResearchMixin(DmsBase):
         for _ in range(MAX_ROUNDS):
             answer = self._ask(tid, user_id, purpose, {**body, "messages": messages}, at_most)
             content += answer.get("content") or []
+            if own and answer.get("stop_reason") == "end_turn" and not any(b.get("type") == "web_search_tool_result" for b in content):
+                content = []  # it answered from memory: once more, because nothing in it can be checked
+                continue
             if answer.get("stop_reason") != "pause_turn":
                 break
             messages = [*messages, {"role": "assistant", "content": answer["content"]}]
@@ -161,8 +165,9 @@ class ResearchMixin(DmsBase):
             raise ValueError("The AI declined to answer this. Try asking it in another way.")
         if stop not in ("end_turn", "max_tokens"):
             raise ValueError("The AI did not finish the search. Try a narrower question.")
-        own = model.provider == "google"
-        return {**read_answer(content, as_is=own), "cut_short": stop == "max_tokens",
+        if not content:
+            raise ValueError("The AI answered without searching the web, so there is nothing to show. Try again in other words.")
+        return {**read_answer(content, as_is=own), "cut_short": stop == "max_tokens", "private": own,
                 "suggestions": [b["html"] for b in content if b.get("type") == "search_suggestions"]}
 
     # ── Reading and keeping it ────────────────────────────────────────────

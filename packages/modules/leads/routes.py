@@ -38,7 +38,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     see("/one/{lead_id}/promise", lambda req: svc.promise(*lead(req)))
     see("/results", lambda req: svc.results(*key(req), req.query.get("start", ""), req.query.get("end", "")))
     see("/records", lambda req: {"records": svc.from_records(*key(req))})
-    see("/found", lambda req: svc.found(*key(req)))
+    see("/found", lambda req: svc.found(*key(req), req.require_user()["id"]))
     see("/jobs/{job_id}", lambda req: svc.job(*key(req), req.require_user()["id"], req.path_params["job_id"]))
     see("/file", lambda req: {"columns": svc.file_guide()})
 
@@ -53,6 +53,7 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
     change("/one/{lead_id}/advice", lambda req, who: svc.advise(*key(req), req.require_user(), req.path_params["lead_id"]))
     change("/records", lambda req, who: svc.take_record(*key(req), str(req.json_dict().get("origin") or ""), bool(req.json_dict().get("add")), who))
     change("/found", lambda req, who: svc.find(*key(req), req.require_user(), req.json_dict()))
+    change("/picked", lambda req, who: svc.copy_found(*key(req), who, req.json_dict()))
     change("/found/{found_id}", lambda req, who: svc.decide(*key(req), req.path_params["found_id"], bool(req.json_dict().get("add")), who, bool(req.json_dict().get("anyway"))))
     change("/ideas", lambda req, who: svc.ideas(*key(req), req.require_user(), req.json_dict()))
     change("/read", lambda req, who: svc.read(*key(req), req.require_user(), req.json_dict()))

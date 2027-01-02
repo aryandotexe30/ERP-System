@@ -123,7 +123,7 @@ class LeadsService(WebMixin, FindingMixin, DmsBase):
         return {**brief, "score_parts": engines.score(r, today)["parts"], "plan": engines.plan(r, today, *losses) if r["outcome"] == "open" else [],
                 "contacts": [{**{k: c[k] for k in ("id", "kind", "outcome", "note", "happened_on", "ask_again_on")}, "by": names.get(c["created_by"], "Someone who left")} for c in reversed(r["contacts"])],
                 "same_source": same, "messages": None if r["no_contact"] else draft(r, step, self._company(tid, cid), str(user.get("full_name") or "")),
-                "research": self._job_of(tid, cid, lead_id, "research"), "advice": self._job_of(tid, cid, lead_id, "advice"), "ai": self.ai_state(tid, user)}
+                "research": self._job_of(tid, cid, lead_id, "research", user["id"]), "advice": self._job_of(tid, cid, lead_id, "advice", user["id"]), "ai": self.ai_state(tid, user)}
 
     def _company(self, tid: str, cid: str) -> str:
         row = self.db.fetchone("SELECT name FROM core_companies WHERE tenant_id = ? AND id = ?", (tid, cid))

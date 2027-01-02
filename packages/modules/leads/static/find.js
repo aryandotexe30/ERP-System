@@ -1,11 +1,12 @@
 // New leads from your own records, from the web, and from a file.
 import { badge, button, card, confirmAction, date, html, openForm, rupees, table } from "/js/ui.js";
-import { again, page, plural, write } from "./kit.js";
+import { again, page, plural, sites, suggestions, write } from "./kit.js";
 import { create, leadScreen } from "./leads.js";
 
 const KIND = { stopped: "Stopped ordering", also: "Could buy more", quote: "Quote without an answer", lost: "Lost, worth asking again" };
 const LISTS = [["portal", "An enquiry portal"], ["campaign", "An advert or fair"], ["web", "Your website"], ["referral", "Referrals"], ["email", "Emails"], ["found", "A list we made ourselves"]];
 
+const NAMED = /^(.{2,150}?) ?\(([^()]{2,100})\): /;
 const map = (words, where) => `https://www.google.com/maps/search/${encodeURIComponent(`${words} in ${where}`)}`;
 
 const encode = (file) => new Promise((done, fail) => {
@@ -17,20 +18,25 @@ const encode = (file) => new Promise((done, fail) => {
 
 export async function findTab(view) {
   const [{ records }, web, s] = await Promise.all([view.get("/records"), view.get("/found"), view.get("/setup")]);
-  const search = web.searches[0], { ideas } = web;
+  const { search, ideas } = web;
+  const own = search?.status === "done" && search.result.private && search.result;
+  const lines = (kind) => own.findings.map((f, line) => ({ f, line })).filter(({ f }) => f.kind === kind);
   const open = (id) => view.go(leadScreen, { id, tab: "find" });
   view.show(html`
-    ${card("From your own records", table([["Who", (r) => html`<b>${r.name}</b><span class="sub">${KIND[r.kind]}</span>`], ["What points to it", (r) => r.why], ["Worth about", (r) => rupees(r.worth), "num"], ["", (r) => write() && html`${button("Add as a lead", "take", { origin: r.origin })} ${button("Not now", "drop", { origin: r.origin })}`, "do"]],
-      records, { empty: "Nothing to win back right now. Customers who stop ordering, quotes without an answer and old lost deals show up here.", search: records.length > 8 && "Find", export: records.length > 0 && "Leads from your records" }), { note: "People who already know you. These are usually the easiest to win" })}
     ${card("From the web", html`
       ${s.ai.web && html`<div class="note">${s.ai.web} Everything else here works without it.</div>`}
       ${search?.status === "running" && html`<div class="loading" aria-label="Looking"></div><p class="muted">Searching: ${search.question} This usually takes one to three minutes. You can leave this screen and come back.</p>`}
       ${search?.status === "failed" && html`<div class="error-box" role="alert">${search.error}</div>`}
-      ${search?.status === "done" && html`<p class="muted small">Last search, ${date(search.created_at)}: ${search.question} ${plural(search.result.found, "new business", "new businesses")}${search.result.known > 0 && `, ${search.result.known} you already have or decided on`}${search.result.left_out > 0 && `, ${search.result.left_out} left out because no page or no clear business stood behind them`}.</p>`}
-      ${table([["Business", (r) => html`<b>${r.name}</b><span class="sub">${r.city}</span>${r.unsure && badge("low", "Not certain")}`], ["What they do", (r) => html`${r.what}<span class="sub">${page(r)}</span>`], ["Why they may buy", (r) => html`${r.reason} ${badge("low", "AI's guess")}`], ["", (r) => write() && html`${button("Add as a lead", "add", { id: r.id })} ${button("No", "no", { id: r.id })}`, "do"]], web.found, "No businesses are waiting for your decision.")}`,
+      ${own && html`<p class="muted small">Searched on ${date(search.created_at)}: ${search.question} “Probable need” is AI's guess. Open the page and check the town before you add one. Only you see this list, and your next search replaces it.</p>
+        <ul class="todo">${lines("finding").map(({ f, line }) => html`<li><span class="what">${f.text}${sites(f, own)}</span>${write() && f.sources.length > 0 && NAMED.test(f.text) && button("Add as a lead", "pick", { line })}</li>`)}</ul>
+        ${[["gap", "Could not confirm"], ["idea", "AI's opinion"]].map(([kind, title]) => lines(kind).length > 0 && html`<h4>${title}</h4><ul class="plain">${lines(kind).map(({ f }) => html`<li>${f.text}${sites(f, own)}</li>`)}</ul>`)}${suggestions(own)}`}
+      ${search?.status === "done" && !own && html`<p class="muted small">Last search, ${date(search.created_at)}: ${search.question} ${plural(search.result.found, "new business", "new businesses")}${search.result.known > 0 && `, ${search.result.known} you already have or decided on`}${search.result.left_out > 0 && `, ${search.result.left_out} left out because no page or no clear business stood behind them`}.</p>`}
+      ${(!own || web.found.length > 0) && table([["Business", (r) => html`<b>${r.name}</b><span class="sub">${r.city}</span>${r.unsure && badge("low", "Not certain")}`], ["What they do", (r) => html`${r.what}<span class="sub">${page(r)}</span>`], ["Why they may buy", (r) => html`${r.reason} ${badge("low", "AI's guess")}`], ["", (r) => write() && html`${button("Add as a lead", "add", { id: r.id })} ${button("No", "no", { id: r.id })}`, "do"]], web.found, "No businesses are waiting for your decision.")}`,
     { note: "AI searches public pages for businesses that may need what you sell. Each has its page. Nothing becomes a lead until you say so", actions: write() && !s.ai.web && search?.status !== "running" && button("Search the web", "search") })}
+    ${card("From your own records", table([["Who", (r) => html`<b>${r.name}</b><span class="sub">${KIND[r.kind]}</span>`], ["What points to it", (r) => r.why], ["Worth about", (r) => rupees(r.worth), "num"], ["", (r) => write() && html`${button("Add as a lead", "take", { origin: r.origin })} ${button("Not now", "drop", { origin: r.origin })}`, "do"]],
+      records, { empty: "Nothing to win back right now. Customers who stop ordering, quotes without an answer and old lost deals show up here.", search: records.length > 8 && "Find", export: records.length > 0 && "Leads from your records" }), { note: "People who already know you. These are usually the easiest to win" })}
     ${card("Who could buy this?", html`${ideas?.status === "running" && html`<div class="loading" aria-label="Thinking"></div><p class="muted">AI is thinking of who needs your products. It takes about a minute.</p>`}${ideas?.status === "failed" && html`<div class="error-box" role="alert">${ideas.error}</div>`}
-      ${ideas?.status === "done" ? table([["Kind of business", (k) => html`<b>${k.kind}</b><span class="sub">${k.why}</span>`], ["Would buy", (k) => k.product], ["", (k) => html`<a class="btn sm" href="${map(k.search, ideas.result.where)}" target="_blank" rel="noopener noreferrer">See on the map</a> ${write() && button("Add one", "addKind", { item_id: k.item_id, need: k.why })}`, "do"]], ideas.result.kinds, "Nothing came back. Try another place.") : !ideas && html`<p class="muted">${s.ai.advice || "AI reads the names of your products and suggests kinds of businesses that need them. You open the map, pick real ones and add them."}</p>`}`,
+      ${ideas?.status === "done" ? table([["Kind of business", (k) => html`<b>${k.kind}</b><span class="sub">${k.why}</span>`], ["Would buy", (k) => k.product], ["", (k) => html`<a class="btn sm" href="${map(k.search, ideas.result.where)}" target="_blank" rel="noopener noreferrer">See on the map</a> ${write() && !s.ai.web && button("Search the web", "search", { what: k.product, who_buys: k.kind, where: ideas.result.where })} ${write() && button("Add one", "addKind", { item_id: k.item_id, need: k.why })}`, "do"]], ideas.result.kinds, "Nothing came back. Try another place.") : !ideas && html`<p class="muted">${s.ai.advice || "AI reads the names of your products and suggests kinds of businesses that need them. You open the map, pick real ones and add them."}</p>`}`,
     { note: ideas?.status === "done" ? `Ideas by AI for ${ideas.result.where}, ${date(ideas.created_at)}. They are kinds of businesses, not leads: look on the map and check before you add one` : "", actions: write() && !s.ai.advice && ideas?.status !== "running" && button(ideas ? "Think again" : "Ask AI", "ideas") })}
     ${write() && card("From a file", html`<p class="muted">A list from a fair, or the enquiries you download from a portal, as an Excel or CSV file. The first row needs headings. Rows you already have are left out, and nothing is saved before you have seen the check.</p>`, { actions: html`${button("Sample file", "sample")}${button("Choose file", "file")}` })}
     ${write() && card("One at a time", html`<p class="muted">Someone called, wrote or walked in. ${s.ai.advice ? "" : "Paste their email or chat, or the text of their website, and AI fills in the form for you to check."}</p>`, { actions: html`${!s.ai.advice && button("Paste an enquiry", "paste")}${button("New lead", "create")}` })}`);
@@ -61,9 +67,13 @@ export async function findTab(view) {
         return confirmAction("Add it anyway?", err.message.split(". ")[0], "Add it", async () => open((await view.post(`/found/${id}`, { add: true, anyway: true })).id));
       }
     },
-    search: () => openForm({
+    pick: ({ line }) => {
+      const [, company, city] = NAMED.exec(own.findings[line].text);
+      return create(view, { company_name: company.replace(/\*/g, ""), city, product_name: own.what, source: "found" }, (d) => view.post("/picked", { ...d, job_id: search.id, line }));
+    },
+    search: (known) => openForm({
       title: "Search the web for customers", submit: "Search", note: "Only these words go to the AI provider and the web search. Leave out prices and names of people.",
-      fields: [{ name: "what", label: "What do you sell?", required: true, wide: true, placeholder: "For example: packing tape for cartons" }, { name: "where", label: "Where?", required: true, placeholder: "For example: Pune and Nashik" }, { name: "who_buys", label: "What kind of business buys it?", placeholder: "For example: exporters, courier companies", help: "Leave empty to let the AI think of some" }],
+      fields: [{ name: "what", label: "What do you sell?", required: true, wide: true, placeholder: "For example: packing tape for cartons" }, { name: "where", label: "Where?", required: true, placeholder: "For example: Pune and Nashik" }, { name: "who_buys", label: "What kind of business buys it?", placeholder: "For example: exporters, courier companies", required: true, help: "Without this, the search finds others who sell the same. Not sure? Ask AI under “Who could buy this?” first" }], values: known,
       onSubmit: (d) => view.post("/found", d).then(view.reload),
     }),
     sample: async () => {

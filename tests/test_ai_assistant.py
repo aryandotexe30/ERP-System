@@ -7,15 +7,17 @@ import time
 import unittest
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 from apps.api.app import ERPApplication
 from packages.core.config import AppConfig
 from packages.modules.ai_assistant.assistant import calculate, numbers_in, unknown_figures
 from packages.modules.ai_assistant.google import Google, from_google
-from packages.modules.ai_assistant.provider import Anthropic, ProviderError, cost_of
+from packages.modules.ai_assistant.provider import MODELS, SEARCH_ONLY, Anthropic, ProviderError, cost_of, known
 from packages.modules.ai_assistant.research import read_answer
 from packages.modules.ai_assistant.sealing import seal, unseal
+from packages.modules.ai_assistant.service import Providers
 
 KEY = "sk-ant-api03-stand-in-for-tests"
 BASE = "/api/v1/assistant"
@@ -387,8 +389,22 @@ class TestAssistant(unittest.TestCase):
         row = self.app.db.fetchone("SELECT * FROM ai_usage")
         self.assertEqual((row["tokens_in"], row["tokens_out"], Decimal(row["cost"])), (1000, 300, Decimal("0.00375")))
         self.assertRaisesRegex(ValueError, "GIF", self.ai.ask, self.tid, who, "read", "Read it", "x", files=[("image/gif", b"gif")])
-        self.assertIn("Anthropic key", self.ai.why_not_web(self.tid, who))
-        self.assertRaisesRegex(ValueError, "Anthropic key", self.ai.look_up, self.tid, who, "leads", "Find leads", "Pump dealers")
+
+    def test_google_searches_for_other_modules_and_never_answers_from_memory(self) -> None:
+        found = {"webSearchQueries": ["pumps"], "groundingChunks": [{"web": {"uri": "https://g.example/x", "title": "a.example"}}], "groundingSupports": [{"segment": {"startIndex": 0, "endIndex": 9}, "groundingChunkIndices": [0]}]}
+        memory, looked = gemini({"text": "Made up"}), gemini({"text": "- Aarti it"}, groundingMetadata=found)
+        self.use_google(memory, looked, memory, memory, memory)
+        user = self.app.db.fetchone("SELECT id FROM core_users WHERE email = 'Admin@x.example' OR email = 'admin@x.example'")
+        who = self.ai.actor(self.app.auth.get_user(self.tid, user["id"]))
+        self.assertEqual(self.ai.why_not_web(self.tid, who), "")
+        got = self.ai.look_up(self.tid, who, "leads", "Find leads", "Pump dealers")
+        self.assertEqual(([f["text"] for f in got["findings"]], got["private"]), (["Aarti it"], True))
+        sent, chooser = [], Providers()
+        chooser.by_name = {name: SimpleNamespace(create=lambda key, body, timeout, name=name: sent.append(name)) for name in chooser.by_name}
+        for model in (*MODELS, *SEARCH_ONLY):
+            chooser.create("key", {"model": model})
+        self.assertEqual(sent, [known(m).provider for m in (*MODELS, *SEARCH_ONLY)])
+        self.assertRaisesRegex(ValueError, "without searching", self.ai.look_up, self.tid, who, "leads", "Find leads", "Pump dealers")
 
     def test_google_lookups_keep_its_signatures(self) -> None:
         call = {"functionCall": {"id": "f1", "name": "late_payments", "args": {"search": ""}}, "thoughtSignature": "sig"}
@@ -411,7 +427,9 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual([(f["text"], f["sources"]) for f in got["findings"]], [("Aarti Pumps sells at ₹5,000.", [0]), ("Beta is the largest.", [])])
         self.assertEqual((got["sources"][0]["site"], got["suggestions"], got["private"]), ("aarti.example", ["<b>chips</b>"], True))
         self.assertEqual(sent[-1]["body"]["tools"], [{"googleSearch": {}}])
-        self.assertEqual(self.app.db.fetchone("SELECT searches FROM ai_usage")["searches"], 2)
+        self.assertEqual(self.app.db.fetchone("SELECT searches FROM ai_usage")["searches"], 1)  # billed for the request
+        self.assertEqual((sent[-1]["path"].split("/")[-1], self.app.db.fetchone("SELECT model FROM ai_usage")["model"]), ("gemini-2.5-flash-lite:generateContent", "gemini-2.5-flash-lite"))
+        self.assertEqual(sent[-1]["body"]["generationConfig"]["thinkingConfig"], {"thinkingBudget": 2048})
         self.call("GET", f"/research/{got['id']}", status=404)  # only the person who asked may see Google's results
         self.assertEqual(self.call("GET", "/research")["research"], [])
         self.assertIn("terms", self.call("POST", f"/research/{got['id']}/save", {"record_type": "customer", "record_id": "x"}, who="SalesManager", status=400)["error"])
@@ -474,7 +492,7 @@ class TestProviderConnection(unittest.TestCase):
             self.assertNotIn("stand-in", str(caught.exception))
         self.assertNotIn("/elsewhere", [s[0] for s in seen])
         google = Google(f"http://127.0.0.1:{server.server_port}")
-        for status, error, words in ((400, {"message": "API key not valid"}, "did not accept"), (429, {"message": "free_tier_requests, limit: 0, model"}, "doesn't include this model"), (429, {"message": "quota"}, "no web search"), (404, {}, "Choose another")):
+        for status, error, words in ((400, {"message": "API key not valid"}, "did not accept"), (429, {"message": "free_tier_requests, limit: 0, model"}, "doesn't include this model"), (429, {"message": "quota"}, "daily limits"), (404, {}, "Choose another")):
             answers.append((status, {"error": {**error, "details": KEY}}))
             with self.assertRaisesRegex(ProviderError, words) as caught:
                 google.create("g-key", {"model": "gemini-helium", "max_tokens": 5, "messages": [{"role": "user", "content": "x"}]})

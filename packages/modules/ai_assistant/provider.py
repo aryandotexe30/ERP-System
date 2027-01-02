@@ -37,11 +37,18 @@ MODELS: Dict[str, Model] = {
     "gemini-4-carbon": Model("Gemini 4 Carbon (most careful, needs billing switched on at Google)", Decimal("4"), Decimal("20"), Decimal("0.20"), "google", GOOGLE_SEARCH),
     "gemini-3.5-flash-lite": Model("Gemini 3.5 Flash-Lite (cheapest, for simple work)", Decimal("0.3"), Decimal("2.5"), Decimal("0.03"), "google", GOOGLE_SEARCH),
 }
+# Google's free use includes web search only with this model, so every search with a Google key uses it. It bills a search for the whole request, not for each query.
+SEARCH_MODELS = {"google": "gemini-2.5-flash-lite"}
+SEARCH_ONLY = {"gemini-2.5-flash-lite": Model("Gemini 2.5 Flash-Lite (web search)", Decimal("0.1"), Decimal("0.4"), Decimal("0.01"), "google", Decimal("0.035"))}
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-6", "google": "gemini-helium"}
 
 
+def known(model: str) -> Model:
+    return MODELS.get(model) or SEARCH_ONLY[model]
+
+
 def cost_of(model: str, usage: Dict[str, Any]) -> Decimal:
-    price = MODELS[model]
+    price = known(model)
     count = lambda name: Decimal(int(usage.get(name) or 0))  # noqa: E731
     tokens = ((count("input_tokens") + count("cache_creation_input_tokens") * Decimal("1.25")) * price.price_in
               + count("cache_read_input_tokens") * price.price_cached + count("output_tokens") * price.price_out)
