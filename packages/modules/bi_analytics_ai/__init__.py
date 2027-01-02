@@ -21,14 +21,14 @@ def _register_services(services: Dict[str, Any]) -> None:
 def get_manifest() -> ModuleManifest:
     return ModuleManifest(
         id="bi_analytics_ai",
-        name="BI, Analytics & AI",
+        name="Home and analytics",
         version="1.0.0",
         db_prefix="bi_",
-        description="Executive KPI cockpits, ad-hoc report/pivot builder, OCR parser, forecasting, anomaly detection & ERP copilot",
+        description="Figures at a glance, answers to common questions by keyword, and checks for unusual entries",
         dependencies=["finance", "inventory", "procurement", "sales_crm_pos"],
         permissions=["bi.read", "bi.write", "ai.use"],
         nav_items=[
-            NavItem(id="dashboard", label="Dashboard & AI Copilot", icon="chart", route="#/dashboard", permission="bi.read", group="Overview", order=10),
+            NavItem(id="dashboard", label="Home", icon="chart", route="#/dashboard", permission="finance.read", group="Overview", order=10),
         ],
         migrations=BI_AI_MIGRATIONS,
         register_routes=register_routes,

@@ -106,8 +106,15 @@ def register_routes(router: Router, services: Dict[str, Any]) -> None:
             invoice_id=d.get("invoice_id"), bill_id=d.get("bill_id"),
             payment_mode=d.get("payment_mode", "bank_transfer"),
             payment_date=d.get("payment_date"), reference=d.get("reference", ""),
+            bank_account_code=svc.money_account(req.tenant_id, _cid(req), d.get("payment_mode", ""), d.get("account_code")),
             actor_id=user["id"],
         )
+
+    @router.post("/api/v1/finance/credits/use", permission="finance.write", tags=["Finance"])
+    def use_credit(req: Request) -> Any:
+        d = req.json_dict()
+        amount = float(d["amount"]) if d.get("amount") not in (None, "") else None
+        return svc.use_credit(req.tenant_id, _cid(req), d["note_id"], d["target_id"], amount, req.require_user()["id"])
 
     @router.get("/api/v1/finance/payments", permission="finance.read", tags=["Finance"])
     def list_payments(req: Request) -> Any:

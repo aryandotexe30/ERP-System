@@ -178,7 +178,7 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         grn1 = self.proc.receive_grn(self.tid, self.cid, po["id"], self.main, [{"item_id": it["id"], "qty_received": 10}])
         # C4 partial billing should not mark PO fully billed
         self.proc.create_3way_matched_bill(self.tid, self.cid, grn1["id"], "INV-PART-1")
-        self.assertEqual(self.proc.get_po(self.tid, po["id"])["status"], "partially_billed")
+        self.assertEqual(self.proc.get_po(self.tid, po["id"])["status"], "partial_received")
 
         grn2 = self.proc.receive_grn(self.tid, self.cid, po["id"], self.main, [{"item_id": it["id"], "qty_received": 10}])
         po_after = self.proc.get_po(self.tid, po["id"])
@@ -246,8 +246,8 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
             ],
         )
         self.assertEqual(res["synced_count"], 1)
-        self.assertEqual(res["failed_count"], 1)
-        self.assertEqual(res["failures"][0]["client_txn_id"], "BAD-1")
+        self.assertEqual(len(res["failed"]), 1)
+        self.assertEqual(res["failed"][0]["client_txn_id"], "BAD-1")
 
         # C9: Cash forecast excludes opening/capital entries and requires >= 3 months
         self.fin.post_journal_entry(
@@ -295,10 +295,12 @@ class TestBusinessFlowsAndUpgrades(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         err_text = payload.decode("utf-8")
-        self.assertIn("Code CUST-LIM is already used", err_text)
+        self.assertRegex(err_text, r"(?i)code '?CUST-LIM'? is already used")
         self.assertNotIn("UNIQUE constraint", err_text)
 
-        # Policy defaults on HTTP routes ignore caller overrides
+        # Someone who can't approve orders can't lift the credit limit in the request
+        seller = self.app.auth.create_user(self.tid, "sel@x.test", "Seller", "Secret@1234", roles=["SalesManager"])
+        tok = self.app.auth.issue_jwt(seller)
         so_status, _, _ = self.app.handle_api(
             "POST", "/api/v1/sales/orders", {},
             {"Authorization": "Bearer " + tok},

@@ -12,7 +12,7 @@ from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
 from packages.core.tenancy import TenancyService
-from packages.core.utils import money_float, new_id, round_money, to_decimal, today_iso, utc_now_iso
+from packages.core.utils import money_float, new_id, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
 DEFAULT_COA = [
     ("1000", "Cash on Hand", "asset"),
@@ -300,7 +300,7 @@ class FinanceService(FinanceContract):
         self.ensure_default_coa(tenant_id, company_id)
         idate = issue_date or today_iso()
         ddate = due_date or (dt.date.fromisoformat(idate) + dt.timedelta(days=30)).isoformat()
-        c_state = company_state or "27"
+        c_state = company_state or str((self.tenancy.get_company(tenant_id, company_id) or {}).get("state_code") or "27")
         pos = place_of_supply or c_state
         inter_state = c_state != pos
 
@@ -327,7 +327,7 @@ class FinanceService(FinanceContract):
                     "description": ln.get("description", "Line Item"),
                     "hsn_sac": ln.get("hsn_sac", ""),
                     "qty": str(qty),
-                    "unit_price": str(round_money(price)),
+                    "unit_price": str(round_qty(price)),
                     "discount_amount": str(round_money(discount)),
                     "tax_rate": str(round_money(tax_rate)),
                     "tax_amount": str(tax_amt),
@@ -347,7 +347,7 @@ class FinanceService(FinanceContract):
         grand_total = subtotal + tax_total
 
         inv_id = new_id("inv")
-        prefix = "CN" if invoice_type == "credit_note" else "INV"
+        prefix = {"credit_note": "CN", "opening_balance": "OB"}.get(invoice_type, "INV")
         irn: Optional[str] = None
         irn_status = "pending_irp" if invoice_type in ("tax_invoice", "credit_note", "debit_note") else "not_applicable"
         now = utc_now_iso()
@@ -517,12 +517,12 @@ class FinanceService(FinanceContract):
     def list_ar_invoices(self, tenant_id: str, company_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
         if status:
             rows = self.db.fetchall(
-                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? AND status = ? ORDER BY created_at DESC",
+                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? AND status = ? ORDER BY issue_date DESC, created_at DESC",
                 (tenant_id, company_id, status),
             )
         else:
             rows = self.db.fetchall(
-                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC",
+                "SELECT * FROM fin_ar_invoices WHERE tenant_id = ? AND company_id = ? ORDER BY issue_date DESC, created_at DESC",
                 (tenant_id, company_id),
             )
         for r in rows:
@@ -577,6 +577,7 @@ class FinanceService(FinanceContract):
         tds_rate: float = 0.0,
         auto_post: bool = True,
         bill_type: str = "bill",
+        cost_center_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         self.ensure_default_coa(tenant_id, company_id)
         bdate = bill_date or today_iso()
@@ -619,7 +620,7 @@ class FinanceService(FinanceContract):
         bill_id = new_id("bill")
         now = utc_now_iso()
         is_dn = bill_type == "debit_note"
-        prefix = "DN" if is_dn else "BILL"
+        prefix = {"debit_note": "DN", "opening_balance": "OBB"}.get(bill_type, "BILL")
 
         with self.db.transaction(tenant_id):
             bill_no = self.custom_fields.next_number(tenant_id, company_id, prefix)
@@ -647,7 +648,7 @@ class FinanceService(FinanceContract):
             if auto_post and (subtotal + tax_total) > 0:
                 j_lines: List[Dict[str, Any]] = []
                 for acode, amt in debit_buckets.items():
-                    j_lines.append({"account_code": acode, "debit": 0 if is_dn else float(amt), "credit": float(amt) if is_dn else 0})
+                    j_lines.append({"account_code": acode, "debit": 0 if is_dn else float(amt), "credit": float(amt) if is_dn else 0, "cost_center_id": cost_center_id})
                 if tax_total > 0:
                     j_lines.append({"account_code": "1300", "debit": 0 if is_dn else float(tax_total), "credit": float(tax_total) if is_dn else 0})
                 if tds_amt > 0:
@@ -675,7 +676,7 @@ class FinanceService(FinanceContract):
 
     def list_ap_bills(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall(
-            "SELECT * FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC",
+            "SELECT * FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? ORDER BY bill_date DESC, created_at DESC",
             (tenant_id, company_id),
         )
         for r in rows:
@@ -767,6 +768,46 @@ class FinanceService(FinanceContract):
             assert pay is not None
         self.events.publish(events_schema.FINANCE_PAYMENT_RECORDED, pay, tenant_id=tenant_id)
         return pay
+
+    def money_account(self, tenant_id: str, company_id: str, mode: str, chosen: Optional[str] = None) -> str:
+        """The cash or bank account a payment goes through. Cash goes to cash in hand, everything else to the main bank account, unless one is chosen."""
+        if not chosen:
+            return "1000" if mode == "cash" else "1010"
+        banks = self.db.fetchall("SELECT gl_account_code FROM fin_bank_accounts WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))
+        if chosen not in {"1000", "1010", *(b["gl_account_code"] for b in banks)}:
+            raise ValueError("Choose a cash or bank account")
+        return str(chosen)
+
+    def use_credit(self, tenant_id: str, company_id: str, note_id: str, target_id: str, amount: Optional[float] = None, actor_id: str = "system") -> Dict[str, Any]:
+        """Set a credit note against an invoice of the same customer, or a debit note against a bill of the same supplier.
+
+        No journal is needed: the note already came off the customer's or supplier's balance when it was made.
+        """
+        for table, party, kind, note_type, name in (("fin_ar_invoices", "customer_id", "invoice_type", "credit_note", "invoice"), ("fin_ap_bills", "vendor_id", "bill_type", "debit_note", "bill")):
+            query = f"SELECT * FROM {table} WHERE tenant_id = ? AND company_id = ? AND id = ?"
+            with self.db.transaction(tenant_id):
+                note = self.db.fetchone(query, (tenant_id, company_id, note_id))
+                if not note or note[kind] != note_type:
+                    continue
+                target = self.db.fetchone(query, (tenant_id, company_id, target_id))
+                if not target or target[party] != note[party] or target[kind] in (note_type, "proforma"):
+                    raise ValueError(f"Choose an {name} of the same customer" if name == "invoice" else "Choose a bill of the same supplier")
+                free = round_money(to_decimal(note["grand_total"]) - to_decimal(note["paid_amount"]))
+                due = round_money(to_decimal(target["grand_total"]) - to_decimal(target["paid_amount"]))
+                used = min(free, due) if amount is None else round_money(amount)
+                if used <= 0:
+                    raise ValueError("There is nothing left to set off")
+                if used > free or used > due:
+                    raise ValueError(f"Only {money_float(min(free, due)):.2f} can be set off")
+                for row in (note, target):
+                    settled = round_money(to_decimal(row["paid_amount"]) + used)
+                    self.db.execute(
+                        f"UPDATE {table} SET paid_amount = ?, status = ? WHERE tenant_id = ? AND id = ?",
+                        (str(settled), "paid" if settled >= round_money(row["grand_total"]) else "partial", tenant_id, row["id"]),
+                    )
+                self.audit.log(tenant_id, actor_id, "finance.credit_used", table, target_id, new_values={"note": note_id, "amount": money_float(used)})
+            return {"note_id": note_id, "target_id": target_id, "amount": money_float(used), "left_on_note": money_float(free - used), "still_due": money_float(due - used)}
+        raise KeyError("Credit note not found")
 
     def record_expense(
         self,
@@ -938,6 +979,11 @@ class FinanceService(FinanceContract):
         book = cost - accum
         if book <= salvage:
             raise ValueError("Asset is already fully depreciated")
+        # The charge below is for a whole year, so one asset can take it only once in a financial year (1 April to 31 March).
+        pdate = period_date or today_iso()
+        year = int(pdate[:4]) - (pdate[5:7] < "04")
+        if self.db.fetchone("SELECT id FROM fin_depreciation_entries WHERE tenant_id = ? AND asset_id = ? AND period_date >= ? AND period_date <= ?", (tenant_id, asset_id, f"{year}-04-01", f"{year + 1}-03-31")):
+            raise ValueError("Depreciation for this year is in the books already")
 
         if asset["depreciation_method"] == "WDV":
             dep = round_money(book * to_decimal(asset["wdv_rate_pct"]) / Decimal("100"))
@@ -946,7 +992,6 @@ class FinanceService(FinanceContract):
         if book - dep < salvage:
             dep = round_money(book - salvage)
 
-        pdate = period_date or today_iso()
         with self.db.transaction(tenant_id):
             jrn = self.post_journal_entry(
                 tenant_id, company_id,
@@ -1018,7 +1063,7 @@ class FinanceService(FinanceContract):
         out_igst = Decimal("0")
         out_taxable = Decimal("0")
         for r in ar:
-            if r["invoice_type"] == "proforma":
+            if r["invoice_type"] in ("proforma", "opening_balance"):
                 continue
             sign = Decimal("-1") if r["invoice_type"] == "credit_note" else Decimal("1")
             out_taxable += sign * to_decimal(r["subtotal"])
@@ -1030,6 +1075,8 @@ class FinanceService(FinanceContract):
         in_taxable = Decimal("0")
         tds_total = Decimal("0")
         for b in ap:
+            if b.get("bill_type") == "opening_balance":
+                continue
             sign = Decimal("-1") if b.get("bill_type") == "debit_note" else Decimal("1")
             in_tax += sign * to_decimal(b["tax_total"])
             in_taxable += sign * to_decimal(b["subtotal"])

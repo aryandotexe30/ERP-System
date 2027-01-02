@@ -12,5 +12,5 @@ if command -v docker >/dev/null 2>&1; then
 else
   echo "Starting standalone Python On-Premise instance..."
   python3 erp_cli.py seed-demo --db "$INSTALL_DIR/erp.db"
-  exec python3 erp_cli.py serve --db "$INSTALL_DIR/erp.db" --host 0.0.0.0 --port 8080 --mode onprem
+  exec python3 erp_cli.py serve --db "$INSTALL_DIR/erp.db" --port 8080 --https-port 8443 --mode onprem
 fi

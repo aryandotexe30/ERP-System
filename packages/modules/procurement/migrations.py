@@ -172,4 +172,47 @@ PROCUREMENT_MIGRATIONS: List[Tuple[str, str]] = [
         ALTER TABLE proc_grn_lines ADD COLUMN po_line_id TEXT;
         """,
     ),
+    (
+        "proc_100_vendor_address",
+        """
+        ALTER TABLE proc_vendors ADD COLUMN address TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_vendors ADD COLUMN state_code TEXT NOT NULL DEFAULT '';
+        """,
+    ),
+    (
+        "proc_102_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_proc_po_lines_po_id ON proc_po_lines (tenant_id, po_id);
+        CREATE INDEX IF NOT EXISTS idx_proc_grn_lines_grn_id ON proc_grn_lines (tenant_id, grn_id);
+        """,
+    ),
+    (
+        "proc_103_purchase_requests",
+        """
+        ALTER TABLE proc_requisitions ADD COLUMN note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_requisitions ADD COLUMN needed_by TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN approval_request_id TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decided_by TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decided_at TEXT;
+        ALTER TABLE proc_requisitions ADD COLUMN decision_note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE proc_rfqs ADD COLUMN requisition_id TEXT;
+        ALTER TABLE proc_purchase_orders ADD COLUMN rfq_id TEXT;
+        CREATE INDEX IF NOT EXISTS idx_proc_po_lines_requisition_id ON proc_po_lines (tenant_id, requisition_id);
+        """,
+    ),
+    (
+        "proc_104_advances_and_call_offs",
+        """
+        ALTER TABLE proc_vendors ADD COLUMN advance_pct TEXT NOT NULL DEFAULT '0';
+        CREATE TABLE IF NOT EXISTS proc_po_calls (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            po_id TEXT NOT NULL,
+            po_line_id TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            qty TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_proc_po_calls_po_id ON proc_po_calls (tenant_id, po_id);
+        """,
+    ),
 ]

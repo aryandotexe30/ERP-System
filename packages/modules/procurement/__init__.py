@@ -17,6 +17,7 @@ def _register_services(services: Dict[str, Any]) -> None:
         approvals=services["approvals"],
         finance=services["finance"],
         inventory=services["inventory"],
+        auth=services["auth"],
     )
 
 

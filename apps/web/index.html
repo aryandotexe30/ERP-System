@@ -2,72 +2,211 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MSME ERP — Dual-Deployment Enterprise Suite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>TarasAI · MSME ERP</title>
+  <meta name="theme-color" content="#191e49">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/anek-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/js/theme.js"></script>
 </head>
 <body>
-  <div id="login-screen" class="login-wrapper">
-    <div class="login-card">
-      <div class="brand-row">
-        <div class="brand-mark">E</div>
-        <div>
-          <h1>MSME ERP</h1>
-          <p class="muted">Unified Cloud SaaS &amp; On-Premise Suite</p>
+  <div id="landing" class="landing hidden">
+    <header class="land-bar">
+      <div class="brand"><img src="/logo.svg" alt="" width="34" height="34">TarasAI</div>
+      <nav aria-label="On this page">
+        <button type="button" data-scroll="what-it-does">What it does</button>
+        <button type="button" data-scroll="industries">Industries</button>
+        <button type="button" data-scroll="your-data">Your data</button>
+      </nav>
+      <a class="btn btn-primary" href="#sign-in">Sign in</a>
+    </header>
+    <main>
+      <section class="land-hero">
+        <img src="/img/factory.jpg" alt="Finished machined parts on a trolley in a factory" width="1600" height="1064" loading="lazy">
+        <div class="land-panel">
+          <h1>Run your factory and your accounts from one place.</h1>
+          <p>TarasAI follows each order through materials, machines, delivery, GST invoice and payment. Made for India's small and medium businesses.</p>
+          <div class="land-go">
+            <a class="btn" href="#sign-in">Sign in</a>
+            <button type="button" class="btn" data-scroll="what-it-does">See what it does</button>
+          </div>
         </div>
+      </section>
+      <section class="land-part land-split" id="what-it-does">
+        <div>
+          <h2>One order, followed from start to finish</h2>
+          <p>Type something once and every department sees it. Nobody copies figures from one register to another.</p>
+          <p>The same app also covers quality checks, machine maintenance, people and payroll, projects, vehicles, documents and new customer leads.</p>
+        </div>
+        <ol class="land-steps">
+          <li><h3>Orders</h3><p>Read a customer's purchase order, check the price, and agree a delivery date you can keep.</p></li>
+          <li><h3>Materials</h3><p>See what is in stock, what will run short, and what to buy from which supplier.</p></li>
+          <li><h3>Production</h3><p>Plan the machines, then record what was made and what was used at each step.</p></li>
+          <li><h3>Delivery and billing</h3><p>Make the GST invoice from the order, with a UPI code the customer can scan.</p></li>
+          <li><h3>Payments</h3><p>Know who owes you, how late they are, and who to remind first.</p></li>
+          <li><h3>Accounts</h3><p>Books, GST returns and profit by item, kept up to date from the same entries.</p></li>
+        </ol>
+      </section>
+      <section class="land-part" id="industries">
+        <h2>For businesses that make, store and sell things</h2>
+        <ul class="land-tiles">
+          <li><img src="/img/engineering.jpg" alt="A milling machine cutting a metal block" width="800" height="534" loading="lazy"><h3>Engineering and machined parts</h3></li>
+          <li><img src="/img/food.jpg" alt="Bottles on a filling line" width="800" height="534" loading="lazy"><h3>Food and drinks</h3></li>
+          <li><img src="/img/printing.jpg" alt="An offset printing press" width="800" height="534" loading="lazy"><h3>Printing and packaging</h3></li>
+          <li><img src="/img/furniture.jpg" alt="People working at a long bench in a wood workshop" width="800" height="534" loading="lazy"><h3>Furniture and woodwork</h3></li>
+          <li><img src="/img/machinery.jpg" alt="Industrial pumps and motors" width="800" height="534" loading="lazy"><h3>Pumps, motors and machinery</h3></li>
+          <li><img src="/img/garments.jpg" alt="Sewing machines in a garment workshop" width="800" height="534" loading="lazy"><h3>Garments and textiles</h3></li>
+        </ul>
+        <p class="muted">Traders and shops can use the stock, billing counter and accounts without the factory screens.</p>
+      </section>
+      <section class="land-data" id="your-data">
+        <div class="land-part land-split">
+          <h2>Your records stay in your hands</h2>
+          <ul>
+            <li><h3>On your own computer</h3><p>TarasAI can run on a computer in your office. Daily work carries on when the internet is down.</p></li>
+            <li><h3>Each person sees their own work</h3><p>You choose who can open accounts, salaries, stock or the shop floor.</p></li>
+            <li><h3>AI only if you switch it on</h3><p>The AI helpers stay off until an admin turns them on.</p></li>
+          </ul>
+        </div>
+      </section>
+      <section class="land-part land-end">
+        <h2>Already have a sign-in?</h2>
+        <a class="btn btn-primary" href="#sign-in">Sign in to TarasAI</a>
+      </section>
+    </main>
+    <footer class="land-foot">
+      <div class="brand"><img src="/logo.svg" alt="" width="28" height="28">TarasAI</div>
+      <details>
+        <summary>Photo credits</summary>
+        <p>The photos show workplaces in general, not TarasAI customers. Each is used under <a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>. We resized and cropped them, and removed names and logos from some.</p>
+        <ul>
+          <li><a href="https://www.flickr.com/photos/fotois/5143559368" target="_blank" rel="noopener">Machined parts</a> by 246-You</li>
+          <li><a href="https://www.flickr.com/photos/jamesoneil/15778592051" target="_blank" rel="noopener">Milling machine</a> by OKFoundryCompany</li>
+          <li><a href="https://www.flickr.com/photos/pixel_addict/560752974" target="_blank" rel="noopener">Filling line</a> by Pixel Addict</li>
+          <li><a href="https://www.flickr.com/photos/kitmondo/16393720548" target="_blank" rel="noopener">Printing press</a> by Kitmondo Marketplace</li>
+          <li><a href="https://www.flickr.com/photos/imo-un/16082787548" target="_blank" rel="noopener">Wood workshop</a> by International Maritime Organization</li>
+          <li><a href="https://www.flickr.com/photos/atelier_flir/3203378935" target="_blank" rel="noopener">Pumps</a> by Timothy Brown</li>
+          <li><a href="https://www.flickr.com/photos/jeffocampo/7536661024" target="_blank" rel="noopener">Garment workshop</a> by Jeffrey Ocampo</li>
+        </ul>
+      </details>
+    </footer>
+  </div>
+
+  <div id="login-screen" class="login-wrapper hidden">
+    <div class="login-art">
+      <a class="brand" href="#" title="Back to the first page"><img src="/logo.svg" alt="" width="36" height="36">TarasAI</a>
+      <div>
+        <h1>Know where your business stands today.</h1>
+        <p>Sales, stock, purchases, accounts and the shop floor, in one place.</p>
       </div>
-      <form id="login-form">
-        <label>Tenant ID (SaaS mode)
-          <input type="text" id="login-tenant" value="default" placeholder="default">
-        </label>
-        <label>Email
-          <input type="email" id="login-email" value="admin@msme-erp.local" required>
-        </label>
-        <label>Password
-          <input type="password" id="login-password" value="Admin@1234" required>
-        </label>
-        <div id="login-error" class="error-box hidden"></div>
-        <button type="submit" class="btn btn-primary w-full">Sign In</button>
-      </form>
-      <p class="muted small mt-12">Demo admin: <code>admin@msme-erp.local</code> / <code>Admin@1234</code></p>
+      <p>Made for India's small and medium businesses.</p>
     </div>
+    <main class="login-side">
+      <div class="login-card hidden" id="password-card">
+        <h2>Choose your own password</h2>
+        <p class="muted mb-12">You signed in with a starting password. Set one that only you know. You'll use it from now on.</p>
+        <form id="password-form">
+          <label>New password
+            <input type="password" id="password-new" autocomplete="new-password" minlength="8" required aria-describedby="password-help">
+            <span class="help" id="password-help">At least 8 characters</span>
+          </label>
+          <label>Type it again
+            <input type="password" id="password-again" autocomplete="new-password" minlength="8" required>
+          </label>
+          <label class="check"><input type="checkbox" id="password-show">Show what I type</label>
+          <div id="password-error" class="error-box hidden" role="alert"></div>
+          <button type="submit" class="btn btn-primary w-full">Save and open TarasAI</button>
+        </form>
+      </div>
+      <div class="login-card hidden" id="setup-card">
+        <h2>Set up your company</h2>
+        <p class="muted mb-12">Takes a minute. You can add your address, logo and bank account later.</p>
+        <form id="setup-form">
+          <label>Business name
+            <input name="company_name" autocomplete="organization" required>
+          </label>
+          <label>GSTIN, if you have one
+            <input name="gstin" autocomplete="off" placeholder="27AAACS5678G1Z9" maxlength="15">
+          </label>
+          <label>State
+            <select name="state_code" required></select>
+          </label>
+          <label>Your name
+            <input name="full_name" autocomplete="name" required>
+          </label>
+          <label>Your email
+            <input type="email" name="email" autocomplete="username" required aria-describedby="setup-email-help">
+            <span class="help" id="setup-email-help">You sign in with this</span>
+          </label>
+          <label>Password
+            <input type="password" name="password" autocomplete="new-password" minlength="8" required aria-describedby="setup-password-help">
+            <span class="help" id="setup-password-help">At least 8 characters</span>
+          </label>
+          <label class="check"><input type="checkbox" id="setup-show">Show what I type</label>
+          <div id="setup-error" class="error-box hidden" role="alert"></div>
+          <button type="submit" class="btn btn-primary w-full">Create my company</button>
+        </form>
+      </div>
+      <div class="login-card" id="sign-in-card">
+        <h2 tabindex="-1">Sign in</h2>
+        <button type="button" class="btn w-full google-btn" id="google-btn" disabled>
+          <svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+          <span>Sign in with Google</span>
+        </button>
+        <p class="muted small center hidden" id="google-note">Not set up yet. An admin can turn it on in Settings.</p>
+        <div class="or"><span>or use your password</span></div>
+        <div id="login-error" class="error-box hidden" role="alert"></div>
+        <form id="login-form">
+          <label>Email
+            <input type="email" id="login-email" autocomplete="username" required>
+          </label>
+          <label>Password
+            <input type="password" id="login-password" autocomplete="current-password" required>
+          </label>
+          <label class="check"><input type="checkbox" id="login-show">Show what I type</label>
+          <details id="login-tenant-box">
+            <summary>Signing in to a cloud account?</summary>
+            <label>Company ID
+              <input type="text" id="login-tenant" value="default">
+            </label>
+          </details>
+          <button type="submit" class="btn btn-primary w-full">Sign in</button>
+        </form>
+        <p class="muted small mt-16" id="login-privacy"></p>
+        <p class="muted small mt-16 hidden" id="demo-note">Trying the sample company? <button type="button" class="link" id="demo-fill">Fill in the demo sign-in</button></p>
+      </div>
+    </main>
   </div>
 
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <div class="brand-mark sm">E</div>
-        <div>
-          <div class="brand-name">MSME ERP</div>
-          <span id="mode-badge" class="badge badge-info">ON-PREMISE</span>
-        </div>
-      </div>
-      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header brand"><img src="/logo.svg" alt="" width="32" height="32">TarasAI</div>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main"></nav>
       <div class="sidebar-footer">
-        <div id="user-info" class="small muted"></div>
-        <div class="row gap-6 mt-8">
-          <button id="theme-toggle" class="btn btn-ghost sm">Theme</button>
-          <button id="logout-btn" class="btn btn-ghost sm">Logout</button>
-        </div>
+        <button id="user-info" class="who link" title="Change your password"></button>
+        <button id="theme-toggle" class="btn btn-ghost btn-icon"></button>
+        <button id="logout-btn" class="btn btn-ghost btn-icon" aria-label="Sign out" title="Sign out"></button>
       </div>
     </aside>
 
     <main class="main-area">
       <header class="topbar">
-        <div>
-          <h2 id="page-title">Dashboard &amp; AI Copilot</h2>
-          <div id="company-subtitle" class="muted small"></div>
-        </div>
-        <div class="row gap-8">
-          <span id="offline-queue-pill" class="badge badge-warn hidden">0 POS Queued Offline</span>
-          <span id="books-status-pill" class="badge badge-ok">Books Balanced</span>
+        <button id="menu-btn" class="btn btn-ghost btn-icon menu-btn" aria-label="Open the menu" aria-controls="sidebar"></button>
+        <div class="topbar-title"><h2 id="page-title"></h2></div>
+        <button id="offline-queue-pill" class="btn sm hidden"></button>
+        <button id="find-btn" class="find" aria-label="Find anything"></button>
+        <div class="menu" id="new-menu">
+          <button id="new-btn" class="btn btn-primary" aria-haspopup="true" aria-expanded="false"></button>
+          <div class="menu-list hidden" id="new-list"></div>
         </div>
       </header>
       <section id="view-root" class="view-root"></section>
     </main>
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Shortcuts"></nav>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="/js/app.js"></script>
 </body>
 </html>

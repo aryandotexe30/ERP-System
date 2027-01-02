@@ -270,4 +270,17 @@ INVENTORY_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
         """,
     ),
     ("inv_003_backfill_layers_and_seq", _migrate_inv_003_backfill_layers_and_seq),
+    (
+        "inv_100_can_be_sold",
+        """
+        ALTER TABLE inv_items ADD COLUMN can_be_sold INTEGER NOT NULL DEFAULT 1;
+        """,
+    ),
+    (
+        "inv_101_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_inv_stock_ledger_item_id ON inv_stock_ledger (tenant_id, item_id, warehouse_id);
+        CREATE INDEX IF NOT EXISTS idx_inv_reservations_item_id ON inv_reservations (tenant_id, item_id, status);
+        """,
+    ),
 ]

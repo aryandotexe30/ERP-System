@@ -114,3 +114,14 @@ When a user clicks your sidebar `NavItem`, the Web SPA dynamically imports `/mod
 python3 -m unittest discover -s tests -v
 ```
 Add your tests in `tests/test_<module_name>.py` so they run cleanly alongside the core test suites.
+
+## 9. Using AI from a module
+`services.get("ai")` is the company's own AI account (`packages/modules/ai_assistant`). It may be missing or switched off, so a module must work without it.
+```python
+ai = services.get("ai")
+who = ai.actor(user)                      # user from req.require_user()
+reason = ai.why_not(tenant_id, who)       # "" when ready, otherwise words to show
+data = ai.ask(tenant_id, who, "read_po", INSTRUCTIONS, material_text,
+              files=[("application/pdf", pdf_bytes)], schema=JSON_SCHEMA)
+```
+It returns a dict that follows `schema` (each object needs `additionalProperties: false` and `required`), or text without one. It can take minutes: call it in a background thread, never inside `db.transaction`. Treat the answer as a proposal: check every value against the database and let a person approve. Never send salaries or personal details of staff. The company chooses Anthropic or Google; the call is the same. GIF pictures work only with Anthropic. To search the public web, use `ai.why_not_web(tenant_id, who)` and `ai.look_up(tenant_id, who, "find_leads", TASK, question)`, which returns findings with their pages and works only with Anthropic, because of Google's terms. In tests, replace `services["ai"].provider` (see `tests/test_ai_assistant.py`).

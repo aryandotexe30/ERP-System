@@ -12,6 +12,7 @@ from packages.core.audit import AuditService
 from packages.core.custom_fields import CustomFieldService
 from packages.core.db.base import DatabaseAdapter
 from packages.core.events import EventBus
+from packages.core.record_updates import ensure_unique, flag, required_text, text, update_record
 from packages.core.utils import cost_float, money_float, new_id, qty_float, round_cost, round_money, round_qty, to_decimal, utc_now_iso
 
 DEFAULT_UOMS = [
@@ -104,17 +105,19 @@ class InventoryService(InventoryContract):
         track_serial: bool = False,
         item_type: str = "stock",
         lead_time_days: int = 7,
+        can_be_sold: bool = True,
     ) -> Dict[str, Any]:
         iid = new_id("itm")
+        ensure_unique(self.db, "inv_items", "Item", tenant_id, company_id, "sku", sku.upper().strip())
         self.db.execute(
             "INSERT INTO inv_items (id, tenant_id, company_id, sku, name, category, item_type, uom, hsn_sac, barcode, "
             "tax_rate, standard_cost, selling_price, valuation_method, reorder_level, safety_stock, lead_time_days, "
-            "track_batch, track_serial, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "track_batch, track_serial, can_be_sold, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 iid, tenant_id, company_id, sku.upper().strip(), name.strip(), category, item_type, uom.upper(),
                 hsn_sac, barcode or sku.upper().strip(), str(round_money(tax_rate)),
                 str(round_cost(standard_cost)), str(round_money(selling_price)), valuation_method,
-                reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0,
+                reorder_level, safety_stock, lead_time_days, 1 if track_batch else 0, 1 if track_serial else 0, 1 if can_be_sold else 0,
                 utc_now_iso(),
             ),
         )
@@ -122,20 +125,47 @@ class InventoryService(InventoryContract):
         assert item is not None
         return item
 
+    def update_item(self, tenant_id: str, company_id: str, item_id: str, changes: Dict[str, Any], actor_id: str = "system") -> Dict[str, Any]:
+        def method(value: Any) -> str:
+            if value not in ("weighted_avg", "FIFO", "LIFO", "standard"):
+                raise ValueError(f"Unknown valuation method '{value}'")
+            return str(value)
+
+        fields = {
+            "sku": lambda v: required_text("Item code")(v).upper(),
+            "name": required_text("Name"),
+            "uom": lambda v: required_text("Unit")(v).upper(),
+            "valuation_method": method,
+            "standard_cost": lambda v: str(round_cost(v)),
+            **{f: lambda v: str(round_money(v)) for f in ("tax_rate", "selling_price")},
+            **{f: text for f in ("category", "hsn_sac", "barcode")},
+            **{f: float for f in ("reorder_level", "safety_stock")},
+            "lead_time_days": int,
+            **{f: flag for f in ("track_batch", "track_serial", "is_active", "can_be_sold")},
+        }
+        with self.db.transaction(tenant_id):
+            old = self.db.fetchone("SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? AND id = ?", (tenant_id, company_id, item_id))
+            fixed = {"uom": "unit", "valuation_method": "valuation method", "track_batch": "batch tracking", "track_serial": "serial tracking"}
+            changed = [label for f, label in fixed.items() if old and f in changes and str(fields[f](changes[f])) != str(old[f])]
+            if changed and self.db.fetchone("SELECT id FROM inv_stock_ledger WHERE tenant_id = ? AND item_id = ? LIMIT 1", (tenant_id, item_id)):
+                raise ValueError(f"The {' and '.join(changed)} can't change once the item has stock movements. Make a new item instead")
+            return update_record(self.db, self.audit, "inv_items", "Item", tenant_id, company_id, item_id, changes, fields, actor_id, unique="sku")
+
     def get_item(self, tenant_id: str, item_id: str) -> Optional[Dict[str, Any]]:
         return self.db.fetchone(
             "SELECT * FROM inv_items WHERE tenant_id = ? AND (id = ? OR sku = ? OR barcode = ?)",
             (tenant_id, item_id, item_id.upper(), item_id),
         )
 
-    def list_items(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
+    def list_items(self, tenant_id: str, company_id: str, warehouse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Every item with its stock, in one warehouse when ``warehouse_id`` is given."""
         items = self.db.fetchall(
             "SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? ORDER BY sku ASC",
             (tenant_id, company_id),
         )
         for it in items:
-            total_bal = self.get_stock_balance(tenant_id, company_id, it["id"], include_quarantine=True)
-            atp_bal = self.get_stock_balance(tenant_id, company_id, it["id"], include_quarantine=False)
+            total_bal = self.get_stock_balance(tenant_id, company_id, it["id"], warehouse_id, include_quarantine=True)
+            atp_bal = self.get_stock_balance(tenant_id, company_id, it["id"], warehouse_id)
             it["on_hand"] = total_bal["on_hand"]
             it["reserved"] = atp_bal["reserved"]
             it["available"] = atp_bal["available"]
@@ -267,6 +297,22 @@ class InventoryService(InventoryContract):
             cost_acc += remaining * to_decimal(inbounds[-1]["unit_cost"])
         return round_cost(cost_acc / issue_qty)
 
+    def _shortage(self, tenant_id: str, item: Dict[str, Any], warehouse_id: str, there: Any, needed: Any, balance: Optional[Dict[str, Any]] = None) -> str:
+        """Say what is missing and where, in words a storekeeper can act on."""
+        def amount(value: Any) -> str:
+            return f"{round_qty(value).normalize():f}"
+
+        row = self.db.fetchone("SELECT name FROM inv_warehouses WHERE tenant_id = ? AND id = ?", (tenant_id, warehouse_id))
+        place = row["name"] if row else "this warehouse"
+        held = []
+        if balance and balance["reserved"]:
+            held.append(f"{amount(balance['reserved'])} set aside for orders")
+        if balance and balance["quarantined"]:
+            held.append(f"{amount(balance['quarantined'])} on quality hold")
+        reason = f" ({', '.join(held)})" if held else ""
+        free = " free" if held else ""
+        return f"Only {amount(there)} {item['uom']} of {item['name']}{free} in {place}{reason}, {amount(needed)} needed"
+
     def record_stock_movement(
         self,
         tenant_id: str,
@@ -337,12 +383,9 @@ class InventoryService(InventoryContract):
             on_hand = to_decimal(cur_bal["on_hand"])
             available = to_decimal(avail_bal["available"])
             if qty < 0 and (on_hand + qty) < 0:
-                raise ValueError(f"Insufficient stock for {item['sku']} in warehouse {warehouse_id}: on_hand={on_hand}, requested={abs(qty)}")
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, on_hand, abs(qty)))
             if qty < 0 and movement_type in ("sale", "issue") and (available + qty) < 0:
-                raise ValueError(
-                    f"Insufficient available (ATP) stock for {item['sku']} in warehouse {warehouse_id}: "
-                    f"available={available}, reserved={avail_bal['reserved']}, quarantined={avail_bal['quarantined']}, requested={abs(qty)}"
-                )
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, available, abs(qty), avail_bal))
 
             method = item.get("valuation_method", "weighted_avg")
             if unit_cost is not None:
@@ -535,7 +578,7 @@ class InventoryService(InventoryContract):
         landed_cost_id: str,
         actor_id: str = "system",
     ) -> Dict[str, Any]:
-        """Add allocated landed cost into stock ledger value and GRN layer unit cost."""
+        """Add landed cost to the goods of this receipt still in stock. The returned total_value is what was added; the rest belongs to goods already sold."""
         alloc = round_money(allocated_cost)
         q_rcv = to_decimal(qty_received)
         if alloc <= 0 or q_rcv <= 0:
@@ -559,6 +602,15 @@ class InventoryService(InventoryContract):
                     (str(new_ucost), tenant_id, layer["id"]),
                 )
 
+            held: Dict[str, Any] = {}
+            for row in self.db.fetchall("SELECT warehouse_id, qty_delta FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ?", (tenant_id, company_id, item["id"])):
+                held[row["warehouse_id"]] = held.get(row["warehouse_id"], Decimal("0")) + to_decimal(row["qty_delta"])
+            in_stock = sum(held.values(), Decimal("0"))
+            if in_stock <= 0:
+                return {"id": None, "item_id": item["id"], "total_value": "0.00"}
+            alloc = round_money(alloc * min(in_stock, q_rcv) / q_rcv)
+            if held.get(warehouse_id, Decimal("0")) <= 0:  # the goods were moved on, so their cost follows them
+                warehouse_id = max(held, key=lambda w: held[w])
             cur_bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id, include_quarantine=True)
             cur_qty = to_decimal(cur_bal["on_hand"])
             new_val = to_decimal(cur_bal["stock_value"]) + alloc
@@ -660,7 +712,7 @@ class InventoryService(InventoryContract):
                 raise ValueError("Cannot reserve stock in a quarantine warehouse")
             bal = self.get_stock_balance(tenant_id, company_id, item["id"], warehouse_id)
             if bal["available"] < float(qty):
-                raise ValueError(f"Insufficient ATP stock for reservation: available={bal['available']}, requested={qty}")
+                raise ValueError(self._shortage(tenant_id, item, warehouse_id, bal["available"], qty, bal))
             rid = new_id("res")
             self.db.execute(
                 "INSERT INTO inv_reservations (id, tenant_id, company_id, item_id, warehouse_id, qty, ref_type, ref_id, status, created_at) "
@@ -845,10 +897,10 @@ class InventoryService(InventoryContract):
     def list_ledger(self, tenant_id: str, company_id: str, item_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         if item_id:
             return self.db.fetchall(
-                "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? ORDER BY created_at DESC LIMIT ?",
+                "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? AND item_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?",
                 (tenant_id, company_id, item_id, limit),
             )
         return self.db.fetchall(
-            "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM inv_stock_ledger WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?",
             (tenant_id, company_id, limit),
         )

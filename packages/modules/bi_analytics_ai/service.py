@@ -236,7 +236,7 @@ class BIAnalyticsAIService:
         found: List[Dict[str, Any]] = []
         # 1. Duplicate AP bills (same vendor + grand_total + vendor_invoice_no)
         dups = self.db.fetchall(
-            "SELECT vendor_id, vendor_name, vendor_invoice_no, grand_total, COUNT(*) AS cnt "
+            "SELECT vendor_id, MAX(vendor_name) AS vendor_name, vendor_invoice_no, grand_total, COUNT(*) AS cnt "
             "FROM fin_ap_bills WHERE tenant_id = ? AND company_id = ? AND vendor_invoice_no != '' "
             "GROUP BY vendor_id, vendor_invoice_no, grand_total HAVING COUNT(*) > 1",
             (tenant_id, company_id),

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 import sqlite3
 from typing import Any, Dict, Optional
 
+from apps.api.sign_in import COOKIE_HEADER, hand_over, register_sign_in_routes, session_cookie_name
 from apps.control_plane.service import ControlPlaneService
 from packages.core.audit import AuditService
-from packages.core.auth import AuthService
+from packages.core.auth import AuthService, check_new_password
 from packages.core.config import AppConfig
 from packages.core.core_migrations import CORE_MIGRATIONS
 from packages.core.custom_fields import CustomFieldService
@@ -16,10 +18,12 @@ from packages.core.db.migrations import MigrationRunner
 from packages.core.db.postgres_adapter import PostgresAdapter
 from packages.core.db.sqlite_adapter import SQLiteAdapter
 from packages.core.events import EventBus
-from packages.core.http_router import HTTPError, Request, Router
+from packages.core.google_sign_in import GoogleSignIn
+from packages.core.http_router import HTTPError, Redirect, Request, Router
 from packages.core.licensing import LicenseService
 from packages.core.module_registry import ModuleRegistry
 from packages.core.queue import InProcessJobQueue, PersistentJobQueue
+from packages.core.sign_in_pace import SignInPace
 from packages.core.storage import LocalStorageAdapter, S3StorageAdapter
 from packages.core.tenancy import TenancyService
 from packages.core.workflow import ApprovalService
@@ -85,6 +89,11 @@ def _format_integrity_error(exc: Exception, body: Any) -> str:
     return "A record with the same unique value already exists"
 
 
+def _read_cookies(header: str) -> Dict[str, str]:
+    """Cookies by name. An odd one, perhaps from another program on this computer, doesn't hide the rest."""
+    return {name.strip(): value.strip() for name, _, value in (part.partition("=") for part in header.split(";")) if value}
+
+
 class ERPApplication:
     """Unified Modular Monolith booting Core + Auto-Discovered Modules + Control Plane."""
 
@@ -100,6 +109,9 @@ class ERPApplication:
         self.tenancy = TenancyService(self.db, self.config, self.events)
         self.audit = AuditService(self.db)
         self.auth = AuthService(self.db, self.config, self.events)
+        self.google = GoogleSignIn(self.db, self.config, self.auth)
+        self.ca_file = ""  # the certificate that other devices must trust, when this installation made its own
+        self.sign_in_pace = SignInPace(self.config.jwt_secret)
         self.approvals = ApprovalService(self.db, self.events, self.audit)
         self.licensing = LicenseService(self.db, self.config)
         self.custom_fields = CustomFieldService(self.db)
@@ -150,24 +162,16 @@ class ERPApplication:
         def openapi(req: Request) -> Any:
             return self.router.openapi_spec()
 
-        @r.post("/api/v1/auth/login", require_auth=False, tags=["Auth"])
-        def login(req: Request) -> Any:
-            d = req.json_dict()
-            tid = self.tenancy.resolve_tenant_id(header_tenant=d.get("tenant_id") or req.headers.get("x-tenant-id"))
-            try:
-                res = self.auth.authenticate(tid, d["email"], d["password"], d.get("totp_code"))
-            except PermissionError as exc:
-                raise HTTPError(401, str(exc))
-            if not res:
-                raise HTTPError(401, "Invalid credentials")
-            res["must_change_password"] = bool(res["user"].get("must_change_password"))
-            return res
+        @r.get("/api/v1/setup", require_auth=False, tags=["Setup"])
+        def setup_status(req: Request) -> Any:
+            sample = self.db.fetchone("SELECT id FROM core_users WHERE email = 'admin@msme-erp.local' AND must_change_password = 1")
+            return {"needed": self._needs_setup(), "sample_company": bool(sample) and not self.config.is_saas}
 
-        @r.post("/api/v1/auth/change-password", tags=["Auth"])
-        def change_password(req: Request) -> Any:
-            user = req.require_user()
-            d = req.json_dict()
-            return self.auth.change_password(req.tenant_id, user["id"], d.get("old_password", ""), d.get("new_password", ""))
+        @r.post("/api/v1/setup", require_auth=False, tags=["Setup"])
+        def run_setup(req: Request) -> Any:
+            return hand_over(self, req, self._set_up_company(req.json_dict()))
+
+        register_sign_in_routes(self)
 
         @r.get("/api/v1/core/bootstrap", tags=["Core"])
         def bootstrap(req: Request) -> Any:
@@ -202,7 +206,8 @@ class ERPApplication:
         @r.post("/api/v1/core/users", permission="core.write", tags=["Core"])
         def create_user(req: Request) -> Any:
             d = req.json_dict()
-            return self.auth.create_user(req.tenant_id, d["email"], d["full_name"], d["password"], d.get("roles", ["Viewer"]), d.get("branch_id"), d.get("department", "General"))
+            check_new_password(d["password"], d["email"], d["full_name"])
+            return self.auth.create_user(req.tenant_id, d["email"], d["full_name"], d["password"], d.get("roles", ["Viewer"]), d.get("branch_id"), d.get("department", "General"), must_change_password=bool(d.get("must_change_password")))
 
         @r.get("/api/v1/core/roles", permission="core.read", tags=["Core"])
         def list_roles(req: Request) -> Any:
@@ -300,6 +305,43 @@ class ERPApplication:
         @r.post("/api/v1/control-plane/export-tenant", permission="core.admin", tags=["Control Plane"])
         def cp_export(req: Request) -> Any:
             return self.control_plane.export_tenant(req.tenant_id)
+
+    # ── First run ───────────────────────────────────────────────────────────
+    def _needs_setup(self) -> bool:
+        """An on-premise installation without any user. Cloud accounts are created by the provider instead."""
+        return not self.config.is_saas and not self.db.fetchone("SELECT id FROM core_users LIMIT 1")
+
+    def _set_up_company(self, d: Dict[str, Any]) -> Dict[str, Any]:
+        """Create the company and its first administrator, and sign them in. Works only while there are no users."""
+        def field(name: str, label: str) -> str:
+            value = str(d.get(name) or "").strip()
+            if not value:
+                raise ValueError(f"Enter {label}")
+            return value
+
+        business, owner = field("company_name", "the name of your business"), field("full_name", "your name")
+        email, password = field("email", "your email"), str(d.get("password") or "")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("Check the email address")
+        check_new_password(password, email, owner, business)
+        details = {"name": business, "legal_name": business, "gstin": d.get("gstin", ""), "state_code": field("state_code", "your state")}
+        with self.db.transaction("default"):
+            tid = self.tenancy.ensure_default_tenant()["id"]
+            self.db.lock_row("core_tenants", tid, tid)  # two people setting up at once: the second one is refused
+            if not self._needs_setup():
+                raise PermissionError("This installation is already set up. Sign in instead.")
+            company = next(iter(self.tenancy.list_companies(tid)), None)
+            if not company:
+                company = self.tenancy.create_company(tenant_id=tid, code="HQ", name=business, legal_name=business, tax_id="", state_code=details["state_code"], country=self.config.default_country, base_currency=self.config.default_currency, default_language=self.config.default_language, address={})
+                self.tenancy.create_branch(tid, company["id"], "HO", "Head Office", state_code=details["state_code"], is_head_office=True)
+                now = dt.date.today()
+                year = now.year if now.month >= 4 else now.year - 1
+                self.tenancy.create_fiscal_year(tid, company["id"], f"FY {year}-{(year + 1) % 100:02d}", f"{year}-04-01", f"{year + 1}-03-31")
+            user = self.auth.create_user(tid, email, owner, password, roles=["Admin"], department="Management")
+            self.services["documents"].update_profile(tid, company["id"], details, user["id"])
+            self.services["finance"].ensure_default_coa(tid, company["id"])
+            self.services["inventory"].ensure_default_warehouses(tid, company["id"])
+        return self.auth.authenticate(tid, email, password)
 
     def seed_demo_data(self, allow_demo: bool = False) -> Dict[str, Any]:
         """Populate realistic MSME demo data idempotently across all modules."""
@@ -421,15 +463,14 @@ class ERPApplication:
         jwt_tenant: Optional[str] = None
         auth_header = lower_headers.get("authorization", "")
         api_key = lower_headers.get("x-api-key", "")
+        cookies = _read_cookies(lower_headers.get("cookie", ""))
+        session = cookies.get(session_cookie_name(self), "")
         if auth_header.lower().startswith("bearer "):
-            payload = self.auth.verify_jwt(auth_header[7:].strip())
-            if payload:
-                jwt_tenant = payload.get("tenant_id")
-                cand = self.auth.get_user(str(jwt_tenant), str(payload["sub"]))
-                if cand and int(payload.get("tv", 0)) == int(cand.get("token_version") or 0):
-                    user = cand
-                else:
-                    jwt_tenant = None
+            user = self.auth.user_of_token(auth_header[7:].strip())
+            jwt_tenant = user["tenant_id"] if user else None
+        elif session and COOKIE_HEADER in lower_headers:  # only this app's own pages can send the header, so another site can't use the cookie
+            user = self.auth.user_of_token(session)
+            jwt_tenant = user["tenant_id"] if user else None
         elif api_key:
             user = self.auth.authenticate_api_key(api_key)
             if user:
@@ -453,8 +494,9 @@ class ERPApplication:
 
         if route.require_auth and not user:
             return json_response({"error": "Authentication required"}, 401)
-        if user and route.require_auth and int(user.get("must_change_password") or 0) == 1:
-            if path != "/api/v1/auth/change-password":
+        # A starting password must be replaced before it opens anything. Someone who came in through Google didn't use it.
+        if user and route.require_auth and int(user.get("must_change_password") or 0) == 1 and user.get("signed_in_with") != "google":
+            if path not in ("/api/v1/auth/change-password", "/api/v1/auth/sign-out", "/api/v1/auth/session"):
                 return json_response(
                     {"error": "Password change required before accessing this resource", "must_change_password": True},
                     403,
@@ -482,14 +524,17 @@ class ERPApplication:
             company_id=company_id,
             user=user,
             ip_address=ip_address,
+            cookies=cookies,
         )
         try:
-            result = route.handler(req)
-            return json_response(result, 200)
+            status, out, payload = json_response(route.handler(req), 200)
+            return status, {**out, **({"Set-Cookie": req.set_cookies} if req.set_cookies else {})}, payload
+        except Redirect as exc:
+            return 302, {"Location": exc.location, "Cache-Control": "no-store", "Set-Cookie": req.set_cookies}, b""
         except HTTPError as exc:
             return json_response({"error": exc.message}, exc.status)
         except KeyError as exc:
-            return json_response({"error": str(exc)}, 404)
+            return json_response({"error": str(exc.args[0]) if exc.args else "Not found"}, 404)  # str(exc) would add quotes
         except PermissionError as exc:
             return json_response({"error": str(exc)}, 403)
         except ValueError as exc:
