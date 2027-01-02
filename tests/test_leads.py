@@ -5,8 +5,9 @@ import datetime as dt
 import json
 import time
 from typing import Any, Dict, List
+from unittest import mock
 
-from packages.modules.leads import engines
+from packages.modules.leads import contact_page, engines, nearby
 from packages.modules.leads.service import same_name
 from packages.modules.leads.web import businesses, one_quantity
 from tests.test_manufacturing import ManufacturingCase
@@ -268,6 +269,73 @@ class TestLeads(ManufacturingCase):
         self.wait(lambda: self.one(lead)["advice"])
         self.assertNotIn("packs snacks", self.ai.sent[-1][1])  # Google's results go into no other request
 
+    # ── Near the factory ──────────────────────────────────────────────────
+    HOME = {"name": "Chakan, Pune", "lat": 18.76, "lon": 73.86}
+
+    def around(self, *names: Any, **form: Any) -> Dict[str, Any]:
+        """Each name 1.1 km further north."""
+        elements = [{"type": "node", "id": i, "lat": 18.76 + 0.01 * i, "lon": 73.86, "tags": n if isinstance(n, dict) else {"name": n, "man_made": "works"}} for i, n in enumerate(names, 1)]
+        with mock.patch.object(nearby, "read_place", return_value=self.HOME) as place, mock.patch.object(nearby, "read_map", return_value=elements) as asked:
+            self.call("POST", "/nearby", {"where": "Chakan, Pune", "km": "10", "kinds": ["factories", "offices"], **form})
+            job = self.wait(lambda: self.call("GET", "/nearby")["search"])
+        self.places, self.query = place.call_count, asked.call_args and asked.call_args[0][0]
+        return {**self.call("GET", "/nearby"), "search": job}
+
+    def test_businesses_near_you_are_added_together(self) -> None:
+        self.new("Asha Plastics Pvt Ltd")
+        got = self.around({"name": "Beta Foods", "office": "company", "product": "pickles", "phone": "+91 20 1234 5678; +91 98", "website": "beta.example", "addr:city": "Pune"}, "ASHA PLASTICS", "Chakan MIDC", "Delta Works", "Delta Works Ltd", {"man_made": "works"}, item_id=self.fg)
+        self.assertEqual([(b["name"], b["km"]) for b in got["found"]], [("Beta Foods", 1.1), ("Delta Works", 4.4)])
+        self.assertEqual((got["search"]["result"]["found"], got["search"]["result"]["known"]), (2, 1))
+        self.assertIn('nwr["office"="company"][name];', self.query)
+        beta, delta = (b["id"] for b in got["found"])
+        self.call("POST", "/nearby/decide", {"ids": [beta], "add": True}, who="Viewer", status=403)
+        self.call("POST", "/nearby/decide", {"ids": []}, status=400)
+        self.assertEqual(self.call("POST", "/nearby/decide", {"ids": [beta], "add": True}), {"added": 1, "had": 0})
+        self.assertEqual(self.call("POST", "/nearby/decide", {"ids": [beta], "add": True})["added"], 0)
+        lead = next(r for r in self.leads.list_leads(*self.ctx) if r["title"] == "Beta Foods")
+        self.assertEqual((lead["km"], lead["km_from"], lead["phone"], lead["website"], lead["city"], lead["item_id"], lead["by_ai"]), ("1.1", "Chakan, Pune", "+91 20 1234 5678", "https://beta.example", "Pune", self.fg, False))
+        self.assertEqual(lead["reason"], "Company: pickles, 1.1 km from Chakan, Pune in a straight line.")
+        self.call("POST", "/nearby/decide", {"ids": [delta]})
+        again = self.around("Beta Foods", "Delta Works", "Epsilon Castings")  # decided ones don't come back, and the place is known
+        self.assertEqual(([b["name"] for b in again["found"]], self.places), (["Epsilon Castings"], 0))
+
+    def test_what_the_map_search_refuses(self) -> None:
+        for wrong in ({"kinds": []}, {"kinds": ["nonsense"]}, {"km": 500}, {"where": ""}, {"kinds": list(nearby.KINDS)}):
+            self.call("POST", "/nearby", {"where": "Chakan, Pune", "km": "10", "kinds": ["offices"], **wrong}, status=400)
+        with mock.patch.object(nearby, "read_place", return_value=None):
+            self.call("POST", "/nearby", {"where": "Nowhereville", "km": "10", "kinds": ["offices"]})
+            self.assertIn("was not found", self.wait(lambda: self.call("GET", "/nearby")["search"])["error"])
+        with mock.patch.dict("os.environ", {"LEADS_MAP_URL": ""}):
+            self.assertFalse(self.call("GET", "/nearby")["on"])
+            self.call("POST", "/nearby", {"where": "Chakan, Pune", "km": "10", "kinds": ["offices"]}, status=400)
+        self.assertAlmostEqual(nearby.km_between(18.5204, 73.8567, 19.0760, 72.8777), 120, delta=1)  # Pune to Mumbai
+
+    def test_a_busy_map_server_is_asked_again(self) -> None:
+        busy = nearby.urllib.error.HTTPError("u", 504, "busy", {}, None)  # type: ignore[arg-type]
+        with mock.patch.object(nearby.time, "sleep"), mock.patch.object(nearby, "_fetch", side_effect=[busy, {"elements": [1]}]):
+            self.assertEqual(nearby.read_map("q"), [1])
+        with mock.patch.object(nearby.time, "sleep"), mock.patch.object(nearby, "_fetch", side_effect=busy) as asked:
+            self.assertRaisesRegex(ValueError, "busy", nearby.read_map, "q")
+        self.assertEqual(asked.call_count, 6)
+
+    def test_contact_from_their_website(self) -> None:
+        pages = {"https://beta.example": '<script>x@y.in</script><a href="/contact-us">Contact</a> Rahul: rahul@beta.example', "https://beta.example/contact-us": '<a href="tel:+91%2020%202712%203456">Call</a> sales@beta.example'}
+
+        def get(url: str) -> Any:
+            if url not in pages:
+                raise OSError("404")
+            return url, pages[url]
+
+        lead = self.new("Beta Foods", website="https://beta.example")
+        with mock.patch.object(contact_page, "get", get):
+            self.assertEqual(self.call("POST", f"/one/{lead}/site"), {"phone": "+91 20 2712 3456", "email": "sales@beta.example", "page": "https://beta.example/contact-us"})
+            self.assertEqual(self.one(lead)["phone"], "")  # a person saves it
+            pages["https://beta.example/robots.txt"] = "User-agent: *\nDisallow: /"
+            self.assertIn("asks programs not to", self.call("POST", f"/one/{lead}/site", status=400)["error"])
+        self.call("POST", f"/one/{self.new('No Site')}/site", status=400)
+        for inside in ("http://127.0.0.1/", "http://169.254.169.254/latest", "http://localhost/", "http://10.0.0.1/", "http://[::1]/", "https://example.com:8443/", "file:///etc/passwd"):
+            self.assertRaises(OSError, contact_page.get, inside)
+
     def test_only_the_business_goes_to_the_web_and_no_contact_to_the_advice(self) -> None:
         lead = self.leads.create(*self.ctx, {"company_name": "Asha Plastics", "name": "R. Kadam", "phone": "9820011223", "email": "r@asha.in", "city": "Pune", "need": "Ask R on 98200 11223 about boxes", "qty": 1500, "needed_by": ago(-9)}, self.maker)["id"]
         self.ai.result = {"sources": [], "cut_short": False, "findings": [page("It makes pipes")]}
@@ -294,9 +362,9 @@ class TestLeads(ManufacturingCase):
         self.assertNotIn("iyer@", self.ai.sent[0][1])
         self.assertEqual(self.leads.list_leads(*self.ctx), [])
         self.call("GET", f"/jobs/{job}", who="Viewer", status=404)
-        self.ai.result = {"kinds": [{"kind": "Packers", "product": "FG", "why": "x", "search": "packers"}, {"kind": "Y", "product": "Invented", "why": "x", "search": "y"}]}
+        self.ai.result = {"kinds": [{"kind": "Packers", "product": "FG", "why": "x", "search": "packers", "nearby": ["Factories and works", "Made up"]}, {"kind": "Y", "product": "Invented", "why": "x", "search": "y"}]}
         self.call("POST", "/ideas", {"where": "Pune"})
-        self.assertEqual([k["kind"] for k in self.wait(lambda: self.leads.found(*self.ctx, self.maker)["ideas"])["result"]["kinds"]], ["Packers"])
+        self.assertEqual([(k["kind"], k["nearby"]) for k in self.wait(lambda: self.leads.found(*self.ctx, self.maker)["ideas"])["result"]["kinds"]], [("Packers", ["factories"])])
 
     def test_a_quantity_is_read_only_when_there_is_one(self) -> None:
         said = {"approx 1,500 rolls": "1500", "1500 rolls of 48mm x 65": "", "48 mm": "", "500 to 600": "", "1.5 lakh": "", "2.5 kg": "2.5", "1,500 rolls, 1500 a month": "1500", "": ""}

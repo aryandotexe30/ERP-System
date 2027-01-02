@@ -39,7 +39,7 @@ export async function leadsTab(view) {
   const open = leads.filter((l) => l.outcome === "open").sort((a, b) => b.score - a.score);
   const closed = leads.filter((l) => l.outcome !== "open").sort((a, b) => b.closed_on.localeCompare(a.closed_on));
   view.show(html`
-    ${card("Open leads", table([["Lead", name], ["Wants", product], ["Came from", (l) => html`${l.source_name}<span class="sub">${date(l.received_on)}</span>`], ["Worth", (l) => worth(l.value), "num"], ["Looks", level], ["Next step", (l) => due(l.next)], ["With", (l) => l.person || "Nobody"]], open,
+    ${card("Open leads", table([["Lead", name], ["Wants", product], ["Came from", (l) => html`${l.source_name}<span class="sub">${date(l.received_on)}</span>`], ...(open.some((l) => l.km) ? [["Away", (l) => l.km && `${l.km} km`, "num"]] : []), ["Worth", (l) => worth(l.value), "num"], ["Looks", level], ["Next step", (l) => due(l.next)], ["With", (l) => l.person || "Nobody"]], open,
       { empty: "No open leads.", search: "Find a lead", export: "Leads" }), { note: "The most promising first. Points add up what you know, they are not a chance of winning", actions: write() && button("New lead", "create", {}, "primary") })}
     ${card("Closed", table([["Lead", name], ["Came from", (l) => l.source_name], ["Worth", (l) => worth(l.value), "num"], ["Ended", (l) => badge(l.outcome === "won" ? "won" : "lost")], ["Why", (l) => l.outcome === "lost" && l.lost_reason], ["On", (l) => date(l.closed_on)]], closed, { empty: "None closed yet.", search: "Find a closed lead", export: "Closed leads" }),
       { actions: html`<a class="btn sm" href="#/module/lead_results">What they teach</a>` })}`);
@@ -80,13 +80,14 @@ export async function leadScreen(view, { id, tab }) {
   const jobs = [l.research, l.advice].filter((j) => j?.status === "running");
   view.show(html`
     <section class="card"><div class="card-head"><div><h3>${l.title}${sample(l)}</h3><p>${open ? level(l) : badge(l.outcome === "won" ? "won" : "lost")}</p></div>
-      <div class="actions">${button("Back", "back")}${own && button("Change", "edit")}${own && button("Close it", "close")}${may && button("Write down a contact", "contact", {}, l.deal_id || next?.key === "deal" ? "" : "primary")}${own && button("Make it a deal", "deal", {}, next?.key === "deal" ? "primary" : "")}
+      <div class="actions">${button("Back", "back")}${own && button("Change", "edit")}${own && l.website && !l.no_contact && !(l.phone && l.email) && button("Get contact from their website", "site")}${own && button("Close it", "close")}${may && button("Write down a contact", "contact", {}, l.deal_id || next?.key === "deal" ? "" : "primary")}${own && button("Make it a deal", "deal", {}, next?.key === "deal" ? "primary" : "")}
         ${l.deal_id && html`<a class="btn sm ${open && "btn-primary"}" href="#/sales/enquiries?deal=${l.deal_id}">Open the deal</a>`}${write() && l.outcome === "lost" && !l.deal_id && !l.no_contact && button("Open it again", "reopen")}</div></div>
       ${l.no_contact && html`<div class="note">They asked you not to contact them.</div>`}
-      ${facts([["Contact", l.name !== l.title && l.name], ["Phone", l.phone && !l.no_contact && html`<a href="tel:${l.phone}">${l.phone}</a>`], ["Email", l.email && !l.no_contact && html`<a href="mailto:${l.email}">${l.email}</a>`], ["Where", [l.city, stateName(l.state_code)].filter(Boolean).join(", ")], ["Website", l.website && html`<a href="${l.website}" target="_blank" rel="noopener noreferrer nofollow">${l.website}</a>`],
+      ${facts([["Contact", l.name !== l.title && l.name], ["Phone", l.phone && !l.no_contact && html`<a href="tel:${l.phone}">${l.phone}</a>`], ["Email", l.email && !l.no_contact && html`<a href="mailto:${l.email}">${l.email}</a>`], ["Where", [l.city, stateName(l.state_code)].filter(Boolean).join(", ")], ["Distance", l.km && `${l.km} km from ${l.km_from}`], ["Website", l.website && html`<a href="${l.website}" target="_blank" rel="noopener noreferrer nofollow">${l.website}</a>`],
         ["Came from", `${l.source_name}, ${date(l.received_on)}`], ["Already a customer", l.customer], ["Wants", l.item_name || l.product_name], ["For", l.need], ["Quantity", Number(l.qty) > 0 && qty(l.qty)], ["Needed by", date(l.needed_by)], ["Worth", Number(l.value) > 0 && rupees(l.value)], ["With", l.person], ["Why it was lost", l.lost_reason]])}
       ${l.reason && html`<p><b>Why it is a lead.</b> ${l.reason} ${l.by_ai && badge("low", "AI's guess")}</p>`}
-      ${l.source_url && html`<p class="muted small">Found by AI on ${date(l.found_on)}: ${page(l)}. Open the page and check it before you call.</p>`}
+      ${l.km && html`<p class="muted small">Found on ${date(l.found_on)} on <a href="${l.source_url}" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>, © its contributors. Volunteers keep this map, so check that the business is still there.</p>`}
+      ${l.source_url && !l.km && html`<p class="muted small">Found by AI on ${date(l.found_on)}: ${page(l)}. Open the page and check it before you call.</p>`}
       ${!l.source_url && l.found_on && html`<p class="muted small">Found with AI's web search on ${date(l.found_on)}, on ${l.source_title}. Look at their own website before you call.</p>`}</section>
     <div class="grid-main"><div>
       ${open && card("The plan", html`<ul class="todo">${l.plan.map((s) => html`<li><span class="what"><b>${s.title}</b> ${badge(...MARK[s.state])}<span class="sub ${s.late && "late"}">${s.state === "done" ? date(s.done_on) : s.due_on ? `${s.state === "next" ? "By" : "Around"} ${date(s.due_on)}` : ""}</span>
@@ -137,6 +138,14 @@ export async function leadScreen(view, { id, tab }) {
       view.root.querySelector("[data-promise]").innerHTML = p.ok ? html`<p>It can go on <b>${date(p.ready)}</b>${p.in_time !== null && html` ${p.in_time ? badge("ok", "In time") : badge("critical", `Wanted by ${date(l.needed_by)}`)}`}</p><p class="muted small">After everything you already promised. Nothing is set aside.</p>` : html`<p class="muted">${p.why}</p>`;
     },
     copy: async ({ which }) => { await navigator.clipboard.writeText(words(l)[which]); view.toast("Copied"); },
+    site: async () => {
+      view.toast("Reading their website");
+      const got = await view.post(at("/site"));
+      openForm({
+        title: "From their website", submit: "Save", note: `Found on ${got.page}. Check it before you save.`, values: { phone: l.phone || got.phone, email: l.email || got.email },
+        fields: [{ name: "phone", label: "Phone", type: "tel" }, { name: "email", label: "Email", type: "email" }], onSubmit: (d) => done(view.post(at(), d)),
+      });
+    },
     research: () => done(view.post(at("/research"))),
     advise: () => done(view.post(at("/advice"))),
   };

@@ -9,14 +9,16 @@ from packages.modules.documents.india import GST_STATES
 from packages.modules.dms_portals.common import Actor, DmsBase, choice, iso_date, new_id, number, text, utc_now_iso
 from packages.modules.leads import engines
 from packages.modules.leads.finding import FindingMixin
+from packages.modules.leads.contact_page import read_contacts
 from packages.modules.leads.messages import draft
+from packages.modules.leads.nearby import NearbyMixin
 from packages.modules.leads.web import WebMixin
 
 KINDS = ("call", "message", "email", "meeting", "note")
 OUTCOMES = ("interested", "reached", "no_answer", "not_now")
 STEPS = ("check", "contact", "need", "deal", "sample", "result", "quote", "follow", "order")
 NO_PROFILE = {"customer_id": None, "need": "", "item_id": None, "product_name": "", "qty": "0", "needed_by": "", "city": "", "state_code": "", "website": "", "reason": "", "origin": "", "source_url": "", "source_title": "",
-              "source_dated": "", "found_on": "", "by_ai": 0, "no_contact": 0, "is_sample": 0, "received_on": "", "lost_reason": "", "closed_on": "", "deal_only": False}
+              "source_dated": "", "found_on": "", "by_ai": 0, "no_contact": 0, "is_sample": 0, "received_on": "", "lost_reason": "", "closed_on": "", "km": "", "km_from": "", "deal_only": False}
 
 
 def same_name(name: str) -> str:
@@ -29,7 +31,7 @@ def digits(phone: str) -> str:
     return re.sub(r"\D", "", phone or "")[-10:]
 
 
-class LeadsService(WebMixin, FindingMixin, DmsBase):
+class LeadsService(WebMixin, NearbyMixin, FindingMixin, DmsBase):
     """Possible customers, from the first sight of them to won or lost. A lead is kept once, in sales_leads; its deal is kept by Sales."""
 
     def _log(self, tid: str, actor: str, action: str, entity: str, entity_id: str, values: Optional[Dict[str, Any]] = None) -> None:
@@ -98,7 +100,7 @@ class LeadsService(WebMixin, FindingMixin, DmsBase):
         steps = engines.plan(r, today, *losses) if r["outcome"] == "open" else []
         step = next((s for s in steps if s["state"] == "next"), None)
         keep = ("id", "title", "name", "company_name", "email", "phone", "source", "city", "state_code", "need", "item_id", "item_name", "product_name", "qty", "needed_by", "value", "outcome", "closed_on", "lost_reason", "received_on", "person", "assigned_to",
-                "customer_id", "customer", "reason", "website", "source_url", "source_title", "source_dated", "found_on")
+                "customer_id", "customer", "reason", "website", "source_url", "source_title", "source_dated", "found_on", "km", "km_from")
         return {**{k: r[k] for k in keep}, "source_name": engines.SOURCES.get(r["source"], r["source"]), "is_sample": bool(r["is_sample"]), "no_contact": bool(r["no_contact"]), "by_ai": bool(r["by_ai"]), "deal_id": r["deal"]["id"] if r["deal"] else "",
                 "deal_only": r["deal_only"], "tries": len(engines.talks(r["contacts"])), **{k: v for k, v in engines.score(r, today).items() if k != "parts"}, "next": step and {k: step.get(k) for k in ("key", "title", "due_on", "late")}}
 
@@ -124,6 +126,13 @@ class LeadsService(WebMixin, FindingMixin, DmsBase):
                 "contacts": [{**{k: c[k] for k in ("id", "kind", "outcome", "note", "happened_on", "ask_again_on")}, "by": names.get(c["created_by"], "Someone who left")} for c in reversed(r["contacts"])],
                 "same_source": same, "messages": None if r["no_contact"] else draft(r, step, self._company(tid, cid), str(user.get("full_name") or "")),
                 "research": self._job_of(tid, cid, lead_id, "research", user["id"]), "advice": self._job_of(tid, cid, lead_id, "advice", user["id"]), "ai": self.ai_state(tid, user)}
+
+    def contact_page(self, tid: str, cid: str, lead_id: str) -> Dict[str, str]:
+        """What their own website gives as phone and email, for the person to check. Nothing is saved."""
+        lead, _ = self._one(tid, cid, lead_id)
+        if not lead["website"] or lead["no_contact"]:
+            raise ValueError("Add their website first")
+        return read_contacts(lead["website"], lead["title"])
 
     def _company(self, tid: str, cid: str) -> str:
         row = self.db.fetchone("SELECT name FROM core_companies WHERE tenant_id = ? AND id = ?", (tid, cid))

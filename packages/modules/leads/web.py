@@ -16,6 +16,7 @@ from packages.modules.ai_assistant.research import without_personal
 from packages.modules.dms_portals.common import new_id, text, utc_now_iso
 from packages.modules.documents.india import GST_STATES
 from packages.modules.insights.explain import unknown_figures
+from packages.modules.leads.nearby import KINDS
 
 logger = logging.getLogger("erp.leads")
 STUCK_AFTER = dt.timedelta(minutes=20)
@@ -34,7 +35,7 @@ Write short, plain sentences a busy person can use on the phone. Base them on th
 
 IDEAS = """You help a small Indian manufacturer or trader think of who could buy its products. The material holds the names of its products and where it sells.
 
-Name at most 8 kinds of businesses whose own work probably needs one of these products. Be specific: "exporters of grapes with a cold store" and not "food companies". For each, give the product it would buy, copied exactly from the list, why it needs it, and two or three words that find such businesses on a map. Name no actual business or person: you cannot look them up here."""
+Name at most 8 kinds of businesses whose own work probably needs one of these products. Be specific: "exporters of grapes with a cold store" and not "food companies". For each, give the product it would buy, copied exactly from the list, why it needs it, and two or three words that find such businesses on a map. In `nearby`, copy from the allowed list at most 3 kinds that such businesses belong to, and leave it empty when none fits well. Name no actual business or person: you cannot look them up here."""
 
 READ = """Read one enquiry or a description of one business, and fill in the form. Copy what is there and leave a field empty when the text does not say it. Never guess a name, a quantity or a date. `need` says in one or two sentences what they want it for. Dates are written like 2027-01-31; today is given. `product` is one of the listed products, copied exactly, only if the text clearly means it; otherwise leave it empty and put their own words in `their_words`."""
 
@@ -49,7 +50,8 @@ ADVICE_SHAPE: Dict[str, Any] = {
 }
 
 IDEAS_SHAPE: Dict[str, Any] = {"type": "object", "additionalProperties": False, "required": ["kinds"], "properties": {"kinds": {"type": "array", "items": {
-    "type": "object", "additionalProperties": False, "required": ["kind", "product", "why", "search"], "properties": {k: {"type": "string"} for k in ("kind", "product", "why", "search")}}}}}
+    "type": "object", "additionalProperties": False, "required": ["kind", "product", "why", "search", "nearby"], "properties": {
+        **{k: {"type": "string"} for k in ("kind", "product", "why", "search")}, "nearby": {"type": "array", "items": {"type": "string", "enum": [label for label, _ in KINDS.values()]}}}}}}}
 READ_FIELDS = ("business", "contact", "town", "state", "website", "product", "their_words", "quantity", "needed_by", "need")
 READ_SHAPE: Dict[str, Any] = {"type": "object", "additionalProperties": False, "required": list(READ_FIELDS), "properties": {k: {"type": "string"} for k in READ_FIELDS}}
 PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?([6-9]\d{4}[\s-]?\d{5})(?!\d)")
@@ -227,6 +229,8 @@ class WebMixin:
         def work(_: str) -> Dict[str, Any]:
             said = ai.ask(tid, ai.actor(user), "lead_ideas", IDEAS, material, schema=IDEAS_SHAPE)
             rows = [{k: re.sub(r"\s+", " ", str(r[k])).strip()[:300] for k in ("kind", "product", "why", "search")} for r in said["kinds"][:8]]
+            for r, s in zip(rows, said["kinds"]):
+                r["nearby"] = [k for k, (label, _) in KINDS.items() if label in (s.get("nearby") or [])][:3]
             return {"where": where, "kinds": [{**r, "item_id": products[r["product"]]} for r in rows if r["product"] in products and r["search"]]}
 
         return self._start(tid, cid, user, "ideas", where, "", work)

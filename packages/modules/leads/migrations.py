@@ -90,7 +90,7 @@ MIGRATIONS: List[Tuple[str, str]] = [
             tenant_id TEXT NOT NULL,
             company_id TEXT NOT NULL,
             lead_id TEXT NOT NULL DEFAULT '',
-            kind TEXT NOT NULL, -- find|ideas|read|research|advice
+            kind TEXT NOT NULL, -- find|ideas|read|research|advice|nearby
             question TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL, -- running|done|failed
             error TEXT NOT NULL DEFAULT '',
@@ -100,5 +100,28 @@ MIGRATIONS: List[Tuple[str, str]] = [
         );
         CREATE INDEX IF NOT EXISTS idx_lead_jobs_lead ON lead_jobs (tenant_id, company_id, lead_id, kind);
         """,
-    )
+    ),
+    (
+        "lead_002_nearby",
+        """
+        ALTER TABLE lead_found ADD COLUMN phone TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_found ADD COLUMN email TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_found ADD COLUMN website TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_found ADD COLUMN lat TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_found ADD COLUMN lon TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_found ADD COLUMN km TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_profiles ADD COLUMN km TEXT NOT NULL DEFAULT '';
+        ALTER TABLE lead_profiles ADD COLUMN km_from TEXT NOT NULL DEFAULT '';
+        CREATE TABLE IF NOT EXISTS lead_places (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            words TEXT NOT NULL,
+            name TEXT NOT NULL,
+            lat TEXT NOT NULL,
+            lon TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (tenant_id, words)
+        );
+        """,
+    ),
 ]

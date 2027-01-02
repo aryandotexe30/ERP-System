@@ -2,6 +2,7 @@
 import { badge, button, card, confirmAction, date, html, openForm, rupees, table } from "/js/ui.js";
 import { again, page, plural, sites, suggestions, write } from "./kit.js";
 import { create, leadScreen } from "./leads.js";
+import { nearbyActions, nearbyCard } from "./nearby.js";
 
 const KIND = { stopped: "Stopped ordering", also: "Could buy more", quote: "Quote without an answer", lost: "Lost, worth asking again" };
 const LISTS = [["portal", "An enquiry portal"], ["campaign", "An advert or fair"], ["web", "Your website"], ["referral", "Referrals"], ["email", "Emails"], ["found", "A list we made ourselves"]];
@@ -17,12 +18,13 @@ const encode = (file) => new Promise((done, fail) => {
 });
 
 export async function findTab(view) {
-  const [{ records }, web, s] = await Promise.all([view.get("/records"), view.get("/found"), view.get("/setup")]);
+  const [{ records }, web, s, near] = await Promise.all([view.get("/records"), view.get("/found"), view.get("/setup"), view.get("/nearby")]);
   const { search, ideas } = web;
   const own = search?.status === "done" && search.result.private && search.result;
   const lines = (kind) => own.findings.map((f, line) => ({ f, line })).filter(({ f }) => f.kind === kind);
   const open = (id) => view.go(leadScreen, { id, tab: "find" });
   view.show(html`
+    ${nearbyCard(near)}
     ${card("From the web", html`
       ${s.ai.web && html`<div class="note">${s.ai.web} Everything else here works without it.</div>`}
       ${search?.status === "running" && html`<div class="loading" aria-label="Looking"></div><p class="muted">Searching: ${search.question} This usually takes one to three minutes. You can leave this screen and come back.</p>`}
@@ -36,12 +38,13 @@ export async function findTab(view) {
     ${card("From your own records", table([["Who", (r) => html`<b>${r.name}</b><span class="sub">${KIND[r.kind]}</span>`], ["What points to it", (r) => r.why], ["Worth about", (r) => rupees(r.worth), "num"], ["", (r) => write() && html`${button("Add as a lead", "take", { origin: r.origin })} ${button("Not now", "drop", { origin: r.origin })}`, "do"]],
       records, { empty: "Nothing to win back right now. Customers who stop ordering, quotes without an answer and old lost deals show up here.", search: records.length > 8 && "Find", export: records.length > 0 && "Leads from your records" }), { note: "People who already know you. These are usually the easiest to win" })}
     ${card("Who could buy this?", html`${ideas?.status === "running" && html`<div class="loading" aria-label="Thinking"></div><p class="muted">AI is thinking of who needs your products. It takes about a minute.</p>`}${ideas?.status === "failed" && html`<div class="error-box" role="alert">${ideas.error}</div>`}
-      ${ideas?.status === "done" ? table([["Kind of business", (k) => html`<b>${k.kind}</b><span class="sub">${k.why}</span>`], ["Would buy", (k) => k.product], ["", (k) => html`<a class="btn sm" href="${map(k.search, ideas.result.where)}" target="_blank" rel="noopener noreferrer">See on the map</a> ${write() && !s.ai.web && button("Search the web", "search", { what: k.product, who_buys: k.kind, where: ideas.result.where })} ${write() && button("Add one", "addKind", { item_id: k.item_id, need: k.why })}`, "do"]], ideas.result.kinds, "Nothing came back. Try another place.") : !ideas && html`<p class="muted">${s.ai.advice || "AI reads the names of your products and suggests kinds of businesses that need them. You open the map, pick real ones and add them."}</p>`}`,
+      ${ideas?.status === "done" ? table([["Kind of business", (k) => html`<b>${k.kind}</b><span class="sub">${k.why}</span>`], ["Would buy", (k) => k.product], ["", (k) => html`<a class="btn sm" href="${map(k.search, ideas.result.where)}" target="_blank" rel="noopener noreferrer">See on the map</a> ${write() && near.on && k.nearby?.length > 0 && button("Find nearby", "nearby", { kinds: k.nearby.join(","), item_id: k.item_id, where: ideas.result.where })} ${write() && !s.ai.web && button("Search the web", "search", { what: k.product, who_buys: k.kind, where: ideas.result.where })} ${write() && button("Add one", "addKind", { item_id: k.item_id, need: k.why })}`, "do"]], ideas.result.kinds, "Nothing came back. Try another place.") : !ideas && html`<p class="muted">${s.ai.advice || "AI reads the names of your products and suggests kinds of businesses that need them. You open the map, pick real ones and add them."}</p>`}`,
     { note: ideas?.status === "done" ? `Ideas by AI for ${ideas.result.where}, ${date(ideas.created_at)}. They are kinds of businesses, not leads: look on the map and check before you add one` : "", actions: write() && !s.ai.advice && ideas?.status !== "running" && button(ideas ? "Think again" : "Ask AI", "ideas") })}
     ${write() && card("From a file", html`<p class="muted">A list from a fair, or the enquiries you download from a portal, as an Excel or CSV file. The first row needs headings. Rows you already have are left out, and nothing is saved before you have seen the check.</p>`, { actions: html`${button("Sample file", "sample")}${button("Choose file", "file")}` })}
     ${write() && card("One at a time", html`<p class="muted">Someone called, wrote or walked in. ${s.ai.advice ? "" : "Paste their email or chat, or the text of their website, and AI fills in the form for you to check."}</p>`, { actions: html`${!s.ai.advice && button("Paste an enquiry", "paste")}${button("New lead", "create")}` })}`);
-  again(view, [search, ideas].some((j) => j?.status === "running"));
+  again(view, [search, ideas, near.search].some((j) => j?.status === "running"));
   view.actions = {
+    ...nearbyActions(view, near, s),
     create: () => create(view),
     addKind: (known) => create(view, { source: "found", ...known }),
     ideas: () => openForm({ title: "Who could buy this?", submit: "Ask AI", note: "AI gets the names of the products you sell and the place you type. No prices or customers.", fields: [{ name: "where", label: "Where do you want customers?", required: true, wide: true, placeholder: "For example: Pune" }], values: { where: ideas?.result.where }, onSubmit: (d) => view.post("/ideas", d).then(view.reload) }),
