@@ -82,4 +82,4 @@ Icon names for the manifest are in `apps/web/js/icons.js`. An unknown name shows
 
 ## The first page
 
-`#landing` in `index.html` is what people see at the plain address before signing in. `/#sign-in`, or a link to a page inside, opens the sign-in card. Its styles start with `.land-`. Photos are in `apps/web/img/`; each is CC BY 2.0, so a new or changed photo needs its line under "Photo credits". Claim only what the app does, and never invent customers or figures.
+`#landing` in `index.html` is what people see at the plain address before signing in. `/#sign-in`, or a link to a page inside, opens the sign-in card. Its styles start with `.land-`. Photos are in `apps/web/img/`; each is CC BY 2.0, so a new or changed photo needs its line under "Photo credits" and must show no company's name or logo. Claim only what the app does, and never invent customers or figures.
