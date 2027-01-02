@@ -79,3 +79,7 @@ Icon names for the manifest are in `apps/web/js/icons.js`. An unknown name shows
 4. One primary button per screen. An empty table says what to do next.
 5. Show dates with `date` and amounts with `money`, never as the API sends them.
 6. Check each screen at 390 pixels wide and in the dark theme.
+
+## The first page
+
+`#landing` in `index.html` is what people see at the plain address before signing in. `/#sign-in`, or a link to a page inside, opens the sign-in card. Its styles start with `.land-`. Photos are in `apps/web/img/`; each is CC BY 2.0, so a new or changed photo needs its line under "Photo credits". Claim only what the app does, and never invent customers or figures.

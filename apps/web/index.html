@@ -11,9 +11,91 @@
   <script src="/js/theme.js"></script>
 </head>
 <body>
+  <div id="landing" class="landing hidden">
+    <header class="land-bar">
+      <div class="brand"><img src="/logo.svg" alt="" width="34" height="34">TarasAI</div>
+      <nav aria-label="On this page">
+        <button type="button" data-scroll="what-it-does">What it does</button>
+        <button type="button" data-scroll="industries">Industries</button>
+        <button type="button" data-scroll="your-data">Your data</button>
+      </nav>
+      <a class="btn btn-primary" href="#sign-in">Sign in</a>
+    </header>
+    <main>
+      <section class="land-hero">
+        <img src="/img/factory.jpg" alt="Finished machined parts on a trolley in a factory" width="1600" height="1064" loading="lazy">
+        <div class="land-panel">
+          <h1>Run your factory and your accounts from one place.</h1>
+          <p>TarasAI follows each order through materials, machines, delivery, GST invoice and payment. Made for India's small and medium businesses.</p>
+          <div class="land-go">
+            <a class="btn" href="#sign-in">Sign in</a>
+            <button type="button" class="btn" data-scroll="what-it-does">See what it does</button>
+          </div>
+        </div>
+      </section>
+      <section class="land-part land-split" id="what-it-does">
+        <div>
+          <h2>One order, followed from start to finish</h2>
+          <p>Type something once and every department sees it. Nobody copies figures from one register to another.</p>
+          <p>The same app also covers quality checks, machine maintenance, people and payroll, projects, vehicles, documents and new customer leads.</p>
+        </div>
+        <ol class="land-steps">
+          <li><h3>Orders</h3><p>Read a customer's purchase order, check the price, and agree a delivery date you can keep.</p></li>
+          <li><h3>Materials</h3><p>See what is in stock, what will run short, and what to buy from which supplier.</p></li>
+          <li><h3>Production</h3><p>Plan the machines, then record what was made and what was used at each step.</p></li>
+          <li><h3>Delivery and billing</h3><p>Make the GST invoice from the order, with a UPI code the customer can scan.</p></li>
+          <li><h3>Payments</h3><p>Know who owes you, how late they are, and who to remind first.</p></li>
+          <li><h3>Accounts</h3><p>Books, GST returns and profit by item, kept up to date from the same entries.</p></li>
+        </ol>
+      </section>
+      <section class="land-part" id="industries">
+        <h2>For businesses that make, store and sell things</h2>
+        <ul class="land-tiles">
+          <li><img src="/img/engineering.jpg" alt="A milling machine cutting a metal block" width="800" height="534" loading="lazy"><h3>Engineering and machined parts</h3></li>
+          <li><img src="/img/food.jpg" alt="Bottles on a filling line" width="800" height="534" loading="lazy"><h3>Food and drinks</h3></li>
+          <li><img src="/img/printing.jpg" alt="An offset printing press" width="800" height="534" loading="lazy"><h3>Printing and packaging</h3></li>
+          <li><img src="/img/furniture.jpg" alt="People working at a long bench in a wood workshop" width="800" height="534" loading="lazy"><h3>Furniture and woodwork</h3></li>
+          <li><img src="/img/machinery.jpg" alt="Industrial pumps and motors" width="800" height="534" loading="lazy"><h3>Pumps, motors and machinery</h3></li>
+          <li><img src="/img/garments.jpg" alt="Sewing machines in a garment workshop" width="800" height="534" loading="lazy"><h3>Garments and textiles</h3></li>
+        </ul>
+        <p class="muted">Traders and shops can use the stock, billing counter and accounts without the factory screens.</p>
+      </section>
+      <section class="land-data" id="your-data">
+        <div class="land-part land-split">
+          <h2>Your records stay in your hands</h2>
+          <ul>
+            <li><h3>On your own computer</h3><p>TarasAI can run on a computer in your office. Daily work carries on when the internet is down.</p></li>
+            <li><h3>Each person sees their own work</h3><p>You choose who can open accounts, salaries, stock or the shop floor.</p></li>
+            <li><h3>AI only if you switch it on</h3><p>The AI helpers stay off until an admin turns them on.</p></li>
+          </ul>
+        </div>
+      </section>
+      <section class="land-part land-end">
+        <h2>Already have a sign-in?</h2>
+        <a class="btn btn-primary" href="#sign-in">Sign in to TarasAI</a>
+      </section>
+    </main>
+    <footer class="land-foot">
+      <div class="brand"><img src="/logo.svg" alt="" width="28" height="28">TarasAI</div>
+      <details>
+        <summary>Photo credits</summary>
+        <p>The photos show workplaces in general, not TarasAI customers. Each is used under <a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>, resized and cropped.</p>
+        <ul>
+          <li><a href="https://www.flickr.com/photos/fotois/5143559368" target="_blank" rel="noopener">Machined parts</a> by 246-You</li>
+          <li><a href="https://www.flickr.com/photos/jamesoneil/15778592051" target="_blank" rel="noopener">Milling machine</a> by OKFoundryCompany</li>
+          <li><a href="https://www.flickr.com/photos/pixel_addict/560752974" target="_blank" rel="noopener">Filling line</a> by Pixel Addict</li>
+          <li><a href="https://www.flickr.com/photos/kitmondo/16393720548" target="_blank" rel="noopener">Printing press</a> by Kitmondo Marketplace</li>
+          <li><a href="https://www.flickr.com/photos/imo-un/16082787548" target="_blank" rel="noopener">Wood workshop</a> by International Maritime Organization</li>
+          <li><a href="https://www.flickr.com/photos/atelier_flir/3203378935" target="_blank" rel="noopener">Pumps</a> by Timothy Brown</li>
+          <li><a href="https://www.flickr.com/photos/jeffocampo/7536661024" target="_blank" rel="noopener">Garment workshop</a> by Jeffrey Ocampo</li>
+        </ul>
+      </details>
+    </footer>
+  </div>
+
   <div id="login-screen" class="login-wrapper hidden">
     <div class="login-art">
-      <div class="brand"><img src="/logo.svg" alt="" width="36" height="36">TarasAI</div>
+      <a class="brand" href="#" title="Back to the first page"><img src="/logo.svg" alt="" width="36" height="36">TarasAI</a>
       <div>
         <h1>Know where your business stands today.</h1>
         <p>Sales, stock, purchases, accounts and the shop floor, in one place.</p>
@@ -67,7 +149,7 @@
         </form>
       </div>
       <div class="login-card" id="sign-in-card">
-        <h2>Sign in</h2>
+        <h2 tabindex="-1">Sign in</h2>
         <button type="button" class="btn w-full google-btn" id="google-btn" disabled>
           <svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
           <span>Sign in with Google</span>

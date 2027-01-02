@@ -170,6 +170,59 @@ dialog legend + * { clear: both; }
 .brand { display: flex; align-items: center; gap: 11px; font-weight: 700; font-size: 1.32rem; letter-spacing: -0.01em; }
 .brand svg { width: 34px; height: 34px; flex: none; }
 
+/* ── First page, before signing in ──────────────────────────────────── */
+.landing { --edge: max(24px, calc((100vw - 1240px) / 2)); background: var(--surface); }
+.landing section { scroll-margin-top: 68px; }
+.landing h2 { font-size: clamp(1.7rem, 2.8vw, 2.4rem); letter-spacing: -0.012em; line-height: 1.12; }
+.landing h3 { font-size: 1.15rem; }
+.land-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 28px; min-height: 68px; padding: 0 var(--edge); background: var(--surface); border-bottom: 1px solid var(--border); }
+.land-bar nav { display: flex; gap: 4px; margin-left: auto; }
+.land-bar nav button { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--text); font: inherit; font-weight: 550; cursor: pointer; }
+.land-bar nav button:hover { color: var(--accent); }
+.land-hero { position: relative; padding-bottom: 72px; }
+.land-hero > img { display: block; width: 100%; height: min(76vh, 720px); min-height: 480px; object-fit: cover; object-position: 50% 42%; }
+.land-panel { position: absolute; left: var(--edge); bottom: 0; width: min(620px, calc(100% - 48px)); padding: 44px 48px 46px; background: #191e49; color: #fff; border-top: 6px solid var(--marigold); }
+.land-panel h1 { font-size: clamp(2.1rem, 3.9vw, 3.35rem); letter-spacing: -0.018em; line-height: 1.04; }
+.land-panel p { margin-top: 18px; max-width: 46ch; color: #d3d7f0; font-size: 1.14rem; }
+.land-go { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.land-go .btn { min-height: 48px; padding-inline: 24px; background: transparent; border-color: #8289c4; color: #fff; }
+.land-go .btn:hover { background: #2a3170; }
+.land-go a.btn { background: var(--marigold); border-color: var(--marigold); color: #191e49; }
+.land-go a.btn:hover { background: #ffbd2e; }
+.land-part { padding: 88px var(--edge); }
+.land-split { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 40px 80px; }
+.land-split > div > p { margin-top: 18px; max-width: 42ch; color: var(--muted); font-size: 1.08rem; }
+.land-steps { list-style: none; border-top: 2px solid var(--text); }
+.land-steps li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 4fr); gap: 4px 24px; padding: 20px 0; border-bottom: 1px solid var(--border); font-size: 1.05rem; }
+#industries { background: var(--bg); }
+.land-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 24px; margin: 36px 0 32px; list-style: none; }
+.land-tiles img { display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; }
+.land-tiles h3 { margin-top: 12px; }
+.land-data { background: #191e49; color: #fff; }
+.land-data ul { display: grid; gap: 26px; list-style: none; }
+.land-data li p { margin-top: 4px; color: #d3d7f0; max-width: 56ch; font-size: 1.05rem; }
+.land-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; }
+.land-end .btn { min-height: 48px; padding-inline: 24px; }
+.land-foot { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 20px 60px; padding: 28px var(--edge) 36px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.93rem; }
+.land-foot .brand { color: var(--text); font-size: 1.1rem; }
+.land-foot details { max-width: 60ch; }
+.land-foot summary { cursor: pointer; min-height: 28px; }
+.land-foot ul { margin: 8px 0 0 18px; }
+.login-art a.brand { color: inherit; text-decoration: none; align-self: start; }
+#sign-in-card h2:focus { outline: none; }
+@media (max-width: 860px) {
+  .land-bar nav { display: none; }
+  .land-bar { justify-content: space-between; min-height: 60px; }
+  .land-hero { padding-bottom: 0; }
+  .land-hero > img { height: 42vh; min-height: 240px; }
+  .land-panel { position: static; width: auto; padding: 30px 24px 36px; }
+  .land-part { padding-block: 56px; }
+  .land-split { grid-template-columns: minmax(0, 1fr); }
+  .land-steps li { grid-template-columns: minmax(0, 1fr); padding: 16px 0; }
+  .land-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 14px; }
+  .land-tiles h3 { font-size: 1rem; }
+}
+
 /* ── Shell ──────────────────────────────────────────────────────────── */
 .app-shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
 .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--nav-bg); color: var(--nav-text); }

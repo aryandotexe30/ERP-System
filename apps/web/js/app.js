@@ -148,7 +148,7 @@ document.addEventListener("keydown", (e) => {
     if (!document.querySelector("dialog[open]")) openFinder(nav, navigate);
   }
 });
-window.addEventListener("hashchange", show);
+window.addEventListener("hashchange", () => { if (state.bootstrap) show(); else showFront(); });
 
 // ── Theme ───────────────────────────────────────────────────────────────
 function paintTheme() {
@@ -175,7 +175,7 @@ async function signOut(everywhere = false) {
     if (err.status !== 401) return toast(`You are still signed in. ${err.message}`, "error");
   }
   clearAuth();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/#sign-in");
   location.reload();
 }
 
@@ -250,17 +250,37 @@ function setUpCompany() {
   };
 }
 
+let newInstallation = false;
+/** Show the sign-in card even at the plain address, because there is something to say there. */
+const askToSignIn = () => { if (!location.hash) history.replaceState(null, "", "/#sign-in"); };
+
+/** Before signing in: the plain address shows what TarasAI is, and #sign-in (or a link to a page inside) asks who you are. */
+function showFront() {
+  const landing = !location.hash && !newInstallation;
+  const wasLanding = !$("landing").classList.contains("hidden");
+  $("landing").classList.toggle("hidden", !landing);
+  $("login-screen").classList.toggle("hidden", landing);
+  if (landing === wasLanding) return;
+  scrollTo(0, 0);
+  if (wasLanding) $("sign-in-card").querySelector("h2").focus();
+}
+document.querySelectorAll("[data-scroll]").forEach((el) => {
+  el.onclick = () => $(el.dataset.scroll).scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+});
+
 /** Before signing in: a new installation is set up first, and the sample company offers its sign-in. */
 async function openSignIn() {
-  $("login-screen").classList.remove("hidden");
   $("login-privacy").textContent = location.protocol === "https:" ? "Your connection is encrypted." : isSecureContext ? "You are on the computer that runs TarasAI, so your password doesn't leave it." : "";
   let setup = {};
   try {
     setup = await api("/api/v1/setup");
   } catch (err) {
+    askToSignIn();
     showLoginError(err.message); // such as a connection that isn't encrypted
   }
+  newInstallation = Boolean(setup.needed);
   $("demo-note").classList.toggle("hidden", !setup.sample_company);
+  showFront();
   const { google } = await api("/api/v1/auth/options").catch(() => ({}));
   $("google-btn").disabled = !google;
   $("google-note").classList.toggle("hidden", Boolean(google));
@@ -275,11 +295,13 @@ async function bootApp() {
     if (err.status === 401 || err.status === 403) clearAuth();
     else showLoginError(err.message);
     $("app-shell").classList.add("hidden");
+    askToSignIn();
     await openSignIn();
     return;
   }
   const { user, company } = state.bootstrap;
   $("login-screen").classList.add("hidden");
+  $("landing").classList.add("hidden");
   $("app-shell").classList.remove("hidden");
   $("user-info").innerHTML = html`<b>${user.full_name}</b><span class="small">${company.name}</span>`;
   buildNav(await forThisPerson(state.bootstrap.nav_items || []));
@@ -305,8 +327,9 @@ function backFromGoogle() {
   const result = new URLSearchParams(location.search).get("google");
   if (!result) return;
   history.replaceState(null, "", "/");
-  if (result === "ok") setAuth(state.tenantId);
-  else showLoginError(GOOGLE_SAYS[result] || "Google sign-in didn't work. Try again, or use your password.");
+  if (result === "ok") return setAuth(state.tenantId);
+  askToSignIn();
+  showLoginError(GOOGLE_SAYS[result] || "Google sign-in didn't work. Try again, or use your password.");
 }
 
 $("google-btn").onclick = async () => {
