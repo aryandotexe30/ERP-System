@@ -111,8 +111,8 @@ class WebMixin:
                 "created_at": row["created_at"], "result": json.loads(row["result_json"])}
 
     def _job_of(self, tid: str, cid: str, lead_id: str, kind: str, user_id: str) -> Any:
-        """The latest this person may see. What Google found is only for the one who asked."""
-        for row in self._rows("lead_jobs", tid, "created_at DESC, id", company_id=cid, lead_id=lead_id, kind=kind):
+        """The latest this person may see, a running one first. What Google found is only for the one who asked."""
+        for row in self._rows("lead_jobs", tid, "created_at DESC, status DESC, id", company_id=cid, lead_id=lead_id, kind=kind):
             job = self._show_job(row)
             if row["created_by"] == user_id or not job["result"].get("private"):
                 return job
@@ -133,6 +133,8 @@ class WebMixin:
                 done = {"status": "done", "result_json": json.dumps(result, ensure_ascii=False)}
                 if result.get("private"):  # only the latest is kept, for the person who asked
                     self.db.execute("DELETE FROM lead_jobs WHERE tenant_id = ? AND company_id = ? AND lead_id = ? AND kind = ? AND created_by = ? AND status <> 'running'", (tid, cid, lead_id, kind, user["id"]))
+                if kind == "nearby":  # its list is shared by the company and replaces the one before
+                    self.db.execute("DELETE FROM lead_jobs WHERE tenant_id = ? AND company_id = ? AND kind = ? AND status <> 'running'", (tid, cid, kind))
             except (ValueError, PermissionError) as exc:
                 done = {"status": "failed", "error": str(exc)}
             except Exception:
