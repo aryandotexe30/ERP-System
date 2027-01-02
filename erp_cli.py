@@ -2,11 +2,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import threading
 
 from apps.api.app import ERPApplication
 from apps.api.server import create_server
 from packages.core.config import AppConfig
+from packages.core.https_certificate import ensure_certificate, fingerprint
+
+
+def _serve_https(app: ERPApplication, cfg: AppConfig, args: argparse.Namespace) -> None:
+    """Answer the rest of the network on a second, encrypted port."""
+    if args.cert:
+        cert, key, names = args.cert, args.key or args.cert, args.https_name
+    else:
+        made = ensure_certificate(os.path.join(os.path.dirname(os.path.abspath(cfg.db_path)), "https"), args.https_name)
+        cert, key, names, app.ca_file = made.cert, made.key, made.names, made.ca
+    other = create_server(app, "0.0.0.0", args.https_port)
+    other.use_https(cert, key)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    for name in names:
+        print(f"Other devices: https://{name}:{args.https_port}")
+    if app.ca_file:
+        print(f"Each device must trust this certificate once: {app.ca_file}")
+        print(f"Its fingerprint: {fingerprint(app.ca_file)}")
 
 
 def main(argv=None) -> int:
@@ -18,6 +38,10 @@ def main(argv=None) -> int:
     p_serve.add_argument("--host", default=None)
     p_serve.add_argument("--port", type=int, default=None)
     p_serve.add_argument("--mode", choices=["onprem", "saas"], default=None)
+    p_serve.add_argument("--https-port", type=int, default=None, help="Also answer other devices on this port, over HTTPS")
+    p_serve.add_argument("--https-name", action="append", default=[], help="Another name or address that devices use for this computer")
+    p_serve.add_argument("--cert", default="", help="Your own certificate for --https-port, with its chain")
+    p_serve.add_argument("--key", default="", help="The key of --cert")
     p_serve.add_argument("--seed", action="store_true", help="Seed demo data if empty")
 
     p_seed = sub.add_parser("seed-demo", help="Initialize schema and seed demo MSME dataset")
@@ -60,6 +84,8 @@ def main(argv=None) -> int:
             app.seed_demo_data()
         srv = create_server(app)
         print(f"MSME ERP running at http://{cfg.host}:{cfg.port} [mode={cfg.deployment_mode}, db={cfg.db_backend}]")
+        if args.https_port:
+            _serve_https(app, cfg, args)
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
