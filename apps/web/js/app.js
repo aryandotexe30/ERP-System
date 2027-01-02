@@ -1,4 +1,4 @@
-import { api, can, clearAuth, escapeHtml, setAuth, state, toast } from "./api.js";
+import { api, can, clearAuth, escapeHtml, moveOldSession, setAuth, state, toast } from "./api.js";
 import { openFinder } from "./finder.js";
 import { renderExternalModule } from "./module_loader.js";
 import { STATES } from "./india.js";
@@ -165,20 +165,28 @@ $("theme-toggle").onclick = () => {
 };
 
 // ── Signing in and out ──────────────────────────────────────────────────
-/** A new password ends every earlier sign-in, so carry on with the token that comes back. */
-async function sendPassword(old_password, new_password) {
-  const res = await api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify({ old_password, new_password }) });
-  if (res.access_token) setAuth(res.access_token, state.tenantId);
+/** A new password ends every sign-in on other devices. This one carries on. */
+const sendPassword = (old_password, new_password) => api("/api/v1/auth/change-password", { method: "POST", body: JSON.stringify({ old_password, new_password }) });
+
+async function signOut(everywhere = false) {
+  try {
+    await api("/api/v1/auth/sign-out", { method: "POST", body: JSON.stringify({ everywhere }) });
+  } catch (err) {
+    if (err.status !== 401) return toast(`You are still signed in. ${err.message}`, "error");
+  }
+  clearAuth();
+  history.replaceState(null, "", "/");
+  location.reload();
 }
 
 const changePassword = () => openForm({
-  title: "Change your password", submit: "Change password",
+  title: "Change your password", submit: "Change password", note: html`This signs you out on your other devices. <button type="button" class="link" data-everywhere>Only sign out everywhere</button>`,
   fields: [{ name: "old_password", label: "Current password", type: "password", required: true, wide: true }, { name: "new_password", label: "New password", type: "password", required: true, wide: true, help: "At least 8 characters" }],
   onSubmit: async (d) => {
     await sendPassword(d.old_password, d.new_password);
     toast("Password changed");
   },
-});
+}).querySelector("[data-everywhere]").addEventListener("click", () => signOut(true));
 
 /** The step after signing in with a starting password. The server refuses everything else until it is done. */
 function choosePassword(old) {
@@ -227,8 +235,8 @@ function setUpCompany() {
     const submit = form.querySelector("[type=submit]");
     submit.disabled = true;
     try {
-      const res = await api("/api/v1/setup", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-      setAuth(res.access_token, "default");
+      await api("/api/v1/setup", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      setAuth("default");
       form.reset();
       await bootApp();
       $("setup-card").classList.add("hidden");
@@ -245,8 +253,17 @@ function setUpCompany() {
 /** Before signing in: a new installation is set up first, and the sample company offers its sign-in. */
 async function openSignIn() {
   $("login-screen").classList.remove("hidden");
-  const setup = await api("/api/v1/setup").catch(() => ({}));
+  $("login-privacy").textContent = location.protocol === "https:" ? "Your connection is encrypted." : isSecureContext ? "You are on the computer that runs TarasAI, so your password doesn't leave it." : "";
+  let setup = {};
+  try {
+    setup = await api("/api/v1/setup");
+  } catch (err) {
+    showLoginError(err.message); // such as a connection that isn't encrypted
+  }
   $("demo-note").classList.toggle("hidden", !setup.sample_company);
+  const { google } = await api("/api/v1/auth/options").catch(() => ({}));
+  $("google-btn").disabled = !google;
+  $("google-note").classList.toggle("hidden", Boolean(google));
   if (setup.needed) setUpCompany();
 }
 
@@ -271,6 +288,42 @@ async function bootApp() {
   await show();
 }
 
+// Why Google sent someone back without signing them in
+const GOOGLE_SAYS = {
+  cancelled: "You stopped the Google sign-in. Try again, or use your password.",
+  expired: "That took too long. Try again.",
+  not_verified: "Google hasn't verified that email address yet.",
+  no_user: "Nobody here uses that Google address. Ask your administrator to add it, or use your password.",
+  other_account: "That email belongs to a different Google account than last time. Ask your administrator.",
+  needs_code: "This sign-in also needs a code. Use your email and password.",
+  not_set_up: "Google sign-in is not set up yet. Use your email and password.",
+  unreachable: "Google can't be reached. Check the internet connection, or use your password.",
+};
+
+/** Back from Google: note how it went, and take it out of the address. */
+function backFromGoogle() {
+  const result = new URLSearchParams(location.search).get("google");
+  if (!result) return;
+  history.replaceState(null, "", "/");
+  if (result === "ok") setAuth(state.tenantId);
+  else showLoginError(GOOGLE_SAYS[result] || "Google sign-in didn't work. Try again, or use your password.");
+}
+
+$("google-btn").onclick = async () => {
+  const tenantId = $("login-tenant").value.trim() || "default";
+  $("google-btn").disabled = true;
+  try {
+    const { url } = await api("/api/v1/auth/google/start", { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) });
+    state.tenantId = tenantId;
+    localStorage.setItem("erp_tenant", tenantId);
+    location.assign(url);
+  } catch (err) {
+    showLoginError(err.message);
+    $("google-btn").disabled = false;
+  }
+};
+$("login-show").onchange = (e) => { $("login-password").type = e.target.checked ? "text" : "password"; };
+
 function showLoginError(message) {
   $("login-error").textContent = message;
   $("login-error").classList.remove("hidden");
@@ -287,7 +340,7 @@ $("login-form").onsubmit = async (e) => {
     const known = `erp_device:${tenantId}:${email.toLowerCase()}`; // so other people's wrong tries never make this browser wait
     const res = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, email, password: $("login-password").value, device: localStorage.getItem(known) || "" }) });
     localStorage.setItem(known, res.device);
-    setAuth(res.access_token, tenantId);
+    setAuth(tenantId);
     if (res.must_change_password) choosePassword($("login-password").value);
     else await bootApp();
   } catch (err) {
@@ -302,11 +355,7 @@ $("demo-fill").onclick = () => {
   $("login-form").querySelector("[type=submit]").focus();
 };
 $("user-info").onclick = () => changePassword();
-$("logout-btn").onclick = () => {
-  clearAuth();
-  location.hash = "";
-  location.reload();
-};
+$("logout-btn").onclick = () => signOut();
 
 $("menu-btn").innerHTML = icon("menu");
 $("logout-btn").innerHTML = icon("logout");
@@ -314,5 +363,7 @@ $("new-btn").innerHTML = html`${icon("plus")}New`;
 $("find-btn").innerHTML = html`${icon("search")}<span>Find anything</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd>`;
 paintTheme();
 startUi();
-if (state.token) bootApp();
+backFromGoogle();
+await moveOldSession();
+if (state.signedIn) bootApp();
 else openSignIn();

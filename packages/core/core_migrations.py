@@ -77,6 +77,20 @@ def _migrate_core_004_token_version(db: DatabaseAdapter) -> None:
         db.execute("ALTER TABLE core_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
 
 
+def _migrate_core_005_sign_in(db: DatabaseAdapter) -> None:
+    if "sso_subject" not in set(db.table_columns("core_users")):
+        db.execute("ALTER TABLE core_users ADD COLUMN sso_subject TEXT")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS core_sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, "
+        "method TEXT NOT NULL, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_core_sessions_user ON core_sessions (tenant_id, user_id)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS core_sign_in_providers (tenant_id TEXT NOT NULL, provider TEXT NOT NULL, client_id TEXT NOT NULL, "
+        "secret_sealed TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (tenant_id, provider))"
+    )
+
+
 CORE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     (
         "core_001_initial",
@@ -340,4 +354,5 @@ CORE_MIGRATIONS: List[Tuple[str, MigrationAction]] = [
     ("core_002_hardening", _migrate_core_002_hardening),
     ("core_003_demo_pw_flag", _migrate_core_003_demo_pw_flag),
     ("core_004_token_version", _migrate_core_004_token_version),
+    ("core_005_sign_in", _migrate_core_005_sign_in),
 ]

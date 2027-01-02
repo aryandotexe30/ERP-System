@@ -20,7 +20,7 @@ from email.message import EmailMessage
 from email.utils import format_datetime, localtime, make_msgid, parseaddr
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from packages.modules.ai_assistant.sealing import seal, unseal
+from packages.core.sealing import seal, unseal
 from packages.modules.dms_portals import channels
 from packages.modules.dms_portals.common import Actor, new_id, text, utc_now_iso
 

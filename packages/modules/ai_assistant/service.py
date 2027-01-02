@@ -9,7 +9,7 @@ from packages.modules.ai_assistant.assistant import AssistantMixin
 from packages.modules.ai_assistant.google import Google
 from packages.modules.ai_assistant.provider import DEFAULT_MODELS, MODELS, PROVIDERS, Anthropic, ProviderError, cost_of, known, searches_in
 from packages.modules.ai_assistant.research import ResearchMixin
-from packages.modules.ai_assistant.sealing import seal, unseal
+from packages.core.sealing import seal, unseal
 from packages.modules.dms_portals.common import Actor, choice, dt, json, new_id, number, text, utc_now_iso
 
 FILE_KINDS = ("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif")

@@ -40,9 +40,10 @@ export async function certificateScreen(view, id) {
     print: () => {
       const page = window.open("", "_blank");
       if (!page) throw new Error("The browser blocked the print window. Allow pop-ups for this site");
-      page.document.write(html`<!doctype html><title>${c.coa_no}</title><style>${PRINT}</style><button onclick="print()">Print or save as PDF</button>
+      page.document.write(html`<!doctype html><title>${c.coa_no}</title><style>${PRINT}</style><button>Print or save as PDF</button>
         <h1>Certificate of Analysis</h1><p>${c.company}</p>${certificateBody(c, row.status, row.revoke_reason)}<div class="sign"><div>Inspected by<br>${c.inspected_by}</div><div>Approved by<br>${c.issued_by}</div></div>`);
       page.document.close();
+      page.document.querySelector("button").onclick = () => page.print();
     },
   };
 }

@@ -160,6 +160,11 @@ dialog legend + * { clear: both; }
 .login-card { width: 100%; max-width: 360px; }
 .login-card h2 { font-size: 1.7rem; margin-bottom: 22px; }
 .login-card .btn { min-height: 46px; }
+.google-btn { gap: 10px; }
+.google-btn:disabled svg { filter: grayscale(1); opacity: 0.5; }
+.login-card .center { margin-top: 8px; text-align: center; }
+.or { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--muted); font-size: 0.9rem; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .login-card details { margin-bottom: 14px; }
 .login-card summary { color: var(--muted); cursor: pointer; font-size: 0.93rem; margin-bottom: 10px; }
 .brand { display: flex; align-items: center; gap: 11px; font-weight: 700; font-size: 1.32rem; letter-spacing: -0.01em; }
@@ -271,6 +276,8 @@ td:first-child > .btn:only-child:hover { text-decoration: underline; text-underl
 
 .error-box { background: var(--danger-soft); color: var(--danger); padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-weight: 550; }
 .note { background: var(--warn-soft); color: var(--warn); padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
+.steps { padding-left: 22px; }
+.steps li { margin-bottom: 10px; }
 .code-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; }
 .toast { position: fixed; left: 50%; bottom: 28px; translate: -50% 0; z-index: 999; max-width: min(520px, 92vw); padding: 12px 20px; border-radius: 10px; background: #171b35; color: #fff; font-weight: 550; box-shadow: var(--shadow-high); border: 1px solid rgba(255, 255, 255, 0.14); }
 .toast.is-error { background: #9c1f29; }

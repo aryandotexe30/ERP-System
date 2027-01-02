@@ -1,8 +1,8 @@
-"""Encrypts the provider key before it is stored.
+"""Encrypts a secret, such as a provider key, before it is stored.
 
 The program runs without extra packages and Python's own library has no cipher, so this uses HMAC-SHA256 in counter
 mode and then a second HMAC over the result (encrypt, then authenticate). The secret it derives its keys from is kept
-outside the database, so a copy or backup of the database alone does not reveal the provider key.
+outside the database, so a copy or backup of the database alone does not reveal the secret.
 """
 from __future__ import annotations
 

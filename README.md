@@ -21,6 +21,15 @@ python3 erp_cli.py serve --db ./data/erp.db --port 8080 --mode onprem
 Open `http://localhost:8080` in your browser.
 - Default admin credentials (demo): `admin@msme-erp.local` / `Admin@1234`
 
+### Opening it from phones and other computers
+Other devices get in over HTTPS only. Add `--https-port 8443` and the program prints the addresses to open. It makes its own
+certificate, next to the database, which each device must trust once. With a certificate for your own domain, add `--cert` and `--key`.
+Behind a proxy that handles HTTPS, let the proxy send `X-Forwarded-Proto: https`.
+
+### Signing in with Google
+Settings > Sign-in shows the steps. Google lets in people you have already added, by their verified email. It works on `localhost` and on
+your own domain. Google doesn't accept network addresses such as `192.168.1.5`.
+
 ## Cloud SaaS Mode
 ```bash
 DEPLOYMENT_MODE=saas DB_BACKEND=postgres DATABASE_URL=postgresql://... STORAGE_BACKEND=s3 \

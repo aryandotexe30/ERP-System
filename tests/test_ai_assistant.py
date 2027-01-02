@@ -16,7 +16,7 @@ from packages.modules.ai_assistant.assistant import calculate, numbers_in, unkno
 from packages.modules.ai_assistant.google import Google, from_google
 from packages.modules.ai_assistant.provider import MODELS, SEARCH_ONLY, Anthropic, ProviderError, cost_of, known
 from packages.modules.ai_assistant.research import read_answer
-from packages.modules.ai_assistant.sealing import seal, unseal
+from packages.core.sealing import seal, unseal
 from packages.modules.ai_assistant.service import Providers
 
 KEY = "sk-ant-api03-stand-in-for-tests"

@@ -8,7 +8,7 @@ import os
 import secrets
 import struct
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from packages.contracts import events_schema
 from packages.contracts.core_contracts import AuthContract
@@ -54,21 +54,47 @@ def _perm_matches(grants: List[str], permission: str) -> bool:
     return False
 
 
+PASSWORD_ROUNDS = 600_000  # PBKDF2-HMAC-SHA256, as OWASP advises. Raise it over time: older hashes are renewed at the next sign-in.
+SESSION_SECONDS = 86_400
+
+
+def _derive(password: str, salt: str, rounds: int) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), rounds).hex()
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
-    return f"pbkdf2_sha256${salt}${dk.hex()}"
+    return f"pbkdf2_sha256${PASSWORD_ROUNDS}${salt}${_derive(password, salt, PASSWORD_ROUNDS)}"
+
+
+def _hash_parts(stored_hash: str) -> Tuple[int, str, str]:
+    """Rounds, salt and digest. Hashes made before the rounds were written down used 120,000."""
+    parts = stored_hash.split("$")
+    if parts[0] != "pbkdf2_sha256" or len(parts) not in (3, 4):
+        raise ValueError("Unknown password hash")
+    return (int(parts[1]), parts[2], parts[3]) if len(parts) == 4 else (120_000, parts[1], parts[2])
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
     try:
-        algo, salt, hex_dk = stored_hash.split("$", 2)
-        if algo != "pbkdf2_sha256":
-            return False
-        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
-        return hmac.compare_digest(dk.hex(), hex_dk)
+        rounds, salt, digest = _hash_parts(stored_hash)
     except ValueError:
         return False
+    return hmac.compare_digest(_derive(password, salt, rounds), digest)
+
+
+def hash_is_old(stored_hash: str) -> bool:
+    return _hash_parts(stored_hash)[0] < PASSWORD_ROUNDS
+
+
+def check_new_password(password: str, *known: str) -> None:
+    """Refuse what is guessed first: short ones, one repeated character, plain runs, and the person's own name or email."""
+    low = str(password or "").lower()
+    if len(low) < 8:
+        raise ValueError("Use a password of at least 8 characters")
+    obvious = {"password", "password1", "password123", "qwertyuiop", "qwerty123", "iloveyou", "welcome1", "welcome123", "admin123", "admin1234"}
+    if len(set(low)) == 1 or low in "01234567890123456789" or low in obvious or low in {k.lower().strip() for k in known if k}:
+        raise ValueError("That password is too easy to guess. Choose another one")
 
 
 def _b64url(data: bytes) -> str:
@@ -102,6 +128,7 @@ class AuthService(AuthContract):
         self.db = db
         self.config = config
         self.events = events
+        self._decoy_hash = ""
 
     def ensure_system_roles(self, tenant_id: str) -> Dict[str, str]:
         role_ids: Dict[str, str] = {}
@@ -178,7 +205,7 @@ class AuthService(AuthContract):
         assert user is not None
         return user
 
-    def issue_jwt(self, user: Dict[str, Any], ttl_seconds: int = 86400) -> str:
+    def issue_jwt(self, user: Dict[str, Any], ttl_seconds: int = SESSION_SECONDS, session_id: str = "", method: str = "") -> str:
         header = {"alg": "HS256", "typ": "JWT"}
         now = int(time.time())
         payload = {
@@ -190,6 +217,8 @@ class AuthService(AuthContract):
             "iat": now,
             "exp": now + ttl_seconds,
         }
+        if session_id:
+            payload.update({"sid": session_id, "amr": method})
         signing_input = f"{_b64url(json.dumps(header).encode())}.{_b64url(json.dumps(payload).encode())}"
         sig = hmac.new(self.config.jwt_secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256).digest()
         return f"{signing_input}.{_b64url(sig)}"
@@ -210,20 +239,56 @@ class AuthService(AuthContract):
         except Exception:
             return None
 
+    def start_session(self, user: Dict[str, Any], method: str = "password") -> Dict[str, Any]:
+        """Sign someone in. The session is kept here too, so that signing out ends it for good."""
+        now = int(time.time())
+        sid = new_id("ses")
+        self.db.execute("DELETE FROM core_sessions WHERE tenant_id = ? AND expires_at < ?", (user["tenant_id"], now))
+        self.db.execute(
+            "INSERT INTO core_sessions (id, tenant_id, user_id, method, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (sid, user["tenant_id"], user["id"], method, utc_now_iso(), now + SESSION_SECONDS),
+        )
+        return {"access_token": self.issue_jwt(user, SESSION_SECONDS, sid, method), "token_type": "bearer", "user": user}
+
+    def end_session(self, tenant_id: str, session_id: str) -> None:
+        self.db.execute("DELETE FROM core_sessions WHERE tenant_id = ? AND id = ?", (tenant_id, session_id))
+
+    def end_all_sessions(self, tenant_id: str, user_id: str) -> None:
+        """Every earlier sign-in of this person stops working, on every device."""
+        self.db.execute("UPDATE core_users SET token_version = COALESCE(token_version, 0) + 1 WHERE tenant_id = ? AND id = ?", (tenant_id, user_id))
+        self.db.execute("DELETE FROM core_sessions WHERE tenant_id = ? AND user_id = ?", (tenant_id, user_id))
+
+    def user_of_token(self, token: str) -> Optional[Dict[str, Any]]:
+        """Who a session belongs to, with `session_id` and `signed_in_with`, or None when it is no longer good."""
+        claims = self.verify_jwt(token)
+        if not claims:
+            return None
+        user = self.get_user(str(claims["tenant_id"]), str(claims["sub"]))
+        if not user or not user["is_active"] or int(claims.get("tv", 0)) != int(user.get("token_version") or 0):
+            return None
+        sid = claims.get("sid", "")
+        if sid and not self.db.fetchone("SELECT id FROM core_sessions WHERE tenant_id = ? AND id = ? AND user_id = ?", (user["tenant_id"], sid, user["id"])):
+            return None
+        return {**user, "session_id": sid, "signed_in_with": claims.get("amr", "password")}
+
     def authenticate(self, tenant_id: str, email: str, password: str, totp_code: Optional[str] = None) -> Optional[Dict[str, Any]]:
         row = self.db.fetchone(
             "SELECT * FROM core_users WHERE tenant_id = ? AND email = ? AND is_active = 1",
             (tenant_id, email.lower().strip()),
         )
-        if not row or not verify_password(password, row["password_hash"]):
+        # The same work whether or not the email exists
+        self._decoy_hash = self._decoy_hash or hash_password(secrets.token_urlsafe(16))
+        right = verify_password(password, row["password_hash"] if row else self._decoy_hash)
+        if not row or not right:
             return None
         if row["mfa_enabled"] and row["mfa_secret"]:
             if not totp_code or not verify_totp(row["mfa_secret"], totp_code):
                 raise PermissionError("Invalid or missing 2FA TOTP code")
+        if hash_is_old(row["password_hash"]):
+            self.db.execute("UPDATE core_users SET password_hash = ? WHERE tenant_id = ? AND id = ?", (hash_password(password), tenant_id, row["id"]))
         user = self.get_user(tenant_id, row["id"])
         assert user is not None
-        token = self.issue_jwt(user)
-        return {"access_token": token, "token_type": "bearer", "user": user}
+        return self.start_session(user)
 
     def enable_mfa(self, tenant_id: str, user_id: str) -> Dict[str, Any]:
         secret_b32 = base64.b32encode(os.urandom(20)).decode("ascii").rstrip("=")
@@ -246,24 +311,20 @@ class AuthService(AuthContract):
         return {"id": kid, "name": name, "api_key": raw, "prefix": prefix, "scopes": scopes or ["*"]}
 
     def change_password(self, tenant_id: str, user_id: str, old_password: str, new_password: str) -> Dict[str, Any]:
-        if len(new_password or "") < 8:
-            raise ValueError("New password must be at least 8 characters")
-        row = self.db.fetchone("SELECT password_hash FROM core_users WHERE tenant_id = ? AND id = ?", (tenant_id, user_id))
+        row = self.db.fetchone("SELECT email, full_name, password_hash FROM core_users WHERE tenant_id = ? AND id = ?", (tenant_id, user_id))
         if not row or not verify_password(old_password, row["password_hash"]):
             raise PermissionError("Current password is incorrect")
-        self.db.execute(
-            "UPDATE core_users SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 0) + 1 "
-            "WHERE tenant_id = ? AND id = ?",
-            (hash_password(new_password), tenant_id, user_id),
-        )
-        user = self.get_user(tenant_id, user_id)
-        access_token = self.issue_jwt(user) if user else ""
-        return {
-            "user_id": user_id,
-            "must_change_password": False,
-            "access_token": access_token,
-            "token_type": "bearer",
-        }
+        check_new_password(new_password, row["email"], row["full_name"])
+        with self.db.transaction(tenant_id):
+            self.db.execute(
+                "UPDATE core_users SET password_hash = ?, must_change_password = 0 WHERE tenant_id = ? AND id = ?",
+                (hash_password(new_password), tenant_id, user_id),
+            )
+            self.end_all_sessions(tenant_id, user_id)
+            user = self.get_user(tenant_id, user_id)
+            assert user is not None
+            session = self.start_session(user)
+        return {"user_id": user_id, "must_change_password": False, "access_token": session["access_token"], "token_type": "bearer"}
 
     def authenticate_api_key(self, raw_key: str) -> Optional[Dict[str, Any]]:
         key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
@@ -271,7 +332,7 @@ class AuthService(AuthContract):
         if not row:
             return None
         user = self.get_user(row["tenant_id"], row["user_id"])
-        if not user:
+        if not user or not user["is_active"]:
             return None
         user["api_key_scopes"] = json.loads(row["scopes_json"] or '["*"]')
         return user

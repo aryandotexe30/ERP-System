@@ -67,13 +67,13 @@ async function peopleTab(view) {
   ], users, { search: "Find a person", export: "People" }), { actions: button("Add a person", "create", {}, "primary") }));
   view.actions = {
     create: () => openForm({
-      title: "Add a person", submit: "Add person", note: "Tell them the password yourself. They can change it after signing in.",
+      title: "Add a person", submit: "Add person", note: "Tell them the password yourself. They choose their own the first time they sign in. To let them in with Google, use the email of their Google account.",
       fields: [{ name: "full_name", label: "Name", required: true }, { name: "email", label: "Email, used to sign in", type: "email", required: true }, { name: "role", label: "What they can use", type: "select", required: true, options: roles.map((r) => [r.name, ROLES[r.name] ? `${roleName(r.name)}: ${ROLES[r.name].toLowerCase()}` : roleName(r.name)]) },
         { name: "department", label: "Department", value: "General" }, { name: "password", label: "Starting password", type: "password", required: true, help: "At least 8 characters" }],
       onSubmit: async ({ role, ...d }) => {
         if (d.password.length < 8) throw new Error("The password needs at least 8 characters.");
         if (users.some((u) => u.email === d.email.toLowerCase())) throw new Error("Someone already signs in with that email.");
-        await view.post("/core/users", { ...d, roles: [role] });
+        await view.post("/core/users", { ...d, roles: [role], must_change_password: true });
         view.toast(`${d.full_name} can sign in now`);
         view.reload();
       },
@@ -97,6 +97,39 @@ async function approvalsTab(view) {
   };
 }
 
+const NO_GOOGLE = /^(\d+\.){3}\d+$|\.local$/; // network addresses, which Google doesn't accept
+
+async function signInTab(view) {
+  const google = await view.get("/core/sign-in-settings");
+  const { hostname, origin } = new URL(google.return_address);
+  const refused = hostname !== "127.0.0.1" && NO_GOOGLE.test(hostname);
+  view.show(html`${card("Sign in with Google", google.client_id
+    ? html`<p>${badge("active", "On")} People you have added under People can use the Google account with the same email. Nobody else gets in. Passwords still work.</p>${facts([["Client ID", google.client_id], ["Works at", origin]])}`
+    : html`<p>Let your people sign in with their Google account instead of a password. Only those you have added under People get in, and passwords keep working. You need a free ID from Google, which takes about ten minutes.</p>
+      ${refused && html`<div class="note">Google doesn't accept the address ${origin}. Open TarasAI at localhost or at your own domain to set this up.</div>`}
+      <ol class="steps">
+        <li>Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud, Clients</a> and sign in. Create a project if it asks for one.</li>
+        <li>If it says the app isn't registered, press Get started. Enter TarasAI as the name and your email, and choose External.</li>
+        <li>Press Create client and choose Web application.</li>
+        <li>Under Authorised redirect URIs, add exactly this address:<div class="code-box mt-8">${google.return_address}</div></li>
+        <li>Press Create. Copy the client ID and the client secret straight away, because Google shows the secret only once.</li>
+        <li>Under Audience, press Publish app, so that everyone you added can use it.</li>
+        <li>Press Enter the ID here and paste both.</li>
+      </ol>`, { actions: google.client_id ? button("Turn off", "remove") : button("Enter the ID", "enter", {}, "primary") })}
+    ${card("How sign-ins are protected", html`<ul class="steps"><li>Passwords are stored scrambled and can't be read back, not even by you.</li><li>A sign-in lasts a day. Signing out ends it at once, and a new password ends it on every device.</li><li>Repeated wrong passwords have to wait.</li><li>${location.protocol === "https:" ? "This connection is encrypted." : "Right now you are on the computer that runs TarasAI. Other devices can only sign in over an encrypted https:// address."}</li></ul>`)}`);
+  view.actions = {
+    enter: () => openForm({
+      title: "Google client ID", submit: "Check and turn on", note: "TarasAI checks them with Google before it saves them.",
+      fields: [{ name: "client_id", label: "Client ID", required: true, wide: true, placeholder: "….apps.googleusercontent.com" }, { name: "client_secret", label: "Client secret", type: "password", required: true, wide: true }],
+      onSubmit: async (d) => { await view.put("/core/sign-in-settings", d); view.toast("Google sign-in is on"); view.reload(); },
+    }),
+    remove: () => openForm({
+      title: "Turn off Google sign-in?", submit: "Turn off", note: "Everyone signs in with their password again. Make sure they have one.",
+      onSubmit: async () => { await view.api("/api/v1/core/sign-in-settings", { method: "DELETE" }); view.toast("Google sign-in is off"); view.reload(); },
+    }),
+  };
+}
+
 async function historyTab(view) {
   const [{ integrity, logs }, { users }] = await Promise.all([view.get("/core/audit-logs"), view.get("/core/users")]);
   const names = Object.fromEntries(users.map((u) => [u.id, u.full_name]));
@@ -105,4 +138,4 @@ async function historyTab(view) {
   ], logs, { search: "Find a person or action", export: "History" }), { note: "Entries can't be edited or removed", actions: integrity.valid ? badge("passed", `${qty(integrity.checked)} entries checked`) : badge("failed", "The history has been altered") }));
 }
 
-export const renderAdmin = screens({ base: "/api/v1", tabs: [["company", "Company and data", companyTab], ["people", "People", peopleTab], ["approvals", "Approvals", approvalsTab], ["history", "History", historyTab]] });
+export const renderAdmin = screens({ base: "/api/v1", tabs: [["company", "Company and data", companyTab], ["people", "People", peopleTab], ["sign-in", "Sign-in", signInTab], ["approvals", "Approvals", approvalsTab], ["history", "History", historyTab]] });

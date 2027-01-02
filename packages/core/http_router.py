@@ -13,6 +13,14 @@ class HTTPError(Exception):
         self.message = message
 
 
+class Redirect(Exception):
+    """Raised by a route to send the browser to another address."""
+
+    def __init__(self, location: str) -> None:
+        super().__init__(location)
+        self.location = location
+
+
 @dataclass
 class Request:
     method: str
@@ -25,6 +33,8 @@ class Request:
     company_id: str = ""
     user: Optional[Dict[str, Any]] = None
     ip_address: str = ""
+    cookies: Dict[str, str] = field(default_factory=dict)
+    set_cookies: List[str] = field(default_factory=list)  # whole Set-Cookie values to send back with the answer
 
     def require_user(self) -> Dict[str, Any]:
         if not self.user:

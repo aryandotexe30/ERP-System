@@ -1,5 +1,5 @@
 // One printable document: /print.html?doc=<type>&id=<record id>
-import { api, state } from "./api.js";
+import { api, moveOldSession, state } from "./api.js";
 import { date, html, qty } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
@@ -111,7 +111,8 @@ function whatsapp(d) {
 async function start() {
   const query = new URLSearchParams(location.search);
   const portal = query.has("portal"); // opened by a customer or supplier, with their own sign-in
-  if (!portal && !state.token) throw new Error("Sign in to TarasAI first, then open this document again.");
+  if (!portal) await moveOldSession();
+  if (!portal && !state.signedIn) throw new Error("Sign in to TarasAI first, then open this document again.");
   const which = `${encodeURIComponent(query.get("doc"))}/${encodeURIComponent(query.get("id"))}`;
   const d = portal ? await (await import("/modules/dms_portals/portal_api.js")).portalApi(`/print/${which}`) : await api(`/api/v1/documents/${which}`);
   document.title = `${d.title} ${d.number}`; // becomes the file name of the PDF

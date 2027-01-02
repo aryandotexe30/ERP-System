@@ -5,7 +5,7 @@ import re
 import secrets
 from typing import Any, Dict, List, Optional
 
-from packages.core.auth import hash_password, verify_password
+from packages.core.auth import hash_is_old, hash_password, verify_password
 from packages.modules.dms_portals.common import Actor, choice, dt, new_id, required, text, utc_now_iso
 from packages.modules.dms_portals.listeners import ListenersMixin
 
@@ -148,6 +148,8 @@ class PortalAccountsMixin(ListenersMixin):
         if not account:
             self._note_failure(tid, email, ip)
             raise PortalSignInError(WRONG)
+        if hash_is_old(row["password_hash"]):
+            self._update("dms_portal_accounts", tid, account.id, {"password_hash": hash_password(password)})
         return self._start_session(account)
 
     def _start_session(self, account: PortalAccount) -> Dict[str, Any]:
