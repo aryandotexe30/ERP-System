@@ -427,26 +427,29 @@ class AuthService(AuthContract):
             self.create_role(tenant_id, "PlatformAdmin", ["*", "platform.admin"], "Cloud SaaS platform operator")
         return self.create_user(tenant_id, email, full_name, password, roles=["PlatformAdmin"], department="Platform")
 
+    _USER = (
+        "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, must_change_password, token_version, sso_provider, created_at "
+        "FROM core_users WHERE tenant_id = ?"
+    )
+    _ROLES = (
+        "SELECT ur.user_id, r.name, r.tenant_id, r.permissions_json FROM core_roles r JOIN core_user_roles ur ON ur.role_id = r.id "
+        "WHERE ur.tenant_id = ?"
+    )
+
+    @staticmethod
+    def _with_roles(user: Dict[str, Any], roles: List[Dict[str, Any]]) -> Dict[str, Any]:
+        user["roles"] = [r["name"] for r in roles]
+        user["permissions"] = sorted({p for r in roles if r["tenant_id"] == user["tenant_id"] for p in json.loads(r["permissions_json"] or "[]")})
+        return user
+
     def get_user(self, tenant_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-        row = self.db.fetchone(
-            "SELECT id, tenant_id, email, full_name, branch_id, department, language, is_active, mfa_enabled, must_change_password, token_version, sso_provider, created_at "
-            "FROM core_users WHERE tenant_id = ? AND id = ?",
-            (tenant_id, user_id),
-        )
+        row = self.db.fetchone(f"{self._USER} AND id = ?", (tenant_id, user_id))
         if not row:
             return None
-        role_rows = self.db.fetchall(
-            "SELECT r.name FROM core_roles r JOIN core_user_roles ur ON ur.role_id = r.id "
-            "WHERE ur.tenant_id = ? AND ur.user_id = ? ORDER BY r.name ASC",
-            (tenant_id, user_id),
-        )
-        row["roles"] = [r["name"] for r in role_rows]
-        row["permissions"] = self.get_user_permissions(tenant_id, user_id)
-        return row
+        return self._with_roles(row, self.db.fetchall(f"{self._ROLES} AND ur.user_id = ? ORDER BY r.name ASC", (tenant_id, user_id)))
 
     def list_users(self, tenant_id: str) -> List[Dict[str, Any]]:
-        rows = self.db.fetchall(
-            "SELECT id FROM core_users WHERE tenant_id = ? ORDER BY created_at ASC",
-            (tenant_id,),
-        )
-        return [u for r in rows if (u := self.get_user(tenant_id, r["id"])) is not None]
+        roles: Dict[str, List[Dict[str, Any]]] = {}
+        for r in self.db.fetchall(f"{self._ROLES} ORDER BY r.name ASC", (tenant_id,)):
+            roles.setdefault(r["user_id"], []).append(r)
+        return [self._with_roles(u, roles.get(u["id"], [])) for u in self.db.fetchall(f"{self._USER} ORDER BY created_at ASC", (tenant_id,))]

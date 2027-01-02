@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from packages.core.utils import new_id, round_cost, round_money, round_qty, to_decimal, today_iso, utc_now_iso
 
@@ -86,6 +88,14 @@ def required(data: Dict[str, Any], *keys: str) -> None:
         raise ValueError(f"Missing: {', '.join(missing)}")
 
 
+# Recipes, routes and machines: small tables that a plan reads again and again, a few rows at a time.
+RECIPE_TABLES = {
+    "mfg_boms", "mfg_bom_lines", "mfg_bom_outputs", "mfg_item_params", "mfg_routing_ops",
+    "mfg_work_centers", "mfg_machines", "mfg_shifts", "mfg_work_center_shifts",
+}
+_here = threading.local()
+
+
 class ManufacturingBase:
     """Shared plumbing. Public write methods run in one transaction, so a failure leaves nothing half-done."""
 
@@ -122,28 +132,77 @@ class ManufacturingBase:
             return format(value, "f")
         return int(value) if isinstance(value, bool) else value
 
+    @contextmanager
+    def _in_bulk(self, kept: Optional[Dict[Any, Any]] = None) -> Iterator[Dict[Any, Any]]:
+        """For work that only reads. Inside the block each recipe table, and the stock of all items, is read once and kept.
+
+        The block gives what it keeps, and a later block can go on with that.
+        """
+        if getattr(_here, "kept", None) is not None:
+            yield _here.kept
+            return
+        _here.kept = {} if kept is None else kept
+        try:
+            yield _here.kept
+        finally:
+            _here.kept = None
+
+    @staticmethod
+    def _once(key: Any, read: Any) -> Any:
+        """What was read under this key inside `_in_bulk`, or None outside it."""
+        kept = getattr(_here, "kept", None)
+        if kept is None:
+            return None
+        if key not in kept:
+            kept[key] = read()
+        return kept[key]
+
     def _get(self, table: str, tid: str, row_id: Any, label: str, cid: Optional[str] = None) -> Dict[str, Any]:
-        row = self.db.fetchone(f"SELECT * FROM {table} WHERE tenant_id = ? AND id = ?", (tid, str(row_id or "")))
+        row = next(iter(self._rows(table, tid, id=str(row_id or ""))), None)
         if not row or (cid is not None and row["company_id"] != cid):
             raise KeyError(f"{label} not found: {row_id}")
         return row
 
     def _rows(self, table: str, tid: str, order: str = "", **where: Any) -> List[Dict[str, Any]]:
+        ordered = f" ORDER BY {order}" if order else ""
+        if where and table in RECIPE_TABLES:
+            def read() -> Dict[Any, List[Dict[str, Any]]]:
+                groups: Dict[Any, List[Dict[str, Any]]] = {}
+                for row in self.db.fetchall(f"SELECT * FROM {table} WHERE tenant_id = ?{ordered}", [tid]):
+                    groups.setdefault(tuple(row[c] for c in where), []).append(row)
+                return groups
+            groups = self._once((table, tid, order, tuple(where)), read)
+            if groups is not None:
+                return [dict(row) for row in groups.get(tuple(where.values()), [])]
         clause = "".join(f" AND {c} = ?" for c in where)
-        return self.db.fetchall(
-            f"SELECT * FROM {table} WHERE tenant_id = ?{clause}{' ORDER BY ' + order if order else ''}",
-            [tid, *where.values()],
-        )
+        return self.db.fetchall(f"SELECT * FROM {table} WHERE tenant_id = ?{clause}{ordered}", [tid, *where.values()])
+
+    def _rows_by(self, table: str, tid: str, column: str, ids: Sequence[str], order: str = "") -> Dict[str, List[Dict[str, Any]]]:
+        """The rows that belong to any of these, by the one they belong to."""
+        found: Dict[str, List[Dict[str, Any]]] = {i: [] for i in ids}
+        for at in range(0, len(ids), 500):
+            some = ids[at : at + 500]
+            for row in self.db.fetchall(
+                f"SELECT * FROM {table} WHERE tenant_id = ? AND {column} IN ({', '.join('?' for _ in some)}){' ORDER BY ' + order if order else ''}", [tid, *some],
+            ):
+                found[row[column]].append(row)
+        return found
 
     def _log(self, tid: str, actor: str, action: str, entity: str, entity_id: str, values: Optional[Dict[str, Any]] = None) -> None:
         self.audit.log(tid, actor, f"manufacturing.{action}", entity, entity_id, new_values=values)
 
     # ── Master data owned by other modules ─────────────────────────────────
     def _item(self, tid: str, cid: str, item_id: Any) -> Dict[str, Any]:
-        item = self.inventory.get_item(tid, str(item_id or ""))
+        known = self._once(("items", tid), lambda: {r["id"]: r for r in self.db.fetchall("SELECT * FROM inv_items WHERE tenant_id = ?", (tid,))}) or {}
+        item = dict(known.get(item_id) or {}) or self.inventory.get_item(tid, str(item_id or ""))
         if not item or item["company_id"] != cid:
             raise KeyError(f"Item not found: {item_id}")
         return item
+
+    def _balance(self, tid: str, cid: str, item_id: str, warehouse_id: Optional[str] = None) -> Dict[str, Any]:
+        """An item's stock."""
+        known = self._once(("stock", tid, cid, warehouse_id), lambda: self.inventory.get_stock_balances(tid, cid, warehouse_id)) or {}
+        return known.get(item_id) or self.inventory.get_stock_balance(tid, cid, item_id, warehouse_id)
 
     def _label_items(self, tid: str, rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Present rows with sku, item_name and uom added."""

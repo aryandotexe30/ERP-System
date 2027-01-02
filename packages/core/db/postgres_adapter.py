@@ -34,10 +34,20 @@ def _translate_placeholders(sql: str) -> str:
     return "".join(out)
 
 
+def _only_reads(sql: str) -> bool:
+    """A plain SELECT. One that locks rows is not: it must always reach the database."""
+    words = sql.lstrip()[:7].upper()
+    return words.startswith("SELECT") and not re.search(r"\bFOR\s+(NO\s+KEY\s+)?(UPDATE|(KEY\s+)?SHARE)\b", sql, re.IGNORECASE)
+
+
 IDLE_SECONDS = 20  # an unused connection older than this may have been cut off at the other end
 
 
 class PostgresAdapter(DatabaseAdapter):
+    """Each statement outside `transaction()` is complete in itself, so the server ends it without being asked: one trip
+    instead of three. Inside `transaction()` nothing is kept until the block ends.
+    """
+
     backend_name = "postgres"
 
     def __init__(self, database_url: str, schema: str = "") -> None:
@@ -67,7 +77,10 @@ class PostgresAdapter(DatabaseAdapter):
             self.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
 
     def _inside(self, schema: str, base: Any) -> Any:
-        """A cursor that names the schema at the start of each transaction. A shared connection pool forgets it in between."""
+        """A cursor that names the schema at the start of each transaction. A shared connection pool forgets it in between.
+
+        Outside `transaction()` the two statements travel together, and PostgreSQL treats them as one transaction.
+        """
         idle = self._psycopg2.extensions.TRANSACTION_STATUS_IDLE
 
         class Inside(base):  # type: ignore[misc, valid-type]
@@ -82,6 +95,7 @@ class PostgresAdapter(DatabaseAdapter):
         conn = getattr(self._local, "conn", None)
         if conn is None or getattr(conn, "closed", 0):
             conn = self._take_idle() or self._psycopg2.connect(self.database_url)
+            conn.autocommit = True
             self._local.conn = conn
             self._local.tx_depth = 0
             with self._conns_lock:
@@ -106,6 +120,7 @@ class PostgresAdapter(DatabaseAdapter):
         if conn is None or conn.closed:
             return
         conn.rollback()
+        conn.autocommit = True
         with self._conns_lock:
             self._idle.append((conn, time.time()))
 
@@ -123,37 +138,73 @@ class PostgresAdapter(DatabaseAdapter):
     def _tx_depth(self) -> int:
         return int(getattr(self._local, "tx_depth", 0))
 
+    # ── Reads kept during one request ──────────────────────────────────────
+    @contextmanager
+    def remembering(self) -> Iterator[None]:
+        """Inside the block, this thread asks the same question only once. Anything it writes makes it forget every answer.
+
+        Inside `transaction()` nothing is remembered: what is read after taking a lock must be what the database holds then.
+        """
+        if getattr(self._local, "seen", None) is not None:  # already inside one
+            yield
+            return
+        self._local.seen = {}
+        try:
+            yield
+        finally:
+            self._local.seen = None
+
+    def _forget(self) -> None:
+        if getattr(self._local, "seen", None):
+            self._local.seen = {}
+
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
+        if not _only_reads(sql):
+            self._forget()
         # With values to fill in, the driver reads % as the start of one, so a % of our own (LIKE 'a%') is doubled.
         pg_sql = _translate_placeholders(sql.replace("%", "%%") if params else sql)
-        conn = self._conn()
-        cur = conn.cursor(cursor_factory=self._by_name)
-        try:
-            cur.execute(pg_sql, tuple(params) or None)
-        except Exception:
-            if self._tx_depth() == 0:
-                conn.rollback()  # or every later statement on this connection is refused
-            raise
-        if self._tx_depth() == 0:
-            conn.commit()
+        cur = self._conn().cursor(cursor_factory=self._by_name)
+        cur.execute(pg_sql, tuple(params) or None)
         return cur
 
     def executescript(self, script: str) -> None:
+        self._forget()
         conn = self._conn()
-        statements = [s.strip() for s in script.split(";") if s.strip()]
-        cur = conn.cursor(cursor_factory=self._plain)
-        for stmt in statements:
-            cur.execute(_translate_placeholders(stmt))
-        conn.commit()
+        alone = self._tx_depth() == 0
+        if alone:
+            conn.autocommit = False
+        try:
+            cur = conn.cursor(cursor_factory=self._plain)
+            for stmt in (s.strip() for s in script.split(";") if s.strip()):
+                cur.execute(_translate_placeholders(stmt))
+            conn.commit()
+        finally:
+            if alone:
+                self._end(conn)
+
+    @staticmethod
+    def _end(conn: Any) -> None:
+        """Back to one statement at a time. Whatever was not committed is undone."""
+        if not conn.closed:
+            conn.rollback()
+            conn.autocommit = True
+
+    def _read(self, sql: str, params: Sequence[Any]) -> List[Dict[str, Any]]:
+        """The rows, as the caller's own copies."""
+        seen = getattr(self._local, "seen", None)
+        if seen is None or self._tx_depth() or not _only_reads(sql):
+            return [dict(r) for r in self.execute(sql, params).fetchall()]
+        key = (sql, tuple((type(p), p) for p in params))  # 1, 1.0 and True are equal in Python but not in SQL
+        if key not in seen:
+            seen[key] = self.execute(sql, params).fetchall()
+        return [dict(r) for r in seen[key]]
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
-        cur = self.execute(sql, params)
-        row = cur.fetchone()
-        return dict(row) if row is not None else None
+        rows = self._read(sql, params)
+        return rows[0] if rows else None
 
     def fetchall(self, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
-        cur = self.execute(sql, params)
-        return [dict(r) for r in cur.fetchall()]
+        return self._read(sql, params)
 
     def list_tables(self) -> List[str]:
         rows = self.fetchall(
@@ -182,17 +233,17 @@ class PostgresAdapter(DatabaseAdapter):
             finally:
                 self._local.tx_depth = depth
             return
+        self._forget()
+        conn.autocommit = False
         self._local.tx_depth = 1
         try:
             if tenant_id:
                 self.ensure_tenant_rls_context(tenant_id)
             yield
             conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
         finally:
             self._local.tx_depth = 0
+            self._end(conn)
 
     def lock_row(self, table: str, tenant_id: str, row_id: str) -> None:
         safe_table = table.replace('"', '""')

@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from packages.contracts import events_schema
 from packages.contracts.finance_contract import FinanceContract
@@ -163,9 +163,10 @@ class InventoryService(InventoryContract):
             "SELECT * FROM inv_items WHERE tenant_id = ? AND company_id = ? ORDER BY sku ASC",
             (tenant_id, company_id),
         )
+        balance = self._all_stock(tenant_id, company_id)
         for it in items:
-            total_bal = self.get_stock_balance(tenant_id, company_id, it["id"], warehouse_id, include_quarantine=True)
-            atp_bal = self.get_stock_balance(tenant_id, company_id, it["id"], warehouse_id)
+            total_bal = balance(it["id"], warehouse_id, include_quarantine=True)
+            atp_bal = balance(it["id"], warehouse_id)
             it["on_hand"] = total_bal["on_hand"]
             it["reserved"] = atp_bal["reserved"]
             it["available"] = atp_bal["available"]
@@ -181,14 +182,9 @@ class InventoryService(InventoryContract):
             ("SCRAP", "Scrap & Rejection", "scrap"),
         ]
         result: Dict[str, Dict[str, Any]] = {}
+        there = {r["code"]: r for r in self.db.fetchall("SELECT * FROM inv_warehouses WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))}
         for code, name, wtype in defaults:
-            row = self.db.fetchone(
-                "SELECT * FROM inv_warehouses WHERE tenant_id = ? AND company_id = ? AND code = ?",
-                (tenant_id, company_id, code),
-            )
-            if not row:
-                row = self.create_warehouse(tenant_id, company_id, code, name, warehouse_type=wtype)
-            result[code] = row
+            result[code] = there.get(code) or self.create_warehouse(tenant_id, company_id, code, name, warehouse_type=wtype)
         return result
 
     def create_warehouse(
@@ -497,6 +493,10 @@ class InventoryService(InventoryContract):
                 (tenant_id, resolved_id),
             )
         }
+        return self._balance(resolved_id, warehouse_id, include_quarantine, ledger_rows, res_rows, q_batches)
+
+    @staticmethod
+    def _balance(item_id: str, warehouse_id: Optional[str], include_quarantine: bool, ledger_rows: List[Dict[str, Any]], res_rows: List[Dict[str, Any]], q_batches: Set[str]) -> Dict[str, Any]:
         on_hand = sum((to_decimal(r["qty_delta"]) for r in ledger_rows), Decimal("0"))
         quarantined_qty = Decimal("0")
         if q_batches:
@@ -514,7 +514,7 @@ class InventoryService(InventoryContract):
             available = max(Decimal("0"), on_hand - reserved - quarantined_qty)
         avg_cost = round_cost(stock_val / on_hand) if on_hand > 0 else Decimal("0.000000")
         return {
-            "item_id": resolved_id,
+            "item_id": item_id,
             "warehouse_id": warehouse_id,
             "on_hand": qty_float(on_hand),
             "reserved": qty_float(reserved),
@@ -523,6 +523,37 @@ class InventoryService(InventoryContract):
             "avg_unit_cost": cost_float(avg_cost),
             "stock_value": money_float(max(Decimal("0.00"), stock_val)),
         }
+
+    def _all_stock(self, tenant_id: str, company_id: str) -> Callable[..., Dict[str, Any]]:
+        """Read the stock of every item at once. The answer gives the same balance as `get_stock_balance`, without asking again."""
+        ledger: Dict[str, List[Dict[str, Any]]] = {}
+        reserved: Dict[str, List[Dict[str, Any]]] = {}
+        held: Dict[str, Set[str]] = {}
+        for r in self.db.fetchall(
+            "SELECT l.item_id, l.warehouse_id, w.warehouse_type, l.qty_delta, l.total_value, l.batch_no FROM inv_stock_ledger l "
+            "LEFT JOIN inv_warehouses w ON w.id = l.warehouse_id WHERE l.tenant_id = ? AND l.company_id = ?",
+            (tenant_id, company_id),
+        ):
+            ledger.setdefault(r["item_id"], []).append(r)
+        for r in self.db.fetchall("SELECT item_id, warehouse_id, qty FROM inv_reservations WHERE tenant_id = ? AND company_id = ? AND status = 'active'", (tenant_id, company_id)):
+            reserved.setdefault(r["item_id"], []).append(r)
+        for r in self.db.fetchall("SELECT item_id, batch_no FROM inv_batches WHERE tenant_id = ? AND status = 'quarantined'", (tenant_id,)):
+            held.setdefault(r["item_id"], set()).add(str(r["batch_no"]))
+
+        def balance(item_id: str, warehouse_id: Optional[str] = None, include_quarantine: bool = False) -> Dict[str, Any]:
+            moves, kept = ledger.get(item_id, []), reserved.get(item_id, [])
+            if warehouse_id:
+                moves, kept = ([r for r in rows if r["warehouse_id"] == warehouse_id] for rows in (moves, kept))
+            elif not include_quarantine:
+                moves = [r for r in moves if r["warehouse_type"] == "standard"]
+            return self._balance(item_id, warehouse_id, include_quarantine, moves, kept, held.get(item_id, set()))
+
+        return balance
+
+    def get_stock_balances(self, tenant_id: str, company_id: str, warehouse_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+        """`get_stock_balance` of every item of the company, by item."""
+        balance = self._all_stock(tenant_id, company_id)
+        return {r["id"]: balance(r["id"], warehouse_id) for r in self.db.fetchall("SELECT id FROM inv_items WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))}
 
     def record_manual_movement(
         self,
@@ -890,7 +921,8 @@ class InventoryService(InventoryContract):
             pct = (it["stock_value"] / total_val) * 100.0
             cum += pct
             cls = "A" if cum <= 70.0 else ("B" if cum <= 90.0 else "C")
-            self.db.execute("UPDATE inv_items SET abc_class = ? WHERE id = ?", (cls, it["id"]))
+            if it["abc_class"] != cls:
+                self.db.execute("UPDATE inv_items SET abc_class = ? WHERE id = ?", (cls, it["id"]))
             result.append({"item_id": it["id"], "sku": it["sku"], "name": it["name"], "stock_value": it["stock_value"], "share_pct": round(pct, 2), "abc_class": cls})
         return result
 

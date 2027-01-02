@@ -88,6 +88,18 @@ class FactsMixin(ManufacturingBase):
         With `others_first`, orders already taken keep the machine time and materials they still need, also where
         nobody has raised their work orders yet. MRP suggestions are then left out, since they cover the same orders.
         """
+        with self._in_bulk() as kept:
+            facts = self._facts(tid, cid, item_ids, weeks, others_first)
+        materials = facts["materials"]
+
+        def later(item_id: str, qty: Decimal) -> List[Tuple[str, Decimal]]:
+            """The caller goes on asking after this is done, and gets the recipes that the plan was made with."""
+            with self._in_bulk(kept):
+                return materials(item_id, qty)
+
+        return {**facts, "materials": later}
+
+    def _facts(self, tid: str, cid: str, item_ids: Iterable[str], weeks: int, others_first: bool) -> Dict[str, Any]:
         main = self._warehouse(tid, cid, None)
         today = today_iso()
         needs, supply = self._committed(tid, cid)
@@ -108,7 +120,7 @@ class FactsMixin(ManufacturingBase):
             item = self._item(tid, cid, item_id)
             params = self._params(tid, cid, item)
             bom = self._active_bom(tid, cid, item_id) if params["supply_type"] != "buy" else None
-            stock = self.inventory.get_stock_balance(tid, cid, item_id, main)
+            stock = self._balance(tid, cid, item_id, main)
             items[item_id] = {
                 "id": item_id, "sku": item["sku"], "name": item["name"], "uom": item["uom"], "supply_type": params["supply_type"], "vendor_id": params["vendor_id"],
                 "lead_time_days": int(params["lead_time_days"]), "on_hand": to_decimal(stock["on_hand"]) - to_decimal(stock["quarantined"]), "available": to_decimal(stock["available"]),

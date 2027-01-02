@@ -30,4 +30,5 @@ backups/
 
 # Vercel
 .vercel
+/apps/web/modules/
 .env*

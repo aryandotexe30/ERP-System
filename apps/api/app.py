@@ -468,6 +468,10 @@ class ERPApplication:
         body: Any,
         ip_address: str = "",
     ) -> tuple:
+        with self.db.remembering():
+            return self._answer(method, path, query, headers, body, ip_address)
+
+    def _answer(self, method: str, path: str, query: Dict[str, str], headers: Dict[str, str], body: Any, ip_address: str) -> tuple:
         from packages.core.http_router import json_response
 
         lower_headers = {k.lower(): v for k, v in headers.items()}

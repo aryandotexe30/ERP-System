@@ -199,16 +199,16 @@ class PlanningMixin(ManufacturingBase):
             if qty > 0:
                 target.setdefault(item_id, []).append((max(day, today), qty, source))
 
-        for wo in self._rows("mfg_work_orders", tid, company_id=cid):
-            if wo["status"] not in ("draft", "released", "in_progress"):
-                continue
+        works = [wo for wo in self._rows("mfg_work_orders", tid, company_id=cid) if wo["status"] in ("draft", "released", "in_progress")]
+        materials = self._rows_by("mfg_wo_materials", tid, "wo_id", [wo["id"] for wo in works])
+        for wo in works:
             planned = to_decimal(wo["qty_planned"])
             add(supply, wo["item_id"], wo["due_date"], planned - to_decimal(wo["qty_received"]) - to_decimal(wo["qty_rejected"]), wo["wo_no"])
             if wo["status"] == "draft":
                 bom = self._get("mfg_boms", tid, wo["bom_id"], "BOM")
                 for need in self._requirements(tid, cid, bom, planned, wo["planned_start"]):
                     add(needs, need["item_id"], wo["planned_start"], need["qty"], wo["wo_no"])
-            for mat in self._rows("mfg_wo_materials", tid, wo_id=wo["id"]):
+            for mat in materials[wo["id"]]:
                 add(needs, mat["item_id"], wo["planned_start"], to_decimal(mat["qty_required"]) - to_decimal(mat["qty_issued"]), wo["wo_no"])
         for sc in self._rows("mfg_subcontract_orders", tid, company_id=cid, status="open", order_type="item"):
             add(supply, sc["item_id"], sc["due_date"], to_decimal(sc["qty"]) - to_decimal(sc["qty_received"]) - to_decimal(sc["qty_rejected"]), sc["sc_no"])
@@ -467,12 +467,14 @@ class PlanningMixin(ManufacturingBase):
             for i, op in enumerate(ops):
                 place(op["work_center_id"], i, len(ops), start, due, to_decimal(op["setup_minutes"]) + to_decimal(op["run_minutes"]) * qty)
 
-        for wo in self._rows("mfg_work_orders", tid, company_id=cid):
+        works = self._rows("mfg_work_orders", tid, company_id=cid)
+        cards_of = self._rows_by("mfg_job_cards", tid, "wo_id", [wo["id"] for wo in works if wo["status"] in ("released", "in_progress")], "seq")
+        for wo in works:
             planned = to_decimal(wo["qty_planned"])
             if wo["status"] == "draft":
                 place_routing(wo["routing_id"], planned, wo["planned_start"], wo["due_date"])
             elif wo["status"] in ("released", "in_progress"):
-                cards = self._rows("mfg_job_cards", tid, "seq", wo_id=wo["id"])
+                cards = cards_of[wo["id"]]
                 for i, card in enumerate(cards):
                     done = (to_decimal(card["qty_good"]) + to_decimal(card["qty_rejected"])) / planned
                     if card["status"] != "completed":

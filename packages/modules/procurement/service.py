@@ -373,8 +373,11 @@ class ProcurementService(PurchaseRequestsMixin):
 
     def list_pos(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM proc_purchase_orders WHERE tenant_id = ? AND company_id = ? ORDER BY created_at DESC", (tenant_id, company_id))
+        lines: Dict[str, List[Dict[str, Any]]] = {}
+        for ln in self.db.fetchall("SELECT * FROM proc_po_lines WHERE tenant_id = ?", (tenant_id,)) if rows else []:
+            lines.setdefault(ln["po_id"], []).append(ln)
         for r in rows:
-            r["lines"] = self.db.fetchall("SELECT * FROM proc_po_lines WHERE tenant_id = ? AND po_id = ?", (tenant_id, r["id"]))
+            r["lines"] = lines.get(r["id"], [])
         calls: Dict[str, List[Dict[str, Any]]] = {}
         for call in self.db.fetchall("SELECT c.po_line_id, c.due_date, c.qty FROM proc_po_calls c JOIN proc_purchase_orders p ON p.tenant_id = c.tenant_id AND p.id = c.po_id WHERE c.tenant_id = ? AND p.company_id = ? ORDER BY c.due_date", (tenant_id, company_id)):
             calls.setdefault(call["po_line_id"], []).append(call)

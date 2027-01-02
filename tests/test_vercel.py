@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -60,6 +61,24 @@ class PartsTests(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "vercel.json"), encoding="utf-8") as fh:
             rules = json.load(fh)["headers"]
         self.assertEqual({h["key"]: h["value"] for h in rules[0]["headers"]}, SAFETY_HEADERS)
+
+    def test_the_build_hands_over_every_module_file(self) -> None:
+        """Vercel then sends the same files as Python would, under the same addresses."""
+        from packages.core.module_registry import ModuleRegistry
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        registry = ModuleRegistry(os.path.join(root, "packages", "modules"))
+        registry.discover()
+        wanted, built = {}, {}
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["sh", os.path.join(root, "deploy", "vercel_build.sh"), tmp], check=True)
+            for found, places in ((wanted, [(m, x.static_dir) for m, x in registry.manifests.items() if x.static_dir]), (built, [("", os.path.join(tmp, "modules"))])):
+                for start, folder in places:
+                    for where, _, names in os.walk(folder):
+                        for name in names:
+                            with open(os.path.join(where, name), "rb") as fh:
+                                found[os.path.normpath(os.path.join(start, os.path.relpath(where, folder), name))] = fh.read()
+        self.assertIn(os.path.join("manufacturing", "ui.js"), built)
+        self.assertEqual(built, wanted)
 
     def test_setup_code(self) -> None:
         from apps.api.app import ERPApplication
@@ -162,6 +181,64 @@ class OnPostgresTests(unittest.TestCase):
         [t.start() for t in threads]
         [t.join() for t in threads]
         self.assertEqual(problems, [])
+
+    def test_statements_transactions_and_kept_reads(self) -> None:
+        from packages.core.db.postgres_adapter import PostgresAdapter
+        db, other = PostgresAdapter(self.url, "tarasai"), PostgresAdapter(self.url, "tarasai")
+        try:
+            db.executescript("CREATE TABLE core_tenants (id TEXT PRIMARY KEY, n INTEGER); INSERT INTO core_tenants VALUES ('a', 1)")
+            n = lambda d=db: d.fetchone("SELECT n FROM core_tenants WHERE id = ?", ("a",))["n"]  # noqa: E731
+            add = lambda d: d.execute("UPDATE core_tenants SET n = n + 1 WHERE id = ?", ("a",))  # noqa: E731
+            idle = lambda: db._conn().info.transaction_status  # noqa: E731
+            self.assertEqual((db.list_tables(), n(), idle()), (["core_tenants"], 1, 0))  # the schema is found, and nothing is left open
+            add(db)
+            self.assertEqual((n(other), idle()), (2, 0))  # others see it at once
+
+            with db.remembering():
+                row = db.fetchone("SELECT * FROM core_tenants")
+                row["n"] = 99
+                self.assertEqual(db.fetchone("SELECT * FROM core_tenants")["n"], 2)  # the caller's copy is its own
+                self.assertEqual(n(), 2)
+                add(other)
+                self.assertEqual(n(), 2)  # kept
+                with db.transaction():
+                    db.lock_row("core_tenants", "a", "a")
+                    self.assertEqual(n(), 3)  # read again under the lock
+                add(other)
+                self.assertEqual(n(), 4)
+                add(db)
+                self.assertEqual(n(), 5)  # a write forgets
+            add(other)
+            self.assertEqual(n(), 6)  # nothing is kept after the request
+
+            with self.assertRaises(ZeroDivisionError), db.transaction():
+                add(db)
+                raise ZeroDivisionError
+            self.assertEqual((n(), idle()), (6, 0))
+            with self.assertRaises(psycopg2.Error):
+                db.execute("SELECT nothing FROM core_tenants")
+            self.assertEqual(n(), 6)  # the connection still works
+            with self.assertRaises(psycopg2.Error):
+                db.executescript("INSERT INTO core_tenants VALUES ('b', 1); SELECT nothing")
+            self.assertEqual(len(db.fetchall("SELECT id FROM core_tenants")), 1)
+
+            steps = []
+            def second() -> None:
+                with other.transaction():
+                    other.lock_row("core_tenants", "a", "a")
+                    steps.append("second")
+            with db.transaction():
+                db.lock_row("core_tenants", "a", "a")
+                waits = threading.Thread(target=second)
+                waits.start()
+                time.sleep(0.3)
+                n()  # a read does not end the transaction or let go of the lock
+                steps.append("first")
+            waits.join()
+            self.assertEqual(steps, ["first", "second"])
+        finally:
+            db.close()
+            other.close()
 
     def test_daily_run_needs_its_secret(self) -> None:
         self.assertEqual(self.call("GET", index.DAILY)[0], 401)

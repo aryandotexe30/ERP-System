@@ -80,31 +80,26 @@ class FinanceService(FinanceContract):
 
     # ── Chart of Accounts & Period Locking ─────────────────────────────────
     def ensure_default_coa(self, tenant_id: str, company_id: str) -> Dict[str, str]:
-        mapping: Dict[str, str] = {}
+        mapping = {str(r["code"]): str(r["id"]) for r in self.db.fetchall("SELECT code, id FROM fin_accounts WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))}
         now = utc_now_iso()
         for code, name, acc_type in DEFAULT_COA:
-            row = self.db.fetchone(
-                "SELECT id FROM fin_accounts WHERE tenant_id = ? AND company_id = ? AND code = ?",
-                (tenant_id, company_id, code),
-            )
-            if row:
-                mapping[code] = str(row["id"])
-            else:
-                aid = new_id("acc")
+            if code not in mapping:
+                mapping[code] = new_id("acc")
                 self.db.execute(
                     "INSERT INTO fin_accounts (id, tenant_id, company_id, code, name, account_type, is_system, is_active, created_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)",
-                    (aid, tenant_id, company_id, code, name, acc_type, now),
+                    (mapping[code], tenant_id, company_id, code, name, acc_type, now),
                 )
-                mapping[code] = aid
+        taxes = {r["code"] for r in self.db.fetchall("SELECT code FROM fin_tax_templates WHERE tenant_id = ? AND company_id = ?", (tenant_id, company_id))}
         for tcode, tname, country, ttype, rate in DEFAULT_TAX_TEMPLATES:
-            self.db.execute(
-                "INSERT INTO fin_tax_templates (id, tenant_id, company_id, code, name, country, tax_type, rate_pct, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(tenant_id, company_id, code) DO NOTHING",
-                (new_id("tax"), tenant_id, company_id, tcode, tname, country, ttype, rate, now),
-            )
-        return mapping
+            if tcode not in taxes:
+                self.db.execute(
+                    "INSERT INTO fin_tax_templates (id, tenant_id, company_id, code, name, country, tax_type, rate_pct, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(tenant_id, company_id, code) DO NOTHING",
+                    (new_id("tax"), tenant_id, company_id, tcode, tname, country, ttype, rate, now),
+                )
+        return {code: mapping[code] for code, _, _ in DEFAULT_COA}
 
     def create_account(self, tenant_id: str, company_id: str, code: str, name: str, account_type: str, parent_code: Optional[str] = None) -> Dict[str, Any]:
         if account_type not in ("asset", "liability", "equity", "revenue", "cogs", "expense"):
@@ -246,36 +241,44 @@ class FinanceService(FinanceContract):
             "SELECT * FROM fin_journals WHERE tenant_id = ? AND company_id = ? ORDER BY entry_date DESC, created_at DESC LIMIT ?",
             (tenant_id, company_id, limit),
         )
+        lines: Dict[str, List[Dict[str, Any]]] = {}
+        for at in range(0, len(rows), 500):
+            ids = [r["id"] for r in rows[at : at + 500]]
+            for ln in self.db.fetchall(f"SELECT * FROM fin_journal_lines WHERE tenant_id = ? AND journal_id IN ({', '.join('?' for _ in ids)})", (tenant_id, *ids)):
+                lines.setdefault(ln["journal_id"], []).append(ln)
         for r in rows:
-            r["lines"] = self.db.fetchall("SELECT * FROM fin_journal_lines WHERE tenant_id = ? AND journal_id = ?", (tenant_id, r["id"]))
+            r["lines"] = lines.get(r["id"], [])
         return rows
 
+    def get_account_balances(self, tenant_id: str, company_id: str) -> Dict[str, Dict[str, Any]]:
+        """Every account's totals by code, in the order of the chart of accounts."""
+        accounts = self.list_accounts(tenant_id, company_id)
+        # Amounts are kept as text with two decimals. Added up in paise, they stay exact in both databases.
+        paise = "COALESCE(SUM(CAST(ROUND(CAST({0} AS NUMERIC) * 100) AS BIGINT)), 0) AS {0}"
+        sums = {r["account_code"]: r for r in self.db.fetchall(
+            f"SELECT account_code, {paise.format('debit')}, {paise.format('credit')} FROM fin_journal_lines "
+            "WHERE tenant_id = ? AND company_id = ? GROUP BY account_code",
+            (tenant_id, company_id),
+        )}
+        out: Dict[str, Dict[str, Any]] = {}
+        for acc in accounts:
+            row = sums.get(acc["code"], {"debit": 0, "credit": 0})
+            debit, credit = to_decimal(row["debit"]) / 100, to_decimal(row["credit"]) / 100
+            out[acc["code"]] = {
+                "account_code": acc["code"],
+                "account_name": acc["name"],
+                "account_type": acc["account_type"],
+                "debit": money_float(debit),
+                "credit": money_float(credit),
+                "balance": money_float(debit - credit if acc["account_type"] in ("asset", "cogs", "expense") else credit - debit),
+            }
+        return out
+
     def get_account_balance(self, tenant_id: str, company_id: str, account_code: str) -> Dict[str, Any]:
-        self.ensure_default_coa(tenant_id, company_id)
-        acc = self.db.fetchone(
-            "SELECT * FROM fin_accounts WHERE tenant_id = ? AND company_id = ? AND code = ?",
-            (tenant_id, company_id, account_code),
-        )
-        if not acc:
+        balances = self.get_account_balances(tenant_id, company_id)
+        if account_code not in balances:
             raise KeyError(f"Account not found: {account_code}")
-        rows = self.db.fetchall(
-            "SELECT debit, credit FROM fin_journal_lines WHERE tenant_id = ? AND company_id = ? AND account_code = ?",
-            (tenant_id, company_id, account_code),
-        )
-        total_dr = sum((to_decimal(r["debit"]) for r in rows), Decimal("0.00"))
-        total_cr = sum((to_decimal(r["credit"]) for r in rows), Decimal("0.00"))
-        if acc["account_type"] in ("asset", "cogs", "expense"):
-            net = total_dr - total_cr
-        else:
-            net = total_cr - total_dr
-        return {
-            "account_code": account_code,
-            "account_name": acc["name"],
-            "account_type": acc["account_type"],
-            "debit": money_float(total_dr),
-            "credit": money_float(total_cr),
-            "balance": money_float(net),
-        }
+        return balances[account_code]
 
     # ── Accounts Receivable (AR) ───────────────────────────────────────────
     def create_ar_invoice(
@@ -530,12 +533,27 @@ class FinanceService(FinanceContract):
         return rows
 
     def get_customer_credit_status(self, tenant_id: str, company_id: str, customer_id: str, credit_limit: float = 0.0) -> Dict[str, Any]:
-        today = today_iso()
         rows = self.db.fetchall(
             "SELECT grand_total, paid_amount, due_date, invoice_type FROM fin_ar_invoices "
             "WHERE tenant_id = ? AND company_id = ? AND customer_id = ? AND status IN ('open', 'partial', 'overdue')",
             (tenant_id, company_id, customer_id),
         )
+        return self._credit_status(customer_id, credit_limit, rows)
+
+    def get_all_credit_status(self, tenant_id: str, company_id: str, limits: Dict[str, float]) -> Dict[str, Dict[str, Any]]:
+        """`get_customer_credit_status` of many customers, given each one's credit limit."""
+        owed: Dict[str, List[Dict[str, Any]]] = {}
+        for r in self.db.fetchall(
+            "SELECT customer_id, grand_total, paid_amount, due_date, invoice_type FROM fin_ar_invoices "
+            "WHERE tenant_id = ? AND company_id = ? AND status IN ('open', 'partial', 'overdue')",
+            (tenant_id, company_id),
+        ):
+            owed.setdefault(r["customer_id"], []).append(r)
+        return {customer: self._credit_status(customer, limit, owed.get(customer, [])) for customer, limit in limits.items()}
+
+    @staticmethod
+    def _credit_status(customer_id: str, credit_limit: float, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        today = today_iso()
         outstanding = Decimal("0.00")
         overdue = Decimal("0.00")
         for r in rows:
@@ -1089,12 +1107,10 @@ class FinanceService(FinanceContract):
         }
 
     def trial_balance(self, tenant_id: str, company_id: str) -> Dict[str, Any]:
-        accounts = self.list_accounts(tenant_id, company_id)
         rows: List[Dict[str, Any]] = []
         tot_dr = Decimal("0")
         tot_cr = Decimal("0")
-        for acc in accounts:
-            bal = self.get_account_balance(tenant_id, company_id, acc["code"])
+        for bal in self.get_account_balances(tenant_id, company_id).values():
             if bal["debit"] == 0 and bal["credit"] == 0:
                 continue
             tot_dr += to_decimal(bal["debit"])
@@ -1140,7 +1156,8 @@ class FinanceService(FinanceContract):
         net_margin = float((net_profit / totals["revenue"]) * Decimal("100")) if totals["revenue"] > 0 else 0.0
         current_ratio = float(current_assets / current_liabilities) if current_liabilities > 0 else 0.0
 
-        cash_bal = self.get_account_balance(tenant_id, company_id, "1000")["balance"] + self.get_account_balance(tenant_id, company_id, "1010")["balance"]
+        balances = self.get_account_balances(tenant_id, company_id)
+        cash_bal = balances["1000"]["balance"] + balances["1010"]["balance"]
         return {
             "profit_and_loss": {
                 "revenue": money_float(totals["revenue"]),

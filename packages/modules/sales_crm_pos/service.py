@@ -101,8 +101,9 @@ class SalesCRMPOSService(DealsMixin):
 
     def list_customers(self, tenant_id: str, company_id: str) -> List[Dict[str, Any]]:
         rows = self.db.fetchall("SELECT * FROM sales_customers WHERE tenant_id = ? AND company_id = ? ORDER BY name ASC", (tenant_id, company_id))
+        credit = self.finance.get_all_credit_status(tenant_id, company_id, {r["id"]: float(r["credit_limit"]) for r in rows})
         for r in rows:
-            status = self.finance.get_customer_credit_status(tenant_id, company_id, r["id"], float(r["credit_limit"]))
+            status = credit[r["id"]]
             r["outstanding"] = status["outstanding"]
             r["credit_hold"] = status["credit_hold"]
         return rows

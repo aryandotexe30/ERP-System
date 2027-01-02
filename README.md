@@ -38,7 +38,8 @@ DEPLOYMENT_MODE=saas DB_BACKEND=postgres DATABASE_URL=postgresql://... STORAGE_B
 Or use `deploy/docker-compose.saas.yml`, `deploy/docker-compose.onprem.yml`, or `deploy/helm/erp-system/`.
 
 ## On Vercel
-`vercel.json` and `api/index.py` run the whole app there. Pages come from `apps/web`, and everything under `/api` and `/modules` runs in Python.
+`vercel.json` and `api/index.py` run the whole app there. Pages come from `apps/web`, with the modules' own scripts copied
+in by `deploy/vercel_build.sh`, and everything under `/api` runs in Python.
 Files go in the database, because Vercel has no disk that lasts. The only setting it needs is `DATABASE_URL` (or `TARASAI_DATABASE_URL`), a
 PostgreSQL database, best in Singapore next to the app (`regions` in `vercel.json`). Another app may use the same database: TarasAI stays in
 a schema of its own, `tarasai`, and previews use `tarasai_preview`. It makes its own secrets at the first start and keeps them in that schema.

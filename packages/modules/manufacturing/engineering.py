@@ -375,7 +375,7 @@ class EngineeringMixin(ManufacturingBase):
         bom = self._active_bom(tid, cid, item_id, on_date)
         if bom:
             return self._bom_cost(tid, cid, bom, to_decimal(bom["base_qty"]), on_date)["unit_cost"]
-        return to_decimal(self.inventory.get_stock_balance(tid, cid, item_id)["avg_unit_cost"])
+        return to_decimal(self._balance(tid, cid, item_id)["avg_unit_cost"])
 
     def _bom_cost(self, tid: str, cid: str, bom: Dict[str, Any], qty: Decimal, on_date: Optional[str] = None,
                   routing_id: Optional[str] = None) -> Dict[str, Any]:
