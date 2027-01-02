@@ -43,7 +43,8 @@ Files go in the database, because Vercel has no disk that lasts. The only settin
 PostgreSQL database, best in Singapore next to the app (`regions` in `vercel.json`). Another app may use the same database: TarasAI stays in
 a schema of its own, `tarasai`, and previews use `tarasai_preview`. It makes its own secrets at the first start and keeps them in that schema.
 
-The first company needs a setup code, so that a stranger can't make it first. Open the site, then look for "TarasAI setup code" on Vercel's Logs page.
+It also makes a first company, "My company" in Maharashtra, and its owner `admin@tarasai.in`. The first password is random. Open the site, then
+look for "TarasAI first sign-in" on Vercel's Logs page; it is shown until the owner has signed in. Change the company's details under Settings.
 
 Differences from a normal installation: one upload can be about 3 MB, backups are made on the database provider's page, and waiting messages
 and new mail are handled while somebody uses the app, and once a day otherwise.

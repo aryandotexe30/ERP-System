@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import os
 import tempfile
@@ -116,16 +118,26 @@ class OnPostgresTests(unittest.TestCase):
         return res.status, json.loads(raw) if raw[:1] in b"{[" else raw
 
     def set_up(self) -> None:
-        self.assertEqual(self.call("POST", "/api/v1/setup", OWNER)[0], 403)
-        self.assertEqual(self.call("POST", "/api/v1/setup", {**OWNER, "setup_code": CODE})[0], 200)
+        """The company is there from the start. Its owner signs in with the password from the log."""
+        self.assertFalse(self.call("GET", "/api/v1/setup")[1]["needed"])
+        self.assertEqual(self.call("POST", "/api/v1/setup", {**OWNER, "setup_code": CODE})[0], 403)
+        self.assertEqual(self.call("GET", "/api/v1/core/bootstrap")[0], 401)
+        self.assertEqual(self.call("POST", "/api/v1/auth/login", {"email": "admin@tarasai.in", "password": self.first_password()})[0], 200)
+
+    def first_password(self) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            index.tell_first_password(index.running.app())
+        return out.getvalue().partition("password: ")[2].strip()
 
     def test_a_company_from_first_visit_to_second_start(self) -> None:
         self.set_up()
         status, boot = self.call("GET", "/api/v1/core/bootstrap")
-        self.assertEqual((status, boot["company"]["name"], boot["storage_backend"]), (200, "Shree Pumps", "database"))
+        self.assertEqual((status, boot["company"]["name"], boot["storage_backend"]), (200, "My company", "database"))
         self.assertEqual(self.call("POST", "/api/v1/control-plane/backup", {})[0], 400)
         index.running = index.Running()  # Vercel starts another copy
-        self.assertEqual(self.call("GET", "/api/v1/core/bootstrap")[1]["user"]["email"], "meera@example.in")
+        self.assertEqual(self.call("GET", "/api/v1/core/bootstrap")[1]["user"]["email"], "admin@tarasai.in")
+        self.assertEqual(self.first_password(), "")
 
     def test_many_at_once_share_connections_and_start_once(self) -> None:
         answers = []

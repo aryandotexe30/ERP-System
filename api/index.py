@@ -5,6 +5,9 @@ same one, because TarasAI keeps its tables in a schema of its own: `tarasai`, or
 
 Its secrets are made at the first start and kept in that schema, as an ordinary installation keeps them in a file next to
 its database. JWT_SECRET, SETUP_CODE and CRON_SECRET replace them when set.
+
+It also makes a first company and its owner, so nobody meets a setup form. The owner's first password is random and appears
+only in Vercel's log, until the owner has signed in once. OWNER_EMAIL chooses another sign-in name for a new installation.
 """
 from __future__ import annotations
 
@@ -60,6 +63,28 @@ def own_secrets(db: PostgresAdapter) -> Dict[str, str]:
     return {r["name"]: r["value"] for r in db.fetchall("SELECT name, value FROM hosting_secrets")}
 
 
+def make_owner(app: ERPApplication, email: str) -> None:
+    """Fill in the setup form for an empty installation. The owner changes the details later under Settings."""
+    if not app._needs_setup():
+        return
+    app.db.execute("INSERT INTO hosting_secrets (name, value) VALUES ('FIRST_PASSWORD', ?) ON CONFLICT (name) DO NOTHING", (secrets.token_urlsafe(15),))
+    password = app.db.fetchone("SELECT value FROM hosting_secrets WHERE name = 'FIRST_PASSWORD'")["value"]  # type: ignore[index]
+    owner = app._set_up_company({"company_name": "My company", "state_code": "27", "full_name": "Owner", "email": email, "password": password})["user"]
+    app.auth.end_all_sessions(owner["tenant_id"], owner["id"])  # making the company also signed its owner in
+
+
+def tell_first_password(app: ERPApplication) -> None:
+    """Vercel shows its log only to the people of this project."""
+    first = app.db.fetchone("SELECT value FROM hosting_secrets WHERE name = 'FIRST_PASSWORD'")
+    if not first:
+        return
+    if app.db.fetchone("SELECT id FROM core_sessions LIMIT 1"):
+        app.db.execute("DELETE FROM hosting_secrets WHERE name = 'FIRST_PASSWORD'")
+        return
+    owner = app.db.fetchone("SELECT email FROM core_users ORDER BY created_at LIMIT 1")
+    print(f"TarasAI first sign-in: {owner['email']}  password: {first['value']}", flush=True)  # type: ignore[index]
+
+
 def start(env: Dict[str, str]) -> ERPApplication:
     url, schema = database(env)
     lock = PostgresAdapter(url)
@@ -75,6 +100,7 @@ def start(env: Dict[str, str]) -> ERPApplication:
                 deployment_mode="onprem", db_backend="postgres", database_url=url, db_schema=schema, storage_backend="database", hosted_function=True,
                 jwt_secret=kept["JWT_SECRET"], license_secret=kept["LICENSE_SECRET"], setup_code=kept["SETUP_CODE"],
             ))
+            make_owner(app, env.get("OWNER_EMAIL", "").strip() or "admin@tarasai.in")
         print(f"TarasAI started in schema {schema}", flush=True)
         return app
     finally:
@@ -146,8 +172,8 @@ class handler(make_handler(None)):  # type: ignore[misc, arg-type]
             with background.collected() as began:
                 pages._dispatch(self)
             self.wfile.flush()
-            if path == "/api/v1/setup" and self.command == "GET" and app._needs_setup():
-                print(f"TarasAI setup code: {app.config.setup_code}", flush=True)  # Vercel shows its log only to the people of this project
+            if path == "/api/v1/setup" and self.command == "GET":  # the first page and the sign-in page ask this
+                tell_first_password(app)
             if path.startswith("/api/") and self._signed_in() and running.round_is_due():
                 began.append(background.start(running.round, name="round"))
             background.wait(began)  # the answer is on its way; Vercel stops us when we return
